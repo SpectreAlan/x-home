@@ -30,6 +30,8 @@ export default function SettingsPage() {
     user,
     lockVault,
     updateAutoLock,
+    updateLockPassword,
+    clearLockPassword,
     updatePushDeerKey,
     changeVaultKey,
     logout,
@@ -43,6 +45,14 @@ export default function SettingsPage() {
   const [autoLockPassword, setAutoLockPassword] = useState("");
   const [needAutoLockReauth, setNeedAutoLockReauth] = useState(false);
   const [savingAutoLock, setSavingAutoLock] = useState(false);
+
+  // Custom Lock Password (quick unlock, >= 4 chars, encrypted in DB)
+  const [lpLoginPassword, setLpLoginPassword] = useState("");
+  const [lpVaultKey, setLpVaultKey] = useState("");
+  const [newLockPassword, setNewLockPassword] = useState("");
+  const [confirmLockPassword, setConfirmLockPassword] = useState("");
+  const [savingLockPwd, setSavingLockPwd] = useState(false);
+  const [clearingLockPwd, setClearingLockPwd] = useState(false);
 
   // Vault Key rotation state
   const [vkLoginPassword, setVkLoginPassword] = useState("");
@@ -269,6 +279,68 @@ export default function SettingsPage() {
     }
   };
 
+  const handleSaveLockPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!lpLoginPassword) {
+      showToast("请输入当前登录密码以验证身份", "error");
+      return;
+    }
+    if (!lpVaultKey) {
+      showToast("请输入当前个人数据密钥以完成本地重封装", "error");
+      return;
+    }
+    if (newLockPassword.length < 4) {
+      showToast("锁屏密码至少需要 4 位", "error");
+      return;
+    }
+    if (newLockPassword.length > 64) {
+      showToast("锁屏密码最多 64 位", "error");
+      return;
+    }
+    if (newLockPassword !== confirmLockPassword) {
+      showToast("两次输入的锁屏密码不一致", "error");
+      return;
+    }
+
+    setSavingLockPwd(true);
+    try {
+      await updateLockPassword({
+        currentPassword: lpLoginPassword,
+        currentVaultKey: lpVaultKey,
+        newLockPassword,
+      });
+      setLpLoginPassword("");
+      setLpVaultKey("");
+      setNewLockPassword("");
+      setConfirmLockPassword("");
+      showToast("锁屏密码已加密保存，锁屏后可使用新密码快速解锁", "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "设置锁屏密码失败", "error");
+    } finally {
+      setSavingLockPwd(false);
+    }
+  };
+
+  const handleClearLockPassword = async () => {
+    if (!lpLoginPassword) {
+      showToast("取消锁屏密码需先输入当前登录密码", "error");
+      return;
+    }
+    setClearingLockPwd(true);
+    try {
+      await clearLockPassword(lpLoginPassword);
+      setLpLoginPassword("");
+      setLpVaultKey("");
+      setNewLockPassword("");
+      setConfirmLockPassword("");
+      showToast("已移除自定义锁屏密码，将恢复使用个人数据密钥解锁", "info");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "移除锁屏密码失败", "error");
+    } finally {
+      setClearingLockPwd(false);
+    }
+  };
+
   const isLengtheningTimeout =
     autoLockEnabled &&
     Boolean(user?.autoLockEnabled) &&
@@ -427,6 +499,126 @@ export default function SettingsPage() {
               </div>
             </form>
           )}
+        </section>
+
+        {/* Custom Lock Password Card */}
+        <section className="ios-card rounded-[24px] p-5">
+          <div className="mb-1.5 flex items-center justify-between gap-2">
+            <h2 className="flex items-center gap-2 text-sm font-bold">
+              <KeyRound className="h-4 w-4 text-[#34C759]" />
+              锁屏密码（快速解锁保险库）
+            </h2>
+            {user?.hasLockPassword ? (
+              <span className="inline-flex items-center gap-1 rounded-full bg-[#34C759]/12 px-2.5 py-0.5 text-[11px] font-semibold text-[#34C759]">
+                <CheckCircle2 className="h-3 w-3" /> 已设置
+              </span>
+            ) : (
+              <span className="inline-flex items-center rounded-full bg-zinc-500/12 px-2.5 py-0.5 text-[11px] font-medium text-[var(--ios-subtext)]">
+                未设置
+              </span>
+            )}
+          </div>
+          <p className="mb-3.5 text-xs leading-relaxed text-[var(--ios-subtext)]">
+            自定义至少 4 位锁屏密码用于快速解锁（采用加盐哈希与双层加密入库，连续输错 3 次将直接退出账号）。忘记锁屏密码时仍可在锁屏页切换为个人数据密钥解锁。
+          </p>
+          <form onSubmit={handleSaveLockPassword} className="space-y-3">
+            <div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-2">
+              <div>
+                <label
+                  htmlFor="settings-lp-password"
+                  className="mb-1.5 block text-xs font-medium text-[var(--ios-subtext)]"
+                >
+                  当前登录密码
+                </label>
+                <input
+                  id="settings-lp-password"
+                  name="lockPwdCurrentPassword"
+                  type="password"
+                  autoComplete="current-password"
+                  value={lpLoginPassword}
+                  onChange={(e) => setLpLoginPassword(e.target.value)}
+                  placeholder="当前登录密码"
+                  className="ios-input w-full rounded-2xl px-4 py-2.5 text-sm"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="settings-lp-vault"
+                  className="mb-1.5 block text-xs font-medium text-[var(--ios-subtext)]"
+                >
+                  当前个人数据密钥
+                </label>
+                <input
+                  id="settings-lp-vault"
+                  name="lockPwdVaultKey"
+                  type="password"
+                  value={lpVaultKey}
+                  onChange={(e) => setLpVaultKey(e.target.value)}
+                  placeholder="当前个人数据密钥 (Vault Key)"
+                  className="ios-input w-full rounded-2xl px-4 py-2.5 text-sm"
+                />
+              </div>
+            </div>
+            <div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-2">
+              <div>
+                <label
+                  htmlFor="settings-lp-new"
+                  className="mb-1.5 block text-xs font-medium text-[var(--ios-subtext)]"
+                >
+                  新锁屏密码（≥4 位）
+                </label>
+                <input
+                  id="settings-lp-new"
+                  name="lockPwdNew"
+                  type="password"
+                  value={newLockPassword}
+                  onChange={(e) => setNewLockPassword(e.target.value)}
+                  placeholder="至少 4 位自定义锁屏密码"
+                  className="ios-input w-full rounded-2xl px-4 py-2.5 text-sm"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="settings-lp-confirm"
+                  className="mb-1.5 block text-xs font-medium text-[var(--ios-subtext)]"
+                >
+                  确认锁屏密码
+                </label>
+                <input
+                  id="settings-lp-confirm"
+                  name="lockPwdConfirm"
+                  type="password"
+                  value={confirmLockPassword}
+                  onChange={(e) => setConfirmLockPassword(e.target.value)}
+                  placeholder="再次输入锁屏密码"
+                  className="ios-input w-full rounded-2xl px-4 py-2.5 text-sm"
+                />
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="submit"
+                disabled={savingLockPwd}
+                className="ios-btn-primary rounded-2xl px-5 py-2.5 text-xs font-semibold"
+              >
+                {savingLockPwd
+                  ? "加密保存中..."
+                  : user?.hasLockPassword
+                    ? "更新锁屏密码"
+                    : "设置锁屏密码"}
+              </button>
+              {user?.hasLockPassword && (
+                <button
+                  type="button"
+                  disabled={clearingLockPwd}
+                  onClick={() => void handleClearLockPassword()}
+                  className="rounded-2xl bg-[#FF3B30]/12 px-4 py-2.5 text-xs font-semibold text-[#FF3B30] transition hover:bg-[#FF3B30]/20 disabled:opacity-50"
+                >
+                  {clearingLockPwd ? "移除中..." : "移除锁屏密码"}
+                </button>
+              )}
+            </div>
+          </form>
         </section>
 
         {/* Appearance Card */}

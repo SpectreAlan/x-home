@@ -8,13 +8,10 @@ import {
   Lock,
   LogOut,
   RefreshCw,
-  ShieldAlert,
   ShieldCheck,
 } from "lucide-react";
 import { useToast } from "@/components/providers/ToastProvider";
 import { useVault } from "@/components/providers/VaultProvider";
-
-const MAX_ATTEMPTS = 3;
 
 export function VaultLockOverlay() {
   const {
@@ -22,16 +19,22 @@ export function VaultLockOverlay() {
     serverLockSyncFailed,
     serverLogoutFailed,
     unlockWithVaultKey,
+    unlockWithLockPassword,
     retryServerLock,
     logout,
   } = useVault();
   const { showToast } = useToast();
-  const [vaultKey, setVaultKey] = useState("");
+
+  const hasLockPassword = Boolean(user?.hasLockPassword);
+  const [useVaultKeyFallback, setUseVaultKeyFallback] = useState(false);
+  const [inputSecret, setInputSecret] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [retryingLock, setRetryingLock] = useState(false);
   const [shakeCount, setShakeCount] = useState(0);
   const [clock, setClock] = useState("");
   const [dateLabel, setDateLabel] = useState("");
+
+  const usingLockPassword = hasLockPassword && !useVaultKeyFallback;
 
   useEffect(() => {
     const updateClock = () => {
@@ -58,29 +61,37 @@ export function VaultLockOverlay() {
 
   const handleUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!vaultKey.trim()) {
-      showToast("请输入个人数据密钥", "error");
+    if (!inputSecret.trim()) {
+      showToast(
+        usingLockPassword ? "请输入锁屏密码" : "请输入个人数据密钥",
+        "error"
+      );
       return;
     }
     setSubmitting(true);
     try {
-      await unlockWithVaultKey(vaultKey);
-      setVaultKey("");
+      if (usingLockPassword) {
+        await unlockWithLockPassword(inputSecret);
+      } else {
+        await unlockWithVaultKey(inputSecret);
+      }
+      setInputSecret("");
       showToast("保险库已解锁", "success");
     } catch (err) {
-      setVaultKey("");
+      setInputSecret("");
       setShakeCount((c) => c + 1);
       showToast(
-        err instanceof Error ? err.message : "个人密钥验证失败",
+        err instanceof Error
+          ? err.message
+          : usingLockPassword
+            ? "锁屏密码不正确"
+            : "个人密钥不正确",
         "error"
       );
     } finally {
       setSubmitting(false);
     }
   };
-
-  const failedAttempts = user?.lockFailedAttempts ?? 0;
-  const remaining = Math.max(0, MAX_ATTEMPTS - failedAttempts);
 
   return (
     <div className="relative flex min-h-dvh flex-col items-center justify-center overflow-hidden bg-gradient-to-br from-[#DCE9FF] via-[#F2F2F7] to-[#EDE3FF] p-5 dark:from-[#040B1A] dark:via-[#000000] dark:to-[#130822]">
@@ -120,7 +131,10 @@ export function VaultLockOverlay() {
           {user?.autoLockEnabled
             ? ` · 已开启 ${user.autoLockMinutes} 分钟自动锁定`
             : ""}
-          。请输入个人数据密钥解除锁定并在本地解密资料。
+          。
+          {usingLockPassword
+            ? "请输入锁屏密码快速解锁保险库。"
+            : "请输入个人数据密钥解除锁定并在本地解密资料。"}
         </p>
 
         {serverLogoutFailed && (
@@ -168,23 +182,22 @@ export function VaultLockOverlay() {
           </div>
         )}
 
-        {failedAttempts > 0 && (
-          <div className="mt-4 flex items-center justify-center gap-1.5 rounded-2xl bg-[#FF3B30]/12 px-3.5 py-2 text-xs font-medium text-[#FF3B30]">
-            <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
-            <span>
-              已输错 {failedAttempts} 次，剩余 {remaining} 次机会（错误 3 次自动退出账号）
-            </span>
-          </div>
-        )}
-
         <form onSubmit={handleUnlock} className="mt-5 space-y-4">
           <div className="relative">
-            <KeyRound className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ios-subtext)]" />
+            {usingLockPassword ? (
+              <Lock className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ios-subtext)]" />
+            ) : (
+              <KeyRound className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ios-subtext)]" />
+            )}
             <input
               type="password"
-              value={vaultKey}
-              onChange={(e) => setVaultKey(e.target.value)}
-              placeholder="输入个人数据密钥 (Vault Key)"
+              value={inputSecret}
+              onChange={(e) => setInputSecret(e.target.value)}
+              placeholder={
+                usingLockPassword
+                  ? "输入锁屏密码"
+                  : "输入个人数据密钥 (Vault Key)"
+              }
               autoFocus
               className="ios-input w-full rounded-2xl py-3.5 pl-10 pr-4 text-sm"
             />
@@ -196,14 +209,33 @@ export function VaultLockOverlay() {
             className="ios-btn-primary flex w-full items-center justify-center gap-2 rounded-2xl py-3.5 text-sm font-semibold"
           >
             <ShieldCheck className="h-4 w-4" />
-            {submitting ? "正在本地解密并核验..." : "解锁进入主页"}
+            {submitting ? "正在解锁并恢复本地密钥..." : "解锁进入主页"}
           </button>
         </form>
+
+        {hasLockPassword ? (
+          <button
+            type="button"
+            onClick={() => {
+              setUseVaultKeyFallback((v) => !v);
+              setInputSecret("");
+            }}
+            className="mt-3 flex w-full items-center justify-center rounded-xl py-1.5 text-xs font-medium text-[var(--ios-tint)] transition hover:underline"
+          >
+            {usingLockPassword
+              ? "改用个人数据密钥解锁"
+              : "返回使用锁屏密码解锁"}
+          </button>
+        ) : (
+          <p className="mt-3 text-center text-[11px] text-[var(--ios-subtext)]">
+            可在「安全与设置」中自定义 4 位以上锁屏密码以便快速解锁
+          </p>
+        )}
 
         <button
           type="button"
           onClick={() => logout()}
-          className="mt-4 flex w-full items-center justify-center gap-1.5 rounded-xl py-2.5 text-xs font-medium text-[var(--ios-subtext)] transition hover:text-[#FF3B30]"
+          className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-medium text-[var(--ios-subtext)] transition hover:text-[#FF3B30]"
         >
           <LogOut className="h-3.5 w-3.5" />
           切换账号 / 退出登录

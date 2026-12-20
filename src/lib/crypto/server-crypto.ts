@@ -410,6 +410,8 @@ export interface ServerKeyRotationRow {
   id: string;
   username: string;
   pushdeerKeyEnc: string;
+  dekWrappedLockEnc?: string | null;
+  adminPrivateKeyLockEnc?: string | null;
 }
 
 export interface ServerKeyRotationAdapter {
@@ -417,16 +419,42 @@ export interface ServerKeyRotationAdapter {
   compareAndSwap: (
     id: string,
     expectedCiphertext: string,
-    newCiphertext: string
+    newCiphertext: string,
+    extra?: {
+      expectedDekWrappedLockEnc?: string | null;
+      newDekWrappedLockEnc?: string | null;
+      expectedAdminPrivateKeyLockEnc?: string | null;
+      newAdminPrivateKeyLockEnc?: string | null;
+    }
   ) => Promise<boolean>;
   onRotated?: (pass: number, username: string) => void;
   onConcurrentSkip?: (pass: number, username: string) => void;
 }
 
+function rowDecryptableWithPrimaryOnly(
+  row: ServerKeyRotationRow,
+  env?: ServerDataKeyEnv
+): boolean {
+  if (!canDecryptWithPrimaryKeyOnly(row.pushdeerKeyEnc, env)) return false;
+  if (
+    row.dekWrappedLockEnc &&
+    !canDecryptWithPrimaryKeyOnly(row.dekWrappedLockEnc, env)
+  ) {
+    return false;
+  }
+  if (
+    row.adminPrivateKeyLockEnc &&
+    !canDecryptWithPrimaryKeyOnly(row.adminPrivateKeyLockEnc, env)
+  ) {
+    return false;
+  }
+  return true;
+}
+
 /**
  * Reusable, strictly verified key-rotation engine shared by `src/db/rotate-server-key.ts` and tests:
  * 1. Validates unique non-reserved `kid` config before touching any row.
- * 2. Tests EVERY row via `canDecryptWithPrimaryKeyOnly` (never trusts prefix alone).
+ * 2. Tests EVERY row (PushDeer + optional lock-wrapped DEK & admin key) via `canDecryptWithPrimaryKeyOnly`.
  * 3. Uses CAS updates and retries concurrently modified rows up to `maxPasses`.
  * 4. Runs a mandatory full-table post-rotation primary-only verification pass and throws if ANY row fails.
  */
@@ -452,12 +480,35 @@ export async function runServerKeyRotationEngine(
     let passSkippedConcurrent = 0;
 
     for (const row of rows) {
-      if (canDecryptWithPrimaryKeyOnly(row.pushdeerKeyEnc, env)) {
+      if (rowDecryptableWithPrimaryOnly(row, env)) {
         continue;
       }
 
-      const reencrypted = reencryptWithActiveServerKey(row.pushdeerKeyEnc, env);
-      if (!canDecryptWithPrimaryKeyOnly(reencrypted, env)) {
+      const nextPushKey = canDecryptWithPrimaryKeyOnly(row.pushdeerKeyEnc, env)
+        ? row.pushdeerKeyEnc
+        : reencryptWithActiveServerKey(row.pushdeerKeyEnc, env);
+      const nextLockDek =
+        row.dekWrappedLockEnc &&
+        !canDecryptWithPrimaryKeyOnly(row.dekWrappedLockEnc, env)
+          ? reencryptWithActiveServerKey(row.dekWrappedLockEnc, env)
+          : row.dekWrappedLockEnc ?? null;
+      const nextLockAdmin =
+        row.adminPrivateKeyLockEnc &&
+        !canDecryptWithPrimaryKeyOnly(row.adminPrivateKeyLockEnc, env)
+          ? reencryptWithActiveServerKey(row.adminPrivateKeyLockEnc, env)
+          : row.adminPrivateKeyLockEnc ?? null;
+
+      if (
+        !rowDecryptableWithPrimaryOnly(
+          {
+            ...row,
+            pushdeerKeyEnc: nextPushKey,
+            dekWrappedLockEnc: nextLockDek,
+            adminPrivateKeyLockEnc: nextLockAdmin,
+          },
+          env
+        )
+      ) {
         throw new Error(
           `Post-encryption primary-only verification failed for user ${row.username}`
         );
@@ -466,7 +517,13 @@ export async function runServerKeyRotationEngine(
       const swapped = await adapter.compareAndSwap(
         row.id,
         row.pushdeerKeyEnc,
-        reencrypted
+        nextPushKey,
+        {
+          expectedDekWrappedLockEnc: row.dekWrappedLockEnc ?? null,
+          newDekWrappedLockEnc: nextLockDek,
+          expectedAdminPrivateKeyLockEnc: row.adminPrivateKeyLockEnc ?? null,
+          newAdminPrivateKeyLockEnc: nextLockAdmin,
+        }
       );
       if (swapped) {
         totalRotated++;
@@ -486,7 +543,7 @@ export async function runServerKeyRotationEngine(
   const finalRows = await adapter.fetchAllRows();
   const failedUsers: string[] = [];
   for (const row of finalRows) {
-    if (!canDecryptWithPrimaryKeyOnly(row.pushdeerKeyEnc, env)) {
+    if (!rowDecryptableWithPrimaryOnly(row, env)) {
       failedUsers.push(row.username);
     }
   }

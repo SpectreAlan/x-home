@@ -51,6 +51,7 @@ import {
   parseVaultSalt,
   unwrapBytesWithKEK,
   unwrapDEKWithAdminPrivateKey,
+  verifyLockPasswordMaterial,
   verifyRotatedVaultMaterial,
   wrapBytesWithKEK,
   wrapDEKWithAdminPublicKey,
@@ -1298,6 +1299,128 @@ async function testVaultKeyRotationSelfCheck() {
   );
 }
 
+async function testEncryptedLockPasswordDoubleEnvelopeAndRotation() {
+  const { privateKeyPkcs8Bytes } = await generateAdminRSAKeyPair();
+  const rawDek = generateRawDEK();
+  const lockPassword = "2580"; // minimum 4-char custom lock password
+  const lockSalt = generateVersionedVaultSalt();
+  const lockKek = await deriveKEK(lockPassword, lockSalt);
+
+  const clientDekWrappedLock = await wrapBytesWithKEK(rawDek, lockKek);
+  const clientAdminWrappedLock = await wrapBytesWithKEK(
+    privateKeyPkcs8Bytes,
+    lockKek
+  );
+
+  // 1. Pre-submit self-check passes for valid admin & regular lock wrapping
+  await verifyLockPasswordMaterial({
+    lockPassword,
+    lockSalt,
+    expectedRawDek: rawDek,
+    dekWrappedLock: clientDekWrappedLock,
+    expectedAdminPrivBytes: privateKeyPkcs8Bytes,
+    adminPrivateKeyLockEnc: clientAdminWrappedLock,
+  });
+
+  // Wrong lock password / mismatched DEK / missing admin key MUST fail self-check
+  await assert.rejects(
+    () =>
+      verifyLockPasswordMaterial({
+        lockPassword: "9999",
+        lockSalt,
+        expectedRawDek: rawDek,
+        dekWrappedLock: clientDekWrappedLock,
+      }),
+    /无法使用锁屏密码解包 DEK/
+  );
+  await assert.rejects(
+    () =>
+      verifyLockPasswordMaterial({
+        lockPassword,
+        lockSalt,
+        expectedRawDek: generateRawDEK(),
+        dekWrappedLock: clientDekWrappedLock,
+      }),
+    /原始 DEK 不一致/
+  );
+  await assert.rejects(
+    () =>
+      verifyLockPasswordMaterial({
+        lockPassword,
+        lockSalt,
+        expectedRawDek: rawDek,
+        dekWrappedLock: clientDekWrappedLock,
+        expectedAdminPrivBytes: privateKeyPkcs8Bytes,
+        adminPrivateKeyLockEnc: null,
+      }),
+    /缺少重新封装的管理员私钥/
+  );
+
+  // 2. Server-side scrypt hash + double-layer AES-GCM encryption protects 4-char PIN from offline DB dump brute-force
+  const lockHash = await hashPasswordAsync(lockPassword);
+  assert.ok(lockHash.startsWith("scrypt:"));
+  assert.equal(await verifyPasswordAsync(lockPassword, lockHash), true);
+  assert.equal(await verifyPasswordAsync("0000", lockHash), false);
+
+  const keyV1 = "1".repeat(64);
+  const keyV2 = "2".repeat(64);
+  const envV1 = { nodeEnv: "production", serverDataKey: keyV1, serverDataKeyId: "data-v1" };
+  const envRotate = {
+    nodeEnv: "production",
+    serverDataKey: keyV2,
+    serverDataKeyId: "data-v2",
+    serverDataKeyPrevious: keyV1,
+    serverDataKeyPreviousId: "data-v1",
+  };
+  const envV2Only = { nodeEnv: "production", serverDataKey: keyV2, serverDataKeyId: "data-v2" };
+
+  const serverEncDekLock = encryptWithServerKey(clientDekWrappedLock, envV1);
+  const serverEncAdminLock = encryptWithServerKey(clientAdminWrappedLock, envV1);
+  assert.ok(serverEncDekLock.startsWith("v2:data-v1:"));
+
+  // 3. Server key rotation engine rotates BOTH pushdeerKeyEnc AND lock-wrapped DEK / admin key!
+  const rows = [
+    {
+      id: USER_A,
+      username: "admin",
+      pushdeerKeyEnc: encryptWithServerKey("PDU_ADMIN_KEY", envV1),
+      dekWrappedLockEnc: serverEncDekLock,
+      adminPrivateKeyLockEnc: serverEncAdminLock,
+    },
+  ];
+
+  const rot = await runServerKeyRotationEngine(
+    {
+      fetchAllRows: async () => rows.map((r) => ({ ...r })),
+      compareAndSwap: async (id, expectedPush, nextPush, extra) => {
+        const target = rows.find((r) => r.id === id);
+        if (!target || target.pushdeerKeyEnc !== expectedPush) return false;
+        if (target.dekWrappedLockEnc !== extra?.expectedDekWrappedLockEnc) return false;
+        if (target.adminPrivateKeyLockEnc !== extra?.expectedAdminPrivateKeyLockEnc) return false;
+        target.pushdeerKeyEnc = nextPush;
+        target.dekWrappedLockEnc = extra?.newDekWrappedLockEnc ?? "";
+        target.adminPrivateKeyLockEnc = extra?.newAdminPrivateKeyLockEnc ?? "";
+        return true;
+      },
+    },
+    { env: envRotate, maxPasses: 2 }
+  );
+  assert.equal(rot.rotatedCount, 1);
+  assert.equal(decryptWithServerKey(rows[0].dekWrappedLockEnc, envV2Only), clientDekWrappedLock);
+  assert.equal(decryptWithServerKey(rows[0].adminPrivateKeyLockEnc, envV2Only), clientAdminWrappedLock);
+
+  // Full end-to-end unwrap after server key rotation recovers exact DEK!
+  const recoveredDek = await unwrapBytesWithKEK(
+    decryptWithServerKey(rows[0].dekWrappedLockEnc, envV2Only),
+    await deriveKEK(lockPassword, lockSalt)
+  );
+  assert.deepEqual(recoveredDek, rawDek);
+
+  console.log(
+    "[PASS] 21. Encrypted 4+ char lock password double-envelope, self-check & server key rotation"
+  );
+}
+
 async function main() {
   await testGitHubStoragePathValidation();
   await testProdAdminCredentialsGuard();
@@ -1319,7 +1442,8 @@ async function main() {
   await testVersionedServerDataKeyRotation();
   await testStrictKeyRotationEngineAndRollingDeployOtp();
   await testVaultKeyRotationSelfCheck();
-  console.log("\nALL 20 SECURITY TEST SUITES PASSED!");
+  await testEncryptedLockPasswordDoubleEnvelopeAndRotation();
+  console.log("\nALL 21 SECURITY TEST SUITES PASSED!");
 }
 
 main().catch((err) => {

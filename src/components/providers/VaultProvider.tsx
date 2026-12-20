@@ -19,6 +19,7 @@ import {
   importDEK,
   unwrapBytesWithKEK,
   unwrapDEKWithAdminPrivateKey,
+  verifyLockPasswordMaterial,
   verifyRotatedVaultMaterial,
   wrapBytesWithKEK,
 } from "@/lib/crypto/vault";
@@ -43,6 +44,7 @@ interface VaultContextValue {
     vaultKey: string,
     opts?: UnlockOptions
   ) => Promise<void>;
+  unlockWithLockPassword: (lockPassword: string) => Promise<void>;
   lockVault: (reason?: "manual" | "timeout") => Promise<void>;
   retryServerLock: () => Promise<boolean>;
   updateAutoLock: (
@@ -50,6 +52,12 @@ interface VaultContextValue {
     minutes: number,
     currentPassword?: string
   ) => Promise<void>;
+  updateLockPassword: (params: {
+    currentPassword: string;
+    currentVaultKey: string;
+    newLockPassword: string;
+  }) => Promise<void>;
+  clearLockPassword: (currentPassword: string) => Promise<void>;
   updatePushDeerKey: (params: {
     currentPassword: string;
     currentVaultKey: string;
@@ -386,7 +394,6 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
             if (failRes.loggedOut) {
               clearMemoryVault();
               setUser(null);
-              showToast("连续 3 次输错个人密钥，已自动退出当前账号", "error");
               window.location.replace("/login");
               return;
             }
@@ -400,9 +407,7 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
                   }
                 : prev
             );
-            throw new Error(
-              `个人密钥不正确，还可重试 ${failRes.remaining} 次（连续 3 次错误将自动退出登录）`
-            );
+            throw new Error("个人密钥不正确");
           }
           throw new Error("个人密钥不正确，无法解密数据");
         }
@@ -437,7 +442,6 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
           if (unlockRes.loggedOut) {
             clearMemoryVault();
             setUser(null);
-            showToast("连续 3 次验证失败，已自动退出当前账号", "error");
             window.location.replace("/login");
             return;
           }
@@ -452,13 +456,7 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
                 : prev
             );
           }
-          const remainingText =
-            typeof unlockRes.remaining === "number"
-              ? `（剩余 ${unlockRes.remaining} 次机会）`
-              : "";
-          throw new Error(
-            `服务端解锁校验未通过${remainingText}，请重试、重新登录或联系管理员处理`
-          );
+          throw new Error("解锁校验未通过，请重试");
         }
 
         const unlockedProfile: UserProfile = {
@@ -481,7 +479,99 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
         privBytes?.fill(0);
       }
     },
-    [user, clearMemoryVault, showToast]
+    [user, clearMemoryVault]
+  );
+
+  const unlockWithLockPassword = useCallback(
+    async (lockPassword: string) => {
+      if (!user) {
+        throw new Error("未获取到用户信息，请重新登录");
+      }
+
+      const unlockRes = await securePost<{
+        unlocked: boolean;
+        loggedOut?: boolean;
+        failedAttempts?: number;
+        lockSalt?: string;
+        dekWrappedLock?: string;
+        adminPrivateKeyLockEnc?: string | null;
+      }>("/api/auth/lock-state", {
+        action: "unlock-lock-password",
+        lockPassword,
+      });
+
+      if (!unlockRes.unlocked) {
+        if (unlockRes.loggedOut) {
+          clearMemoryVault();
+          setUser(null);
+          window.location.replace("/login");
+          return;
+        }
+        if (typeof unlockRes.failedAttempts === "number") {
+          setUser((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  isLocked: true,
+                  lockFailedAttempts: unlockRes.failedAttempts!,
+                }
+              : prev
+          );
+        }
+        throw new Error("锁屏密码不正确");
+      }
+
+      if (!unlockRes.lockSalt || !unlockRes.dekWrappedLock) {
+        throw new Error("解锁数据异常，请改用个人数据密钥解锁");
+      }
+
+      const lockKek = await deriveKEK(lockPassword, unlockRes.lockSalt);
+      let rawDek: Uint8Array | null = null;
+      let privBytes: Uint8Array | null = null;
+
+      try {
+        try {
+          rawDek = await unwrapBytesWithKEK(unlockRes.dekWrappedLock, lockKek);
+        } catch {
+          throw new Error("本地密钥解包失败，请改用个人数据密钥解锁");
+        }
+
+        const importedDek = await importDEK(rawDek);
+        let importedAdminPriv: CryptoKey | null = null;
+
+        if (user.role === "admin" && unlockRes.adminPrivateKeyLockEnc) {
+          try {
+            privBytes = await unwrapBytesWithKEK(
+              unlockRes.adminPrivateKeyLockEnc,
+              lockKek
+            );
+            importedAdminPriv = await importAdminPrivateKey(privBytes);
+          } catch {
+            throw new Error("管理员私钥解包失败，请改用个人数据密钥解锁");
+          }
+        }
+
+        const unlockedProfile: UserProfile = {
+          ...user,
+          isLocked: false,
+          lockFailedAttempts: 0,
+        };
+
+        dekRef.current = importedDek;
+        setServerLockSyncFailed(false);
+        setServerLogoutFailed(false);
+        setUser(unlockedProfile);
+        setDek(importedDek);
+        setAdminPrivateKey(importedAdminPriv);
+        const now = Date.now();
+        lastActivityRef.current = now;
+        lastHeartbeatRef.current = now;
+      } finally {
+        rawDek?.fill(0);
+        privBytes?.fill(0);
+      }
+    },
+    [user, clearMemoryVault]
   );
 
   const updateAutoLock = useCallback(
@@ -511,6 +601,95 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
     },
     []
   );
+
+  const updateLockPassword = useCallback(
+    async (params: {
+      currentPassword: string;
+      currentVaultKey: string;
+      newLockPassword: string;
+    }) => {
+      if (!user) throw new Error("未获取到当前账号信息");
+      if (params.newLockPassword.length < 4) {
+        throw new Error("锁屏密码至少需要 4 位");
+      }
+      if (params.newLockPassword.length > 64) {
+        throw new Error("锁屏密码最多 64 位");
+      }
+
+      const vaultKek = await deriveKEK(params.currentVaultKey, user.vaultSalt);
+      let rawDek: Uint8Array | null = null;
+      let adminPrivBytes: Uint8Array | null = null;
+
+      try {
+        try {
+          rawDek = await unwrapBytesWithKEK(user.dekWrappedUser, vaultKek);
+        } catch {
+          throw new Error("当前个人数据密钥不正确");
+        }
+
+        if (user.role === "admin" && user.adminPrivateKeyEnc) {
+          try {
+            adminPrivBytes = await unwrapBytesWithKEK(
+              user.adminPrivateKeyEnc,
+              vaultKek
+            );
+          } catch {
+            throw new Error("当前个人密钥无法解包管理员私钥");
+          }
+        }
+
+        const lockSalt = generateVersionedVaultSalt();
+        const lockKek = await deriveKEK(params.newLockPassword, lockSalt);
+        const [dekWrappedLock, adminPrivateKeyLockEnc, dekProof] =
+          await Promise.all([
+            wrapBytesWithKEK(rawDek, lockKek),
+            adminPrivBytes
+              ? wrapBytesWithKEK(adminPrivBytes, lockKek)
+              : Promise.resolve(null),
+            computeDekProof(rawDek, user.vaultSalt),
+          ]);
+
+        await verifyLockPasswordMaterial({
+          lockPassword: params.newLockPassword,
+          lockSalt,
+          expectedRawDek: rawDek,
+          dekWrappedLock,
+          expectedAdminPrivBytes: adminPrivBytes,
+          adminPrivateKeyLockEnc,
+        });
+
+        await securePost<{ updated: boolean; hasLockPassword: boolean }>(
+          "/api/auth/update-settings",
+          {
+            action: "update-lock-password",
+            currentPassword: params.currentPassword,
+            dekProof,
+            lockPassword: params.newLockPassword,
+            lockSalt,
+            dekWrappedLock,
+            adminPrivateKeyLockEnc,
+          }
+        );
+
+        setUser((prev) => (prev ? { ...prev, hasLockPassword: true } : prev));
+      } finally {
+        rawDek?.fill(0);
+        adminPrivBytes?.fill(0);
+      }
+    },
+    [user]
+  );
+
+  const clearLockPassword = useCallback(async (currentPassword: string) => {
+    await securePost<{ updated: boolean; hasLockPassword: boolean }>(
+      "/api/auth/update-settings",
+      {
+        action: "clear-lock-password",
+        currentPassword,
+      }
+    );
+    setUser((prev) => (prev ? { ...prev, hasLockPassword: false } : prev));
+  }, []);
 
   const updatePushDeerKey = useCallback(
     async (params: {
@@ -670,9 +849,12 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
         serverLockSyncFailed,
         serverLogoutFailed,
         unlockWithVaultKey,
+        unlockWithLockPassword,
         lockVault,
         retryServerLock,
         updateAutoLock,
+        updateLockPassword,
+        clearLockPassword,
         updatePushDeerKey,
         changeVaultKey,
         logout,

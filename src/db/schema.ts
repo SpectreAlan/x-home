@@ -42,6 +42,10 @@ export const users = pgTable("users", {
   credentialVersion: integer("credential_version").default(1).notNull(),
   autoLockEnabled: boolean("auto_lock_enabled").default(false).notNull(),
   autoLockMinutes: integer("auto_lock_minutes").default(5).notNull(),
+  lockPasswordHash: text("lock_password_hash"),
+  lockSalt: text("lock_salt"),
+  dekWrappedLockEnc: text("dek_wrapped_lock_enc"),
+  adminPrivateKeyLockEnc: text("admin_private_key_lock_enc"),
   isActive: boolean("is_active").default(true).notNull(),
   deletingAt: timestamp("deleting_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true })

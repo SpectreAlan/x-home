@@ -28,6 +28,9 @@ export const POST = withEncryptedApi(
         dekWrappedUser: user.dekWrappedUser,
         adminPrivateKeyEnc: user.adminPrivateKeyEnc,
         hasPushKey: Boolean(user.pushdeerKeyEnc),
+        hasLockPassword: Boolean(
+          user.lockPasswordHash && user.lockSalt && user.dekWrappedLockEnc
+        ),
         autoLockEnabled: user.autoLockEnabled,
         autoLockMinutes: user.autoLockMinutes,
         // Per-session lock status from authoritative sessions table

@@ -1,0 +1,127 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --ios-bg: #f2f2f7;
+  --ios-surface: #ffffff;
+  --ios-surface-glass: rgba(255, 255, 255, 0.78);
+  --ios-surface-elevated: rgba(255, 255, 255, 0.92);
+  --ios-border: rgba(60, 60, 67, 0.12);
+  --ios-text: #1c1c1e;
+  --ios-subtext: #6e6e73;
+  --ios-tint: #007aff;
+  --ios-green: #34c759;
+  --ios-orange: #ff9500;
+  --ios-indigo: #5856d6;
+  --ios-red: #ff3b30;
+}
+
+.dark {
+  --ios-bg: #000000;
+  --ios-surface: #1c1c1e;
+  --ios-surface-glass: rgba(28, 28, 30, 0.78);
+  --ios-surface-elevated: rgba(44, 44, 46, 0.88);
+  --ios-border: rgba(255, 255, 255, 0.12);
+  --ios-text: #f5f5f7;
+  --ios-subtext: #98989d;
+  --ios-tint: #0a84ff;
+  --ios-green: #30d158;
+  --ios-orange: #ff9f0a;
+  --ios-indigo: #5e5ce6;
+  --ios-red: #ff453a;
+}
+
+html,
+body {
+  background-color: var(--ios-bg);
+  color: var(--ios-text);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text",
+    "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  overscroll-behavior-y: none;
+}
+
+.ios-glass {
+  background-color: var(--ios-surface-glass);
+  backdrop-filter: saturate(180%) blur(24px);
+  -webkit-backdrop-filter: saturate(180%) blur(24px);
+  border: 0.5px solid var(--ios-border);
+}
+
+.ios-card {
+  background-color: var(--ios-surface);
+  border: 0.5px solid var(--ios-border);
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.04);
+}
+
+.dark .ios-card {
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.35);
+}
+
+.ios-input {
+  background-color: rgba(118, 118, 128, 0.12);
+  border: 1px solid transparent;
+  transition: all 0.18s ease;
+}
+
+.ios-input:focus {
+  outline: none;
+  border-color: var(--ios-tint);
+  background-color: var(--ios-surface);
+  box-shadow: 0 0 0 3px rgba(0, 122, 255, 0.16);
+}
+
+.dark .ios-input {
+  background-color: rgba(118, 118, 128, 0.24);
+}
+
+.dark .ios-input:focus {
+  background-color: #2c2c2e;
+  box-shadow: 0 0 0 3px rgba(10, 132, 255, 0.25);
+}
+
+.ios-btn-primary {
+  background: linear-gradient(180deg, #1a8cff 0%, #007aff 100%);
+  color: #ffffff;
+  box-shadow: 0 2px 10px rgba(0, 122, 255, 0.28);
+  transition: transform 0.12s ease, opacity 0.15s ease, box-shadow 0.15s ease;
+}
+
+.ios-btn-primary:hover:not(:disabled) {
+  opacity: 0.94;
+}
+
+.ios-btn-primary:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.ios-btn-primary:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.pb-safe {
+  padding-bottom: max(0.65rem, env(safe-area-inset-bottom));
+}
+
+.pt-safe {
+  padding-top: env(safe-area-inset-top);
+}
+
+/* Custom thin scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(128, 128, 128, 0.3);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(128, 128, 128, 0.5);
+}

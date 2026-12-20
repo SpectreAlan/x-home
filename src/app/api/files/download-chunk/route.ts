@@ -1,0 +1,63 @@
+import { and, eq } from "drizzle-orm";
+import { z } from "zod";
+import { getDb } from "@/db";
+import { files } from "@/db/schema";
+import { ApiError, withEncryptedApi } from "@/lib/api-wrapper";
+import { bytesToBase64 } from "@/lib/crypto/encoding";
+import { downloadChunkFromGitHub } from "@/lib/github-storage";
+
+export const dynamic = "force-dynamic";
+
+const schema = z.object({
+  fileId: z.string().uuid(),
+  chunkIndex: z.number().int().min(0),
+  targetUserId: z.string().uuid().optional(),
+});
+
+export const POST = withEncryptedApi(
+  { requireAuth: true },
+  async ({ body, session }) => {
+    const parsed = schema.safeParse(body);
+    if (!parsed.success) {
+      throw new ApiError("下载参数错误", 400);
+    }
+
+    const data = parsed.data;
+    let ownerId = session!.uid;
+    if (data.targetUserId && data.targetUserId !== session!.uid) {
+      if (session!.role !== "admin") {
+        throw new ApiError("无权下载其他用户的文件", 403);
+      }
+      ownerId = data.targetUserId;
+    }
+
+    const db = getDb();
+    const [fileRow] = await db
+      .select()
+      .from(files)
+      .where(and(eq(files.id, data.fileId), eq(files.userId, ownerId)))
+      .limit(1);
+
+    if (!fileRow) {
+      throw new ApiError("文件不存在或已被删除", 404);
+    }
+
+    if (fileRow.expiresAt && fileRow.expiresAt.getTime() <= Date.now()) {
+      throw new ApiError("该文件已过时效并失效", 410);
+    }
+
+    const chunk = fileRow.storageChunks.find(
+      (c) => c.index === data.chunkIndex
+    );
+    if (!chunk) {
+      throw new ApiError("文件分片不存在", 404);
+    }
+
+    const rawBytes = await downloadChunkFromGitHub(chunk.path);
+    return {
+      chunkIndex: data.chunkIndex,
+      totalChunks: fileRow.storageChunks.length,
+      contentBase64: bytesToBase64(rawBytes),
+    };
+  }
+);

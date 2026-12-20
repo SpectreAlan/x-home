@@ -1,0 +1,21 @@
+name: TTL Expired Items Cleanup
+
+on:
+  schedule:
+    # Run every 10 minutes to physically purge expired notes, bookmarks, and GitHub files
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger xHome Cleanup Endpoint
+        run: |
+          if [ -z "${{ secrets.XHOME_SITE_URL }}" ] || [ -z "${{ secrets.CRON_SECRET }}" ]; then
+            echo "XHOME_SITE_URL or CRON_SECRET not configured yet, skipping."
+            exit 0
+          fi
+          curl --fail-with-body -sS -X POST "${{ secrets.XHOME_SITE_URL }}/api/cron/cleanup" \
+            -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" \
+            -H "Content-Type: application/json"

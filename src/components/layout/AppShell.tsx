@@ -1,0 +1,249 @@
+"use client";
+
+import React from "react";
+import Link from "next/link";
+import { usePathname } from "next/navigation";
+import {
+  FolderArchive,
+  Globe,
+  Home,
+  Lock,
+  LogOut,
+  Moon,
+  Settings,
+  Shield,
+  StickyNote,
+  Sun,
+} from "lucide-react";
+import { useTheme } from "@/components/providers/ThemeProvider";
+import { useVault } from "@/components/providers/VaultProvider";
+import { VaultLockOverlay } from "@/components/ui/VaultLockOverlay";
+
+const NAV_ITEMS = [
+  { href: "/", label: "首页", icon: Home, color: "text-[#007AFF]" },
+  { href: "/notes", label: "便签", icon: StickyNote, color: "text-[#FF9500]" },
+  { href: "/bookmarks", label: "网站", icon: Globe, color: "text-[#5856D6]" },
+  { href: "/files", label: "文件", icon: FolderArchive, color: "text-[#34C759]" },
+];
+
+export function AppShell({ children }: { children: React.ReactNode }) {
+  const pathname = usePathname();
+  const { user, loading, isUnlocked, lockVault, logout } = useVault();
+  const { resolvedDark, setTheme } = useTheme();
+
+  if (loading) {
+    return (
+      <div className="flex min-h-dvh items-center justify-center">
+        <div className="flex flex-col items-center gap-3">
+          <div className="h-9 w-9 animate-spin rounded-full border-[3px] border-[var(--ios-tint)] border-t-transparent" />
+          <span className="text-xs font-medium text-[var(--ios-subtext)]">
+            正在建立端到端安全通道...
+          </span>
+        </div>
+      </div>
+    );
+  }
+
+  if (user && !isUnlocked) {
+    return <VaultLockOverlay />;
+  }
+
+  const isAdmin = user?.role === "admin";
+
+  return (
+    <div className="min-h-dvh bg-[var(--ios-bg)] text-[var(--ios-text)]">
+      {/* Desktop Frosted Sidebar */}
+      <aside className="ios-glass fixed inset-y-0 left-0 z-30 hidden w-[252px] flex-col justify-between border-r border-[var(--ios-border)] p-4 md:flex">
+        <div>
+          {/* Brand Header */}
+          <Link
+            href="/"
+            className="mb-6 flex items-center gap-3 rounded-2xl px-2.5 py-2 transition hover:bg-zinc-500/8"
+          >
+            <div className="flex h-10 w-10 items-center justify-center rounded-[14px] bg-gradient-to-br from-[#0A84FF] via-[#5856D6] to-[#AF52DE] text-lg font-bold text-white shadow-md shadow-indigo-500/25">
+              x
+            </div>
+            <div className="min-w-0">
+              <div className="truncate text-[17px] font-bold tracking-tight">
+                xHome
+              </div>
+              <div className="truncate text-[11px] text-[var(--ios-subtext)]">
+                {user?.username || "加密空间"}
+                {isAdmin ? " · 管理员" : ""}
+              </div>
+            </div>
+          </Link>
+
+          {/* Primary Nav */}
+          <nav className="space-y-1">
+            {NAV_ITEMS.map((item) => {
+              const active =
+                item.href === "/"
+                  ? pathname === "/"
+                  : pathname.startsWith(item.href);
+              const Icon = item.icon;
+              return (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  className={`flex items-center gap-3 rounded-[14px] px-3.5 py-2.5 text-[15px] font-medium transition ${
+                    active
+                      ? "bg-[var(--ios-tint)] text-white shadow-sm shadow-blue-500/25"
+                      : "text-[var(--ios-text)] hover:bg-zinc-500/10"
+                  }`}
+                >
+                  <Icon
+                    className={`h-[19px] w-[19px] ${
+                      active ? "text-white" : item.color
+                    }`}
+                  />
+                  <span>{item.label}</span>
+                </Link>
+              );
+            })}
+          </nav>
+
+          {/* System Nav */}
+          <div className="mt-6 border-t border-[var(--ios-border)] pt-4">
+            <p className="mb-2 px-3 text-[11px] font-semibold uppercase tracking-wider text-[var(--ios-subtext)]">
+              系统与安全
+            </p>
+            <nav className="space-y-1">
+              {isAdmin && (
+                <Link
+                  href="/admin"
+                  className={`flex items-center gap-3 rounded-[14px] px-3.5 py-2.5 text-[15px] font-medium transition ${
+                    pathname.startsWith("/admin")
+                      ? "bg-[#FF3B30] text-white shadow-sm shadow-red-500/25"
+                      : "text-[var(--ios-text)] hover:bg-zinc-500/10"
+                  }`}
+                >
+                  <Shield
+                    className={`h-[19px] w-[19px] ${
+                      pathname.startsWith("/admin")
+                        ? "text-white"
+                        : "text-[#FF3B30]"
+                    }`}
+                  />
+                  <span>管理员控制台</span>
+                </Link>
+              )}
+              <Link
+                href="/settings"
+                className={`flex items-center gap-3 rounded-[14px] px-3.5 py-2.5 text-[15px] font-medium transition ${
+                  pathname.startsWith("/settings")
+                    ? "bg-[var(--ios-tint)] text-white shadow-sm"
+                    : "text-[var(--ios-text)] hover:bg-zinc-500/10"
+                }`}
+              >
+                <Settings
+                  className={`h-[19px] w-[19px] ${
+                    pathname.startsWith("/settings")
+                      ? "text-white"
+                      : "text-zinc-500"
+                  }`}
+                />
+                <span>安全与设置</span>
+              </Link>
+            </nav>
+          </div>
+        </div>
+
+        {/* Bottom Actions */}
+        <div className="space-y-2 border-t border-[var(--ios-border)] pt-3">
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setTheme(resolvedDark ? "light" : "dark")}
+              className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-zinc-500/10 py-2 text-xs font-medium transition hover:bg-zinc-500/20"
+            >
+              {resolvedDark ? (
+                <>
+                  <Sun className="h-3.5 w-3.5 text-[#FF9F0A]" /> 浅色
+                </>
+              ) : (
+                <>
+                  <Moon className="h-3.5 w-3.5 text-[#5856D6]" /> 深色
+                </>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={lockVault}
+              title="锁定保险库"
+              className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-zinc-500/10 py-2 text-xs font-medium transition hover:bg-zinc-500/20"
+            >
+              <Lock className="h-3.5 w-3.5" /> 锁定
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={() => logout()}
+            className="flex w-full items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-medium text-[#FF3B30] transition hover:bg-[#FF3B30]/10"
+          >
+            <LogOut className="h-3.5 w-3.5" />
+            安全退出登录
+          </button>
+        </div>
+      </aside>
+
+      {/* Main Content Container */}
+      <main className="min-h-dvh pb-24 md:pb-10 md:pl-[252px]">
+        <div className="mx-auto max-w-6xl px-4 py-5 sm:px-6 md:px-8 md:py-7">
+          {children}
+        </div>
+      </main>
+
+      {/* Mobile iOS Bottom Tab Bar */}
+      <nav className="ios-glass fixed inset-x-0 bottom-0 z-30 border-t border-[var(--ios-border)] px-2 pt-2 pb-safe md:hidden">
+        <div className="mx-auto flex max-w-md items-center justify-around">
+          {NAV_ITEMS.map((item) => {
+            const active =
+              item.href === "/"
+                ? pathname === "/"
+                : pathname.startsWith(item.href);
+            const Icon = item.icon;
+            return (
+              <Link
+                key={item.href}
+                href={item.href}
+                className={`flex min-w-[54px] flex-col items-center gap-0.5 rounded-xl py-1 transition active:scale-90 ${
+                  active
+                    ? "text-[var(--ios-tint)]"
+                    : "text-[var(--ios-subtext)]"
+                }`}
+              >
+                <Icon className="h-[22px] w-[22px]" strokeWidth={active ? 2.2 : 1.75} />
+                <span className="text-[10px] font-medium">{item.label}</span>
+              </Link>
+            );
+          })}
+          {isAdmin ? (
+            <Link
+              href="/admin"
+              className={`flex min-w-[54px] flex-col items-center gap-0.5 rounded-xl py-1 transition active:scale-90 ${
+                pathname.startsWith("/admin")
+                  ? "text-[#FF3B30]"
+                  : "text-[var(--ios-subtext)]"
+              }`}
+            >
+              <Shield className="h-[22px] w-[22px]" strokeWidth={pathname.startsWith("/admin") ? 2.2 : 1.75} />
+              <span className="text-[10px] font-medium">管理</span>
+            </Link>
+          ) : null}
+          <Link
+            href="/settings"
+            className={`flex min-w-[54px] flex-col items-center gap-0.5 rounded-xl py-1 transition active:scale-90 ${
+              pathname.startsWith("/settings")
+                ? "text-[var(--ios-tint)]"
+                : "text-[var(--ios-subtext)]"
+            }`}
+          >
+            <Settings className="h-[22px] w-[22px]" strokeWidth={pathname.startsWith("/settings") ? 2.2 : 1.75} />
+            <span className="text-[10px] font-medium">设置</span>
+          </Link>
+        </div>
+      </nav>
+    </div>
+  );
+}

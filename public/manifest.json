@@ -1,0 +1,18 @@
+{
+  "name": "xHome",
+  "short_name": "xHome",
+  "description": "个人加密工作主页 — 便签、收藏网站、加密文件备份",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F2F2F7",
+  "theme_color": "#007AFF",
+  "orientation": "portrait-primary",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

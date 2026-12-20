@@ -1,0 +1,98 @@
+import {
+  base64ToBytes,
+  bytesToBase64,
+  bytesToUtf8,
+  toArrayBuffer,
+  utf8ToBytes,
+} from "./crypto/encoding";
+
+export const SESSION_COOKIE_NAME = "xhome_session";
+export const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 7; // 7 days
+
+export interface SessionPayload {
+  uid: string;
+  username: string;
+  role: "admin" | "user";
+  exp: number; // Unix seconds
+}
+
+function getSessionSecret(): string {
+  const secret = process.env.SERVER_MASTER_KEY;
+  if (!secret || secret.length < 16) {
+    if (process.env.NODE_ENV === "production") {
+      throw new Error("SERVER_MASTER_KEY must be configured in production.");
+    }
+    return "dev-fallback-server-master-key-change-in-production-0123456789";
+  }
+  return secret;
+}
+
+function toBase64Url(bytes: Uint8Array): string {
+  return bytesToBase64(bytes)
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/g, "");
+}
+
+function fromBase64Url(str: string): Uint8Array {
+  const padded = str.replace(/-/g, "+").replace(/_/g, "/");
+  const padLen = (4 - (padded.length % 4)) % 4;
+  return base64ToBytes(padded + "=".repeat(padLen));
+}
+
+async function getHmacKey(): Promise<CryptoKey> {
+  return globalThis.crypto.subtle.importKey(
+    "raw",
+    toArrayBuffer(utf8ToBytes(`xhome-session-v1:${getSessionSecret()}`)),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign", "verify"]
+  );
+}
+
+export async function signSessionToken(
+  payload: Omit<SessionPayload, "exp">,
+  maxAgeSeconds = SESSION_MAX_AGE_SECONDS
+): Promise<string> {
+  const fullPayload: SessionPayload = {
+    ...payload,
+    exp: Math.floor(Date.now() / 1000) + maxAgeSeconds,
+  };
+  const body = toBase64Url(utf8ToBytes(JSON.stringify(fullPayload)));
+  const key = await getHmacKey();
+  const sig = await globalThis.crypto.subtle.sign(
+    "HMAC",
+    key,
+    toArrayBuffer(utf8ToBytes(body))
+  );
+  return `${body}.${toBase64Url(new Uint8Array(sig))}`;
+}
+
+export async function verifySessionToken(
+  token: string | undefined | null
+): Promise<SessionPayload | null> {
+  if (!token) return null;
+  const parts = token.split(".");
+  if (parts.length !== 2) return null;
+  const [body, sigStr] = parts;
+
+  try {
+    const key = await getHmacKey();
+    const valid = await globalThis.crypto.subtle.verify(
+      "HMAC",
+      key,
+      toArrayBuffer(fromBase64Url(sigStr)),
+      toArrayBuffer(utf8ToBytes(body))
+    );
+    if (!valid) return null;
+
+    const payload = JSON.parse(
+      bytesToUtf8(fromBase64Url(body))
+    ) as SessionPayload;
+    if (!payload.uid || !payload.username || !payload.exp) return null;
+    if (payload.exp < Math.floor(Date.now() / 1000)) return null;
+    return payload;
+  } catch {
+    return null;
+  }
+}

@@ -1,0 +1,577 @@
+"use client";
+
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
+import { motion } from "framer-motion";
+import {
+  ArrowRight,
+  Copy,
+  ExternalLink,
+  FolderArchive,
+  Globe,
+  KeyRound,
+  Pin,
+  Plus,
+  RefreshCw,
+  Search,
+  Sparkles,
+  StickyNote,
+} from "lucide-react";
+import { AppShell } from "@/components/layout/AppShell";
+import { useToast } from "@/components/providers/ToastProvider";
+import { useVault } from "@/components/providers/VaultProvider";
+import { TtlBadge } from "@/components/ui/TtlSelector";
+import type {
+  DecryptedBookmark,
+  DecryptedFile,
+  DecryptedNote,
+} from "@/lib/types";
+import {
+  fetchBookmarks,
+  fetchFiles,
+  fetchNotes,
+  formatFileSize,
+} from "@/lib/vault-service";
+
+export default function HomePage() {
+  const { user, dek, isUnlocked } = useVault();
+  const { showToast } = useToast();
+
+  const [notes, setNotes] = useState<DecryptedNote[]>([]);
+  const [bookmarks, setBookmarks] = useState<DecryptedBookmark[]>([]);
+  const [files, setFiles] = useState<DecryptedFile[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [query, setQuery] = useState("");
+
+  const loadAll = useCallback(async () => {
+    if (!dek) return;
+    setLoading(true);
+    try {
+      const [n, b, f] = await Promise.all([
+        fetchNotes(dek),
+        fetchBookmarks(dek),
+        fetchFiles(dek),
+      ]);
+      setNotes(n);
+      setBookmarks(b);
+      setFiles(f);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "加载数据失败", "error");
+    } finally {
+      setLoading(false);
+    }
+  }, [dek, showToast]);
+
+  useEffect(() => {
+    if (isUnlocked) {
+      loadAll();
+    }
+  }, [isUnlocked, loadAll]);
+
+  const copyText = async (text: string, label: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast(`已复制${label}`, "success");
+    } catch {
+      showToast("复制失败，请手动复制", "error");
+    }
+  };
+
+  const q = query.trim().toLowerCase();
+
+  const pinnedNotes = useMemo(
+    () =>
+      notes.filter(
+        (n) =>
+          n.isPinned &&
+          (!q ||
+            n.data.title.toLowerCase().includes(q) ||
+            n.data.content.toLowerCase().includes(q) ||
+            n.data.tags.some((t) => t.toLowerCase().includes(q)))
+      ),
+    [notes, q]
+  );
+
+  const pinnedBookmarks = useMemo(
+    () =>
+      bookmarks.filter(
+        (b) =>
+          b.isPinned &&
+          (!q ||
+            b.data.title.toLowerCase().includes(q) ||
+            b.data.url.toLowerCase().includes(q) ||
+            b.data.username.toLowerCase().includes(q))
+      ),
+    [bookmarks, q]
+  );
+
+  const pinnedFiles = useMemo(
+    () =>
+      files.filter(
+        (f) =>
+          f.isPinned &&
+          (!q ||
+            f.data.originalName.toLowerCase().includes(q) ||
+            f.data.note.toLowerCase().includes(q))
+      ),
+    [files, q]
+  );
+
+  const searchResults = useMemo(() => {
+    if (!q) return null;
+    return {
+      notes: notes.filter(
+        (n) =>
+          n.data.title.toLowerCase().includes(q) ||
+          n.data.content.toLowerCase().includes(q) ||
+          n.data.tags.some((t) => t.toLowerCase().includes(q))
+      ),
+      bookmarks: bookmarks.filter(
+        (b) =>
+          b.data.title.toLowerCase().includes(q) ||
+          b.data.url.toLowerCase().includes(q) ||
+          b.data.username.toLowerCase().includes(q) ||
+          b.data.note.toLowerCase().includes(q)
+      ),
+      files: files.filter(
+        (f) =>
+          f.data.originalName.toLowerCase().includes(q) ||
+          f.data.note.toLowerCase().includes(q)
+      ),
+    };
+  }, [notes, bookmarks, files, q]);
+
+  const totalPinned =
+    pinnedNotes.length + pinnedBookmarks.length + pinnedFiles.length;
+
+  const expiringCount = useMemo(() => {
+    const soon = Date.now() + 24 * 60 * 60 * 1000;
+    const isSoon = (exp: string | null) =>
+      Boolean(exp && new Date(exp).getTime() <= soon);
+    return (
+      notes.filter((x) => isSoon(x.expiresAt)).length +
+      bookmarks.filter((x) => isSoon(x.expiresAt)).length +
+      files.filter((x) => isSoon(x.expiresAt)).length
+    );
+  }, [notes, bookmarks, files]);
+
+  return (
+    <AppShell>
+      <div className="space-y-7">
+        {/* Top iOS Large Title + Quick Actions */}
+        <header className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+          <div>
+            <p className="text-xs font-semibold uppercase tracking-wider text-[var(--ios-tint)]">
+              xHome 端到端加密工作台
+            </p>
+            <h1 className="mt-1 text-3xl font-bold tracking-tight sm:text-[34px]">
+              你好，{user?.username || "朋友"}
+            </h1>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={loadAll}
+              disabled={loading}
+              className="flex h-10 w-10 items-center justify-center rounded-full bg-zinc-500/12 text-[var(--ios-text)] transition hover:bg-zinc-500/20 active:scale-90"
+              title="刷新数据"
+            >
+              <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
+            </button>
+            <Link
+              href="/notes?new=1"
+              className="ios-btn-primary inline-flex items-center gap-1.5 rounded-full px-4 py-2.5 text-sm font-semibold"
+            >
+              <Plus className="h-4 w-4" />
+              记一条便签
+            </Link>
+          </div>
+        </header>
+
+        {/* Spotlight Global In-Memory Search */}
+        <div className="relative">
+          <Search className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ios-subtext)]" />
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="全局搜索已解密的便签、收藏网站、用户名或备份文件..."
+            className="ios-input w-full rounded-2xl py-3.5 pl-11 pr-4 text-sm"
+          />
+        </div>
+
+        {/* Search Results Mode */}
+        {searchResults ? (
+          <section className="space-y-4">
+            <h2 className="text-sm font-semibold text-[var(--ios-subtext)]">
+              搜索结果（{searchResults.notes.length + searchResults.bookmarks.length + searchResults.files.length} 项）
+            </h2>
+            {searchResults.notes.length +
+              searchResults.bookmarks.length +
+              searchResults.files.length ===
+            0 ? (
+              <div className="ios-card rounded-[22px] p-8 text-center text-sm text-[var(--ios-subtext)]">
+                未找到匹配「{query}」的记录
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {searchResults.notes.map((n) => (
+                  <div key={n.id} className="ios-card rounded-[20px] p-4">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#FF9500]">
+                        <StickyNote className="h-3.5 w-3.5" /> 便签
+                      </span>
+                      <TtlBadge expiresAt={n.expiresAt} />
+                    </div>
+                    <h3 className="mt-2 truncate font-semibold">
+                      {n.data.title || "无标题便签"}
+                    </h3>
+                    <p className="mt-1 line-clamp-2 text-xs text-[var(--ios-subtext)]">
+                      {n.data.content}
+                    </p>
+                    <div className="mt-3 flex items-center justify-between">
+                      <button
+                        type="button"
+                        onClick={() => copyText(n.data.content, "便签内容")}
+                        className="inline-flex items-center gap-1 rounded-full bg-zinc-500/10 px-2.5 py-1 text-xs font-medium hover:bg-zinc-500/20"
+                      >
+                        <Copy className="h-3 w-3" /> 复制
+                      </button>
+                      <Link
+                        href="/notes"
+                        className="text-xs font-medium text-[var(--ios-tint)]"
+                      >
+                        查看详情
+                      </Link>
+                    </div>
+                  </div>
+                ))}
+                {searchResults.bookmarks.map((b) => (
+                  <div key={b.id} className="ios-card rounded-[20px] p-4">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#5856D6]">
+                        <Globe className="h-3.5 w-3.5" /> 收藏网站
+                      </span>
+                      <TtlBadge expiresAt={b.expiresAt} />
+                    </div>
+                    <h3 className="mt-2 truncate font-semibold">{b.data.title}</h3>
+                    <p className="mt-0.5 truncate text-xs text-[var(--ios-subtext)]">
+                      {b.data.url}
+                    </p>
+                    <div className="mt-3 flex flex-wrap gap-1.5">
+                      {b.data.username && (
+                        <button
+                          type="button"
+                          onClick={() => copyText(b.data.username, "用户名")}
+                          className="rounded-full bg-zinc-500/10 px-2.5 py-1 text-xs font-medium hover:bg-zinc-500/20"
+                        >
+                          复制账号
+                        </button>
+                      )}
+                      {b.data.password && (
+                        <button
+                          type="button"
+                          onClick={() => copyText(b.data.password, "密码")}
+                          className="rounded-full bg-[#5856D6]/12 px-2.5 py-1 text-xs font-medium text-[#5856D6] hover:bg-[#5856D6]/20"
+                        >
+                          复制密码
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+                {searchResults.files.map((f) => (
+                  <div key={f.id} className="ios-card rounded-[20px] p-4">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#34C759]">
+                        <FolderArchive className="h-3.5 w-3.5" /> 加密文件
+                      </span>
+                      <TtlBadge expiresAt={f.expiresAt} />
+                    </div>
+                    <h3 className="mt-2 truncate font-semibold">
+                      {f.data.originalName}
+                    </h3>
+                    <p className="mt-0.5 text-xs text-[var(--ios-subtext)]">
+                      {formatFileSize(f.data.originalSize)} · AES-256 ZIP
+                    </p>
+                    <div className="mt-3 flex justify-end">
+                      <Link
+                        href="/files"
+                        className="text-xs font-medium text-[var(--ios-tint)]"
+                      >
+                        前往解密下载
+                      </Link>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        ) : (
+          <>
+            {/* Section A: 常用区 (Pinned Bento Grid) */}
+            <section className="space-y-3.5">
+              <div className="flex items-center justify-between">
+                <h2 className="flex items-center gap-2 text-[19px] font-bold tracking-tight">
+                  <Pin className="h-4 w-4 text-[#FF9500]" />
+                  常用置顶区
+                </h2>
+                <span className="text-xs text-[var(--ios-subtext)]">
+                  共 {totalPinned} 项常用
+                </span>
+              </div>
+
+              {loading ? (
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  {[1, 2, 3].map((i) => (
+                    <div
+                      key={i}
+                      className="ios-card h-32 animate-pulse rounded-[22px] p-4"
+                    />
+                  ))}
+                </div>
+              ) : totalPinned === 0 ? (
+                <div className="ios-card flex flex-col items-center justify-center rounded-[24px] px-6 py-9 text-center">
+                  <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-[#FF9500]/12 text-[#FF9500]">
+                    <Sparkles className="h-6 w-6" />
+                  </div>
+                  <p className="text-sm font-semibold">常用区还没有置顶项目</p>
+                  <p className="mt-1 text-xs text-[var(--ios-subtext)]">
+                    在便签、收藏网站或文件备份中开启「置顶到常用区」，即可在此一键直达。
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
+                  {pinnedNotes.map((note) => (
+                    <motion.div
+                      key={`n-${note.id}`}
+                      whileHover={{ y: -2 }}
+                      className="ios-card flex flex-col justify-between rounded-[22px] p-4"
+                    >
+                      <div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 rounded-full bg-[#FF9500]/12 px-2.5 py-0.5 text-[11px] font-semibold text-[#FF9500]">
+                            <StickyNote className="h-3 w-3" /> 常用便签
+                          </span>
+                          <TtlBadge expiresAt={note.expiresAt} />
+                        </div>
+                        <h3 className="mt-2.5 truncate text-[15px] font-semibold">
+                          {note.data.title || "未命名便签"}
+                        </h3>
+                        <p className="mt-1 line-clamp-3 whitespace-pre-wrap text-xs leading-relaxed text-[var(--ios-subtext)]">
+                          {note.data.content}
+                        </p>
+                      </div>
+                      <div className="mt-3.5 flex items-center justify-between border-t border-[var(--ios-border)] pt-2.5">
+                        <button
+                          type="button"
+                          onClick={() => copyText(note.data.content, "便签内容")}
+                          className="inline-flex items-center gap-1 rounded-full bg-zinc-500/10 px-3 py-1 text-xs font-medium transition hover:bg-zinc-500/20"
+                        >
+                          <Copy className="h-3 w-3" /> 复制正文
+                        </button>
+                        <Link
+                          href="/notes"
+                          className="text-xs font-medium text-[var(--ios-tint)]"
+                        >
+                          管理
+                        </Link>
+                      </div>
+                    </motion.div>
+                  ))}
+
+                  {pinnedBookmarks.map((bm) => (
+                    <motion.div
+                      key={`b-${bm.id}`}
+                      whileHover={{ y: -2 }}
+                      className="ios-card flex flex-col justify-between rounded-[22px] p-4"
+                    >
+                      <div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 rounded-full bg-[#5856D6]/12 px-2.5 py-0.5 text-[11px] font-semibold text-[#5856D6]">
+                            <Globe className="h-3 w-3" /> 常用网站
+                          </span>
+                          <TtlBadge expiresAt={bm.expiresAt} />
+                        </div>
+                        <h3 className="mt-2.5 truncate text-[15px] font-semibold">
+                          {bm.data.title}
+                        </h3>
+                        <p className="mt-0.5 truncate text-xs text-[var(--ios-subtext)]">
+                          {bm.data.url}
+                        </p>
+                        {bm.data.username && (
+                          <p className="mt-1.5 truncate text-xs text-[var(--ios-subtext)]">
+                            账号：{bm.data.username}
+                          </p>
+                        )}
+                      </div>
+                      <div className="mt-3.5 flex flex-wrap items-center gap-1.5 border-t border-[var(--ios-border)] pt-2.5">
+                        {bm.data.url && (
+                          <a
+                            href={
+                              bm.data.url.startsWith("http")
+                                ? bm.data.url
+                                : `https://${bm.data.url}`
+                            }
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 rounded-full bg-[var(--ios-tint)]/12 px-2.5 py-1 text-xs font-medium text-[var(--ios-tint)]"
+                          >
+                            <ExternalLink className="h-3 w-3" /> 打开
+                          </a>
+                        )}
+                        {bm.data.username && (
+                          <button
+                            type="button"
+                            onClick={() => copyText(bm.data.username, "用户名")}
+                            className="inline-flex items-center gap-1 rounded-full bg-zinc-500/10 px-2.5 py-1 text-xs font-medium hover:bg-zinc-500/20"
+                          >
+                            <Copy className="h-3 w-3" /> 账号
+                          </button>
+                        )}
+                        {bm.data.password && (
+                          <button
+                            type="button"
+                            onClick={() => copyText(bm.data.password, "密码")}
+                            className="inline-flex items-center gap-1 rounded-full bg-[#5856D6]/12 px-2.5 py-1 text-xs font-medium text-[#5856D6]"
+                          >
+                            <KeyRound className="h-3 w-3" /> 密码
+                          </button>
+                        )}
+                      </div>
+                    </motion.div>
+                  ))}
+
+                  {pinnedFiles.map((f) => (
+                    <motion.div
+                      key={`f-${f.id}`}
+                      whileHover={{ y: -2 }}
+                      className="ios-card flex flex-col justify-between rounded-[22px] p-4"
+                    >
+                      <div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 rounded-full bg-[#34C759]/12 px-2.5 py-0.5 text-[11px] font-semibold text-[#34C759]">
+                            <FolderArchive className="h-3 w-3" /> 常用文件
+                          </span>
+                          <TtlBadge expiresAt={f.expiresAt} />
+                        </div>
+                        <h3 className="mt-2.5 truncate text-[15px] font-semibold">
+                          {f.data.originalName}
+                        </h3>
+                        <p className="mt-1 text-xs text-[var(--ios-subtext)]">
+                          原大小 {formatFileSize(f.data.originalSize)} · 加密包{" "}
+                          {formatFileSize(f.fileSize)}
+                        </p>
+                        {f.data.note && (
+                          <p className="mt-1 line-clamp-2 text-xs text-[var(--ios-subtext)]">
+                            {f.data.note}
+                          </p>
+                        )}
+                      </div>
+                      <div className="mt-3.5 flex items-center justify-between border-t border-[var(--ios-border)] pt-2.5">
+                        <span className="text-[11px] font-medium text-[#34C759]">
+                          AES-256 ZIP
+                        </span>
+                        <Link
+                          href="/files"
+                          className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--ios-tint)]"
+                        >
+                          解密下载 <ArrowRight className="h-3 w-3" />
+                        </Link>
+                      </div>
+                    </motion.div>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            {/* Section B: 功能分类 (Category Bento Tiles) */}
+            <section className="space-y-3.5">
+              <div className="flex items-center justify-between">
+                <h2 className="text-[19px] font-bold tracking-tight">
+                  功能分类
+                </h2>
+                {expiringCount > 0 && (
+                  <span className="rounded-full bg-[#FF9500]/12 px-2.5 py-0.5 text-xs font-medium text-[#FF9500]">
+                    {expiringCount} 项将在 24 小时内自动销毁
+                  </span>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                <Link
+                  href="/notes"
+                  className="ios-card group flex flex-col justify-between rounded-[24px] p-5 transition hover:scale-[1.01] active:scale-[0.99]"
+                >
+                  <div className="flex items-center justify-between">
+                    <div className="flex h-12 w-12 items-center justify-center rounded-[16px] bg-gradient-to-br from-[#FF9F0A] to-[#FF9500] text-white shadow-md shadow-orange-500/25">
+                      <StickyNote className="h-6 w-6" />
+                    </div>
+                    <span className="text-2xl font-bold tabular-nums">
+                      {notes.length}
+                    </span>
+                  </div>
+                  <div className="mt-5 flex items-center justify-between">
+                    <div>
+                      <h3 className="text-base font-bold">工作便签</h3>
+                      <p className="text-xs text-[var(--ios-subtext)]">
+                        随时记录想法与工作备忘，支持定时销毁
+                      </p>
+                    </div>
+                    <ArrowRight className="h-4 w-4 text-[var(--ios-subtext)] transition group-hover:translate-x-0.5 group-hover:text-[var(--ios-tint)]" />
+                  </div>
+                </Link>
+
+                <Link
+                  href="/bookmarks"
+                  className="ios-card group flex flex-col justify-between rounded-[24px] p-5 transition hover:scale-[1.01] active:scale-[0.99]"
+                >
+                  <div className="flex items-center justify-between">
+                    <div className="flex h-12 w-12 items-center justify-center rounded-[16px] bg-gradient-to-br from-[#5E5CE6] to-[#5856D6] text-white shadow-md shadow-indigo-500/25">
+                      <Globe className="h-6 w-6" />
+                    </div>
+                    <span className="text-2xl font-bold tabular-nums">
+                      {bookmarks.length}
+                    </span>
+                  </div>
+                  <div className="mt-5 flex items-center justify-between">
+                    <div>
+                      <h3 className="text-base font-bold">收藏网站与密码</h3>
+                      <p className="text-xs text-[var(--ios-subtext)]">
+                        加密保存网址、用户名与密码，一键复制
+                      </p>
+                    </div>
+                    <ArrowRight className="h-4 w-4 text-[var(--ios-subtext)] transition group-hover:translate-x-0.5 group-hover:text-[var(--ios-tint)]" />
+                  </div>
+                </Link>
+
+                <Link
+                  href="/files"
+                  className="ios-card group flex flex-col justify-between rounded-[24px] p-5 transition hover:scale-[1.01] active:scale-[0.99]"
+                >
+                  <div className="flex items-center justify-between">
+                    <div className="flex h-12 w-12 items-center justify-center rounded-[16px] bg-gradient-to-br from-[#30D158] to-[#34C759] text-white shadow-md shadow-green-500/25">
+                      <FolderArchive className="h-6 w-6" />
+                    </div>
+                    <span className="text-2xl font-bold tabular-nums">
+                      {files.length}
+                    </span>
+                  </div>
+                  <div className="mt-5 flex items-center justify-between">
+                    <div>
+                      <h3 className="text-base font-bold">加密文件备份</h3>
+                      <p className="text-xs text-[var(--ios-subtext)]">
+                        本地 AES-256 压缩加密后同步至 GitHub 仓库
+                      </p>
+                    </div>
+                    <ArrowRight className="h-4 w-4 text-[var(--ios-subtext)] transition group-hover:translate-x-0.5 group-hover:text-[var(--ios-tint)]" />
+                  </div>
+                </Link>
+              </div>
+            </section>
+          </>
+        )}
+      </div>
+    </AppShell>
+  );
+}

@@ -1,0 +1,111 @@
+"use client";
+
+import React, { useEffect, useState } from "react";
+import { AnimatePresence, motion } from "framer-motion";
+import { X } from "lucide-react";
+import { Drawer } from "vaul";
+
+interface IosModalProps {
+  open: boolean;
+  onClose: () => void;
+  title: string;
+  subtitle?: string;
+  children: React.ReactNode;
+  maxWidthClass?: string;
+}
+
+export function IosModal({
+  open,
+  onClose,
+  title,
+  subtitle,
+  children,
+  maxWidthClass = "max-w-lg",
+}: IosModalProps) {
+  const [isMobile, setIsMobile] = useState(false);
+
+  useEffect(() => {
+    const mq = window.matchMedia("(max-width: 767px)");
+    const update = () => setIsMobile(mq.matches);
+    update();
+    mq.addEventListener("change", update);
+    return () => mq.removeEventListener("change", update);
+  }, []);
+
+  if (isMobile) {
+    return (
+      <Drawer.Root open={open} onOpenChange={(v) => !v && onClose()}>
+        <Drawer.Portal>
+          <Drawer.Overlay className="fixed inset-0 z-50 bg-black/40 backdrop-blur-sm" />
+          <Drawer.Content className="fixed inset-x-0 bottom-0 z-50 flex max-h-[90dvh] flex-col rounded-t-[26px] bg-[var(--ios-surface)] outline-none">
+            <div className="mx-auto mt-2.5 h-1.5 w-10 shrink-0 rounded-full bg-zinc-300 dark:bg-zinc-600" />
+            <div className="flex items-center justify-between border-b border-[var(--ios-border)] px-5 py-3.5">
+              <div>
+                <Drawer.Title className="text-[17px] font-semibold tracking-tight">
+                  {title}
+                </Drawer.Title>
+                {subtitle && (
+                  <p className="mt-0.5 text-xs text-[var(--ios-subtext)]">
+                    {subtitle}
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={onClose}
+                className="flex h-8 w-8 items-center justify-center rounded-full bg-zinc-500/15 text-[var(--ios-subtext)] active:scale-90"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="overflow-y-auto px-5 py-4 pb-safe">{children}</div>
+          </Drawer.Content>
+        </Drawer.Portal>
+      </Drawer.Root>
+    );
+  }
+
+  return (
+    <AnimatePresence>
+      {open && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={onClose}
+            className="fixed inset-0 bg-black/35 backdrop-blur-md"
+          />
+          <motion.div
+            initial={{ opacity: 0, scale: 0.94, y: 12 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.95, y: 8 }}
+            transition={{ type: "spring", stiffness: 400, damping: 32 }}
+            className={`relative z-10 flex max-h-[88vh] w-full flex-col overflow-hidden rounded-[24px] ios-glass shadow-2xl ${maxWidthClass}`}
+          >
+            <div className="flex items-center justify-between border-b border-[var(--ios-border)] px-6 py-4">
+              <div>
+                <h2 className="text-[18px] font-semibold tracking-tight">
+                  {title}
+                </h2>
+                {subtitle && (
+                  <p className="mt-0.5 text-xs text-[var(--ios-subtext)]">
+                    {subtitle}
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={onClose}
+                className="flex h-8 w-8 items-center justify-center rounded-full bg-zinc-500/15 text-[var(--ios-subtext)] transition hover:bg-zinc-500/25 active:scale-90"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="overflow-y-auto px-6 py-5">{children}</div>
+          </motion.div>
+        </div>
+      )}
+    </AnimatePresence>
+  );
+}

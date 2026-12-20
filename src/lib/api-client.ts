@@ -1,0 +1,95 @@
+"use client";
+
+import {
+  decryptClientResponse,
+  encryptClientRequest,
+  type EncryptedResponseEnvelope,
+} from "./crypto/transport-shared";
+
+let cachedServerPubKey: string | null = null;
+let pubKeyPromise: Promise<string> | null = null;
+
+async function getServerPublicKey(): Promise<string> {
+  if (cachedServerPubKey) return cachedServerPubKey;
+  if (!pubKeyPromise) {
+    pubKeyPromise = fetch("/api/handshake", {
+      method: "GET",
+      cache: "no-store",
+    })
+      .then(async (res) => {
+        if (!res.ok) throw new Error("加密握手失败");
+        const json = (await res.json()) as { pk?: string };
+        if (!json.pk) throw new Error("无效的服务端握手公钥");
+        cachedServerPubKey = json.pk;
+        return json.pk;
+      })
+      .finally(() => {
+        pubKeyPromise = null;
+      });
+  }
+  return pubKeyPromise;
+}
+
+export class ClientApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
+/**
+ * Sends an end-to-end application-layer encrypted API call using ephemeral ECDH + AES-256-GCM.
+ * Both request body and response body are opaque ciphertexts on the wire.
+ */
+export async function securePost<TResponse = unknown>(
+  url: string,
+  payload: unknown = {}
+): Promise<TResponse> {
+  const serverPk = await getServerPublicKey();
+  const { envelope, resKey, aad } = await encryptClientRequest(
+    serverPk,
+    payload
+  );
+
+  const response = await fetch(url, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(envelope),
+    credentials: "include",
+    cache: "no-store",
+  });
+
+  const rawJson = (await response.json().catch(() => null)) as
+    | EncryptedResponseEnvelope
+    | { ok?: boolean; error?: string }
+    | null;
+
+  if (!rawJson) {
+    throw new ClientApiError(`请求失败 (HTTP ${response.status})`, response.status);
+  }
+
+  if ("v" in rawJson && rawJson.v === 1 && rawJson.iv && rawJson.data) {
+    const decrypted = await decryptClientResponse<{
+      ok: boolean;
+      data?: TResponse;
+      error?: string;
+    }>(rawJson as EncryptedResponseEnvelope, resKey, aad);
+
+    if (!decrypted.ok || !response.ok) {
+      throw new ClientApiError(
+        decrypted.error || `请求失败 (HTTP ${response.status})`,
+        response.status
+      );
+    }
+    return decrypted.data as TResponse;
+  }
+
+  const fallbackErr =
+    "error" in rawJson && rawJson.error
+      ? rawJson.error
+      : `请求失败 (HTTP ${response.status})`;
+  throw new ClientApiError(fallbackErr, response.status);
+}

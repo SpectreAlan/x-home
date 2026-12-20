@@ -1,0 +1,623 @@
+"use client";
+
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { motion } from "framer-motion";
+import {
+  Copy,
+  Dices,
+  ExternalLink,
+  Eye,
+  EyeOff,
+  Globe,
+  KeyRound,
+  Pencil,
+  Pin,
+  Plus,
+  Search,
+  Trash2,
+  User,
+} from "lucide-react";
+import { AppShell } from "@/components/layout/AppShell";
+import { useToast } from "@/components/providers/ToastProvider";
+import { useVault } from "@/components/providers/VaultProvider";
+import { IosModal } from "@/components/ui/IosModal";
+import { IosSwitch } from "@/components/ui/IosSwitch";
+import { TtlBadge, TtlSelector } from "@/components/ui/TtlSelector";
+import { computeExpiresAt, type TtlPreset } from "@/lib/ttl";
+import type { BookmarkPayload, DecryptedBookmark } from "@/lib/types";
+import {
+  createBookmark,
+  deleteBookmark,
+  fetchBookmarks,
+  updateBookmark,
+} from "@/lib/vault-service";
+
+function generateStrongPassword(length = 16): string {
+  const charset =
+    "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%^&*_-";
+  const arr = new Uint32Array(length);
+  globalThis.crypto.getRandomValues(arr);
+  return Array.from(arr, (n) => charset[n % charset.length]).join("");
+}
+
+function getDomainInitial(url: string, title: string): string {
+  try {
+    const u = new URL(url.startsWith("http") ? url : `https://${url}`);
+    return u.hostname.replace(/^www\./, "").slice(0, 2).toUpperCase();
+  } catch {
+    return (title || "W").slice(0, 2).toUpperCase();
+  }
+}
+
+export default function BookmarksPage() {
+  const { dek, isUnlocked } = useVault();
+  const { showToast } = useToast();
+
+  const [bookmarks, setBookmarks] = useState<DecryptedBookmark[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [query, setQuery] = useState("");
+  const [selectedCat, setSelectedCat] = useState("全部");
+  const [revealedIds, setRevealedIds] = useState<Record<string, boolean>>({});
+
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editing, setEditing] = useState<DecryptedBookmark | null>(null);
+  const [title, setTitle] = useState("");
+  const [url, setUrl] = useState("");
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [showFormPwd, setShowFormPwd] = useState(false);
+  const [category, setCategory] = useState("工作");
+  const [note, setNote] = useState("");
+  const [isPinned, setIsPinned] = useState(false);
+  const [ttlPreset, setTtlPreset] = useState<TtlPreset>("permanent");
+  const [customDate, setCustomDate] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  const loadBookmarks = useCallback(async () => {
+    if (!dek) return;
+    setLoading(true);
+    try {
+      const list = await fetchBookmarks(dek);
+      setBookmarks(list);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "加载网站失败", "error");
+    } finally {
+      setLoading(false);
+    }
+  }, [dek, showToast]);
+
+  useEffect(() => {
+    if (isUnlocked) loadBookmarks();
+  }, [isUnlocked, loadBookmarks]);
+
+  const openCreate = () => {
+    setEditing(null);
+    setTitle("");
+    setUrl("");
+    setUsername("");
+    setPassword("");
+    setShowFormPwd(false);
+    setCategory("工作");
+    setNote("");
+    setIsPinned(false);
+    setTtlPreset("permanent");
+    setCustomDate("");
+    setModalOpen(true);
+  };
+
+  const openEdit = (bm: DecryptedBookmark) => {
+    setEditing(bm);
+    setTitle(bm.data.title);
+    setUrl(bm.data.url);
+    setUsername(bm.data.username);
+    setPassword(bm.data.password);
+    setShowFormPwd(false);
+    setCategory(bm.data.category || "工作");
+    setNote(bm.data.note || "");
+    setIsPinned(bm.isPinned);
+    if (bm.expiresAt) {
+      setTtlPreset("custom");
+      const localDt = new Date(
+        new Date(bm.expiresAt).getTime() -
+          new Date().getTimezoneOffset() * 60000
+      )
+        .toISOString()
+        .slice(0, 16);
+      setCustomDate(localDt);
+    } else {
+      setTtlPreset("permanent");
+      setCustomDate("");
+    }
+    setModalOpen(true);
+  };
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!dek) return;
+    if (!title.trim() || !url.trim()) {
+      showToast("请填写网站名称和网址", "error");
+      return;
+    }
+
+    const expiresAt = computeExpiresAt(
+      ttlPreset,
+      customDate ? new Date(customDate).toISOString() : null
+    );
+    if (
+      ttlPreset === "custom" &&
+      (!expiresAt || new Date(expiresAt) <= new Date())
+    ) {
+      showToast("自定义销毁时间必须晚于当前时间", "error");
+      return;
+    }
+
+    const payload: BookmarkPayload = {
+      title: title.trim(),
+      url: url.trim(),
+      username: username.trim(),
+      password,
+      category: category.trim() || "默认",
+      note: note.trim(),
+    };
+
+    setSaving(true);
+    try {
+      if (editing) {
+        const updated = await updateBookmark(dek, editing.id, payload, {
+          isPinned,
+          expiresAt,
+        });
+        setBookmarks((prev) =>
+          prev.map((b) => (b.id === editing.id ? updated : b))
+        );
+        showToast("收藏网站已加密更新", "success");
+      } else {
+        const created = await createBookmark(dek, payload, {
+          isPinned,
+          expiresAt,
+        });
+        setBookmarks((prev) => [created, ...prev]);
+        showToast("收藏网站已加密保存", "success");
+      }
+      setModalOpen(false);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "保存失败", "error");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleTogglePin = async (bm: DecryptedBookmark) => {
+    if (!dek) return;
+    try {
+      const updated = await updateBookmark(dek, bm.id, bm.data, {
+        isPinned: !bm.isPinned,
+        expiresAt: bm.expiresAt,
+      });
+      setBookmarks((prev) => prev.map((b) => (b.id === bm.id ? updated : b)));
+      showToast(updated.isPinned ? "已置顶到首页常用区" : "已取消置顶", "info");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "操作失败", "error");
+    }
+  };
+
+  const handleDelete = async (bm: DecryptedBookmark) => {
+    if (!window.confirm(`确定删除收藏网站「${bm.data.title}」吗？`)) return;
+    try {
+      await deleteBookmark(bm.id);
+      setBookmarks((prev) => prev.filter((b) => b.id !== bm.id));
+      showToast("已删除", "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "删除失败", "error");
+    }
+  };
+
+  const copySecret = async (text: string, label: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast(`已复制${label}`, "success");
+    } catch {
+      showToast("复制失败", "error");
+    }
+  };
+
+  const toggleReveal = (id: string) => {
+    setRevealedIds((prev) => {
+      const next = !prev[id];
+      if (next) {
+        window.setTimeout(() => {
+          setRevealedIds((curr) => ({ ...curr, [id]: false }));
+        }, 12_000);
+      }
+      return { ...prev, [id]: next };
+    });
+  };
+
+  const categories = useMemo(() => {
+    const set = new Set<string>();
+    bookmarks.forEach((b) => {
+      if (b.data.category) set.add(b.data.category);
+    });
+    return ["全部", ...Array.from(set)];
+  }, [bookmarks]);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return bookmarks
+      .filter((b) => {
+        if (selectedCat !== "全部" && b.data.category !== selectedCat) {
+          return false;
+        }
+        if (!q) return true;
+        return (
+          b.data.title.toLowerCase().includes(q) ||
+          b.data.url.toLowerCase().includes(q) ||
+          b.data.username.toLowerCase().includes(q) ||
+          b.data.note.toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => Number(b.isPinned) - Number(a.isPinned));
+  }, [bookmarks, query, selectedCat]);
+
+  return (
+    <AppShell>
+      <div className="space-y-5">
+        <header className="flex items-center justify-between gap-3">
+          <div>
+            <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">
+              收藏网站与密码
+            </h1>
+            <p className="mt-0.5 text-xs text-[var(--ios-subtext)]">
+              网址、账号与密码全字段密文入库 · 共 {bookmarks.length} 个站点
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={openCreate}
+            className="ios-btn-primary inline-flex items-center gap-1.5 rounded-full px-4 py-2.5 text-sm font-semibold"
+          >
+            <Plus className="h-4 w-4" />
+            收藏网站
+          </button>
+        </header>
+
+        <div className="space-y-3">
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ios-subtext)]" />
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="搜索网站名、域名、账号或备注..."
+              className="ios-input w-full rounded-2xl py-3 pl-10 pr-4 text-sm"
+            />
+          </div>
+
+          {categories.length > 1 && (
+            <div className="flex flex-wrap gap-1.5">
+              {categories.map((cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => setSelectedCat(cat)}
+                  className={`rounded-full px-3 py-1 text-xs font-medium transition ${
+                    selectedCat === cat
+                      ? "bg-[#5856D6] text-white"
+                      : "bg-zinc-500/12 text-[var(--ios-text)] hover:bg-zinc-500/20"
+                  }`}
+                >
+                  {cat}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {loading ? (
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            {[1, 2, 3, 4].map((i) => (
+              <div
+                key={i}
+                className="ios-card h-40 animate-pulse rounded-[22px]"
+              />
+            ))}
+          </div>
+        ) : filtered.length === 0 ? (
+          <div className="ios-card flex flex-col items-center justify-center rounded-[24px] py-14 text-center">
+            <Globe className="mb-3 h-10 w-10 text-[#5856D6]/60" />
+            <p className="text-sm font-semibold">还没有收藏任何网站</p>
+            <p className="mt-1 text-xs text-[var(--ios-subtext)]">
+              支持安全保存网址、登录用户名、密码与定时自动销毁
+            </p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            {filtered.map((bm) => {
+              const revealed = Boolean(revealedIds[bm.id]);
+              const href = bm.data.url.startsWith("http")
+                ? bm.data.url
+                : `https://${bm.data.url}`;
+              return (
+                <motion.article
+                  key={bm.id}
+                  layout
+                  className="ios-card flex flex-col justify-between rounded-[22px] p-4"
+                >
+                  <div>
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex min-w-0 items-center gap-3">
+                        <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[14px] bg-gradient-to-br from-[#5E5CE6] to-[#0A84FF] text-sm font-bold text-white shadow-sm">
+                          {getDomainInitial(bm.data.url, bm.data.title)}
+                        </div>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <h3 className="truncate text-[16px] font-bold">
+                              {bm.data.title}
+                            </h3>
+                            {bm.data.category && (
+                              <span className="shrink-0 rounded-full bg-[#5856D6]/12 px-2 py-0.5 text-[10px] font-semibold text-[#5856D6]">
+                                {bm.data.category}
+                              </span>
+                            )}
+                          </div>
+                          <a
+                            href={href}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="mt-0.5 inline-flex max-w-full items-center gap-1 truncate text-xs text-[var(--ios-tint)] hover:underline"
+                          >
+                            <span className="truncate">{bm.data.url}</span>
+                            <ExternalLink className="h-3 w-3 shrink-0" />
+                          </a>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleTogglePin(bm)}
+                        className={`shrink-0 rounded-full p-1.5 transition ${
+                          bm.isPinned
+                            ? "bg-[#FF9500]/15 text-[#FF9500]"
+                            : "text-[var(--ios-subtext)] hover:bg-zinc-500/12"
+                        }`}
+                      >
+                        <Pin className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+
+                    {/* Credentials Box */}
+                    <div className="mt-3.5 space-y-2 rounded-2xl bg-zinc-500/8 p-3 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <User className="h-3.5 w-3.5 shrink-0 text-[var(--ios-subtext)]" />
+                          <span className="truncate font-mono">
+                            {bm.data.username || "（未填用户名）"}
+                          </span>
+                        </div>
+                        {bm.data.username && (
+                          <button
+                            type="button"
+                            onClick={() => copySecret(bm.data.username, "用户名")}
+                            className="shrink-0 rounded-lg bg-white/80 px-2 py-1 font-medium text-[var(--ios-text)] shadow-xs transition hover:bg-white dark:bg-zinc-800 dark:hover:bg-zinc-700"
+                          >
+                            <Copy className="h-3 w-3" />
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 border-t border-[var(--ios-border)] pt-2">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <KeyRound className="h-3.5 w-3.5 shrink-0 text-[var(--ios-subtext)]" />
+                          <span className="truncate font-mono">
+                            {bm.data.password
+                              ? revealed
+                                ? bm.data.password
+                                : "••••••••••••"
+                              : "（未填密码）"}
+                          </span>
+                        </div>
+                        {bm.data.password && (
+                          <div className="flex shrink-0 items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => toggleReveal(bm.id)}
+                              className="rounded-lg bg-white/80 px-2 py-1 shadow-xs transition hover:bg-white dark:bg-zinc-800 dark:hover:bg-zinc-700"
+                              title={revealed ? "隐藏密码" : "显示密码 (12秒后自动隐藏)"}
+                            >
+                              {revealed ? (
+                                <EyeOff className="h-3 w-3" />
+                              ) : (
+                                <Eye className="h-3 w-3" />
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => copySecret(bm.data.password, "密码")}
+                              className="rounded-lg bg-[#5856D6] px-2 py-1 text-white shadow-xs transition hover:opacity-90"
+                              title="复制密码"
+                            >
+                              <Copy className="h-3 w-3" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {bm.data.note && (
+                      <p className="mt-2.5 line-clamp-2 text-xs text-[var(--ios-subtext)]">
+                        {bm.data.note}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="mt-3.5 flex items-center justify-between border-t border-[var(--ios-border)] pt-2.5">
+                    <div>
+                      <TtlBadge expiresAt={bm.expiresAt} />
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => openEdit(bm)}
+                        className="rounded-lg p-1.5 text-[var(--ios-subtext)] transition hover:bg-zinc-500/12 hover:text-[var(--ios-tint)]"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDelete(bm)}
+                        className="rounded-lg p-1.5 text-[var(--ios-subtext)] transition hover:bg-[#FF3B30]/12 hover:text-[#FF3B30]"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                </motion.article>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      <IosModal
+        open={modalOpen}
+        onClose={() => setModalOpen(false)}
+        title={editing ? "编辑收藏网站" : "新增收藏网站"}
+        subtitle="网址、账号、密码全部加密存储，数据库备份无法还原明文"
+      >
+        <form onSubmit={handleSave} className="space-y-3.5">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]">
+                网站名称 *
+              </label>
+              <input
+                type="text"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder="例如：公司内网后台"
+                className="ios-input w-full rounded-2xl px-3.5 py-2.5 text-sm"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]">
+                分类
+              </label>
+              <input
+                type="text"
+                value={category}
+                onChange={(e) => setCategory(e.target.value)}
+                placeholder="工作 / 服务器 / 常用"
+                className="ios-input w-full rounded-2xl px-3.5 py-2.5 text-sm"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]">
+              网址 (URL) *
+            </label>
+            <input
+              type="text"
+              value={url}
+              onChange={(e) => setUrl(e.target.value)}
+              placeholder="https://example.com"
+              className="ios-input w-full rounded-2xl px-3.5 py-2.5 text-sm"
+            />
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]">
+              登录用户名 / 邮箱
+            </label>
+            <input
+              type="text"
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+              placeholder="admin@company.com"
+              className="ios-input w-full rounded-2xl px-3.5 py-2.5 text-sm"
+            />
+          </div>
+
+          <div>
+            <div className="mb-1 flex items-center justify-between">
+              <label className="text-xs font-medium text-[var(--ios-subtext)]">
+                登录密码
+              </label>
+              <button
+                type="button"
+                onClick={() => {
+                  setPassword(generateStrongPassword(16));
+                  setShowFormPwd(true);
+                }}
+                className="inline-flex items-center gap-1 text-xs font-medium text-[var(--ios-tint)]"
+              >
+                <Dices className="h-3.5 w-3.5" /> 随机生成强密码
+              </button>
+            </div>
+            <div className="relative">
+              <input
+                type={showFormPwd ? "text" : "password"}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="输入登录密码"
+                className="ios-input w-full rounded-2xl py-2.5 pl-3.5 pr-10 font-mono text-sm"
+              />
+              <button
+                type="button"
+                onClick={() => setShowFormPwd((s) => !s)}
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--ios-subtext)]"
+              >
+                {showFormPwd ? (
+                  <EyeOff className="h-4 w-4" />
+                ) : (
+                  <Eye className="h-4 w-4" />
+                )}
+              </button>
+            </div>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]">
+              备注
+            </label>
+            <textarea
+              rows={2}
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              placeholder="可选：二步验证说明、端口或用途备注"
+              className="ios-input w-full resize-none rounded-2xl px-3.5 py-2.5 text-sm"
+            />
+          </div>
+
+          <div className="flex items-center justify-between rounded-2xl bg-zinc-500/8 px-4 py-3">
+            <span className="text-xs font-medium">置顶到首页常用区</span>
+            <IosSwitch checked={isPinned} onChange={setIsPinned} />
+          </div>
+
+          <TtlSelector
+            preset={ttlPreset}
+            customDate={customDate}
+            onPresetChange={setTtlPreset}
+            onCustomDateChange={setCustomDate}
+          />
+
+          <div className="flex gap-2.5 pt-2">
+            <button
+              type="button"
+              onClick={() => setModalOpen(false)}
+              className="flex-1 rounded-2xl bg-zinc-500/12 py-3 text-sm font-semibold"
+            >
+              取消
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="ios-btn-primary flex-1 rounded-2xl py-3 text-sm font-semibold"
+            >
+              {saving ? "加密保存中..." : "加密保存"}
+            </button>
+          </div>
+        </form>
+      </IosModal>
+    </AppShell>
+  );
+}

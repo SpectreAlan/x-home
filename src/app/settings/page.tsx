@@ -1,0 +1,265 @@
+"use client";
+
+import React, { useState } from "react";
+import {
+  BellRing,
+  CheckCircle2,
+  KeyRound,
+  Lock,
+  LogOut,
+  Monitor,
+  Moon,
+  ShieldCheck,
+  Sun,
+} from "lucide-react";
+import { AppShell } from "@/components/layout/AppShell";
+import { useTheme } from "@/components/providers/ThemeProvider";
+import { useToast } from "@/components/providers/ToastProvider";
+import { useVault } from "@/components/providers/VaultProvider";
+import { securePost } from "@/lib/api-client";
+
+export default function SettingsPage() {
+  const { user, lockVault, logout } = useVault();
+  const { theme, setTheme } = useTheme();
+  const { showToast } = useToast();
+
+  const [pushdeerKey, setPushdeerKey] = useState("");
+  const [testingPush, setTestingPush] = useState(false);
+  const [savingPush, setSavingPush] = useState(false);
+
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [savingPwd, setSavingPwd] = useState(false);
+
+  const handleTestPush = async () => {
+    if (!pushdeerKey.trim()) {
+      showToast("请先输入新的 PushDeer Key", "error");
+      return;
+    }
+    setTestingPush(true);
+    try {
+      await securePost("/api/auth/test-pushdeer", {
+        pushdeerKey: pushdeerKey.trim(),
+      });
+      showToast("测试推送已发送，请查看手机通知", "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "测试推送失败", "error");
+    } finally {
+      setTestingPush(false);
+    }
+  };
+
+  const handleSavePushKey = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pushdeerKey.trim()) {
+      showToast("请输入新的 PushDeer Key", "error");
+      return;
+    }
+    setSavingPush(true);
+    try {
+      await securePost("/api/auth/update-settings", {
+        action: "update-pushdeer",
+        pushdeerKey: pushdeerKey.trim(),
+      });
+      setPushdeerKey("");
+      showToast("PushDeer Key 已加密更新", "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "更新失败", "error");
+    } finally {
+      setSavingPush(false);
+    }
+  };
+
+  const handleUpdatePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentPassword || newPassword.length < 8) {
+      showToast("请输入当前密码，且新密码至少 8 位", "error");
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      showToast("两次输入的新密码不一致", "error");
+      return;
+    }
+    setSavingPwd(true);
+    try {
+      await securePost("/api/auth/update-settings", {
+        action: "update-password",
+        currentPassword,
+        newPassword,
+      });
+      setCurrentPassword("");
+      setNewPassword("");
+      setConfirmPassword("");
+      showToast("登录密码已修改（个人数据密钥保持不变）", "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "修改失败", "error");
+    } finally {
+      setSavingPwd(false);
+    }
+  };
+
+  return (
+    <AppShell>
+      <div className="mx-auto max-w-2xl space-y-6">
+        <header>
+          <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">
+            安全与设置
+          </h1>
+          <p className="mt-0.5 text-xs text-[var(--ios-subtext)]">
+            账号：{user?.username} · 角色：
+            {user?.role === "admin" ? "超级管理员" : "普通用户"}
+          </p>
+        </header>
+
+        {/* Appearance Card */}
+        <section className="ios-card rounded-[24px] p-5">
+          <h2 className="mb-3.5 text-sm font-bold">外观主题</h2>
+          <div className="grid grid-cols-3 gap-2 rounded-2xl bg-zinc-500/10 p-1">
+            {(
+              [
+                { mode: "light", label: "浅色", icon: Sun },
+                { mode: "dark", label: "深色", icon: Moon },
+                { mode: "system", label: "跟随系统", icon: Monitor },
+              ] as const
+            ).map((opt) => {
+              const Icon = opt.icon;
+              const active = theme === opt.mode;
+              return (
+                <button
+                  key={opt.mode}
+                  type="button"
+                  onClick={() => setTheme(opt.mode)}
+                  className={`flex items-center justify-center gap-1.5 rounded-xl py-2.5 text-xs font-semibold transition ${
+                    active
+                      ? "bg-[var(--ios-surface)] text-[var(--ios-text)] shadow-sm"
+                      : "text-[var(--ios-subtext)]"
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* PushDeer Settings */}
+        <section className="ios-card rounded-[24px] p-5">
+          <div className="mb-3 flex items-center justify-between">
+            <h2 className="flex items-center gap-2 text-sm font-bold">
+              <BellRing className="h-4 w-4 text-[#007AFF]" />
+              PushDeer 登录验证码推送
+            </h2>
+            {user?.hasPushKey && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-[#34C759]/12 px-2.5 py-0.5 text-[11px] font-semibold text-[#34C759]">
+                <CheckCircle2 className="h-3 w-3" /> 已绑定
+              </span>
+            )}
+          </div>
+          <p className="mb-3.5 text-xs text-[var(--ios-subtext)]">
+            PushDeer Key 在数据库中以服务端密钥加密存储。如需更换设备，可重新绑定并先点击测试推送确认。
+          </p>
+          <form onSubmit={handleSavePushKey} className="space-y-3">
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={pushdeerKey}
+                onChange={(e) => setPushdeerKey(e.target.value)}
+                placeholder="输入新的 PushDeer Key (PDU...)"
+                className="ios-input flex-1 rounded-2xl px-4 py-2.5 text-sm"
+              />
+              <button
+                type="button"
+                onClick={handleTestPush}
+                disabled={testingPush}
+                className="rounded-2xl bg-zinc-500/12 px-3.5 text-xs font-semibold hover:bg-zinc-500/20"
+              >
+                {testingPush ? "测试中" : "测试推送"}
+              </button>
+            </div>
+            <button
+              type="submit"
+              disabled={savingPush}
+              className="ios-btn-primary rounded-2xl px-5 py-2.5 text-xs font-semibold"
+            >
+              {savingPush ? "保存中..." : "更新 PushDeer Key"}
+            </button>
+          </form>
+        </section>
+
+        {/* Password Settings */}
+        <section className="ios-card rounded-[24px] p-5">
+          <h2 className="mb-3 flex items-center gap-2 text-sm font-bold">
+            <KeyRound className="h-4 w-4 text-[#5856D6]" />
+            修改登录密码
+          </h2>
+          <form onSubmit={handleUpdatePassword} className="space-y-3">
+            <input
+              type="password"
+              value={currentPassword}
+              onChange={(e) => setCurrentPassword(e.target.value)}
+              placeholder="当前登录密码"
+              className="ios-input w-full rounded-2xl px-4 py-2.5 text-sm"
+            />
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <input
+                type="password"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                placeholder="新密码（至少 8 位）"
+                className="ios-input w-full rounded-2xl px-4 py-2.5 text-sm"
+              />
+              <input
+                type="password"
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                placeholder="确认新密码"
+                className="ios-input w-full rounded-2xl px-4 py-2.5 text-sm"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={savingPwd}
+              className="ios-btn-primary rounded-2xl px-5 py-2.5 text-xs font-semibold"
+            >
+              {savingPwd ? "修改中..." : "保存新密码"}
+            </button>
+          </form>
+        </section>
+
+        {/* Security Status & Session Actions */}
+        <section className="ios-card space-y-3 rounded-[24px] p-5">
+          <div className="flex items-start gap-3 rounded-2xl bg-[#34C759]/10 p-3.5 text-xs text-[#248A3D] dark:text-[#30D158]">
+            <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" />
+            <div>
+              <p className="font-semibold">端到端加密保护已开启</p>
+              <p className="mt-0.5 opacity-90">
+                当前所有接口请求与响应均采用临时 ECDH + AES-256-GCM 密文信封传输；所有业务数据在落库前均已使用个人密钥派生加密。
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-2.5 pt-1 sm:flex-row">
+            <button
+              type="button"
+              onClick={lockVault}
+              className="flex flex-1 items-center justify-center gap-2 rounded-2xl bg-zinc-500/12 py-3 text-sm font-semibold transition hover:bg-zinc-500/20"
+            >
+              <Lock className="h-4 w-4" />
+              立即锁定保险库
+            </button>
+            <button
+              type="button"
+              onClick={() => logout()}
+              className="flex flex-1 items-center justify-center gap-2 rounded-2xl bg-[#FF3B30]/12 py-3 text-sm font-semibold text-[#FF3B30] transition hover:bg-[#FF3B30]/20"
+            >
+              <LogOut className="h-4 w-4" />
+              安全退出登录
+            </button>
+          </div>
+        </section>
+      </div>
+    </AppShell>
+  );
+}

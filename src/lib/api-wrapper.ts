@@ -326,8 +326,17 @@ export function withEncryptedApi<
           }
         }
 
-        // Throttled refresh of server-side session lastSeenAt
-        if (nowMs - session.lastSeenAt.getTime() >= LAST_SEEN_REFRESH_INTERVAL_MS) {
+        // Throttled refresh of server-side session lastSeenAt (scales with short autoLockMinutes)
+        const refreshIntervalMs = session.autoLockEnabled
+          ? Math.min(
+              LAST_SEEN_REFRESH_INTERVAL_MS,
+              Math.max(
+                5_000,
+                Math.floor(Math.max(1, session.autoLockMinutes) * 60_000 * 0.25)
+              )
+            )
+          : LAST_SEEN_REFRESH_INTERVAL_MS;
+        if (nowMs - session.lastSeenAt.getTime() >= refreshIntervalMs) {
           const db = getDb();
           await db
             .update(sessions)

@@ -241,26 +241,35 @@ export const POST = withEncryptedApi(
               AND credential_version = ${expectedVersion}::int
               AND expires_at > now()
             FOR UPDATE
-          )
-          UPDATE users
-          SET auto_lock_enabled = ${autoLockEnabled}::boolean,
-              auto_lock_minutes = ${autoLockMinutes}::int
-          WHERE id = ${uid}::uuid
-            AND is_active = true
-            AND deleting_at IS NULL
-            AND credential_version = ${expectedVersion}::int
-            AND EXISTS (SELECT 1 FROM locked_session)
-            AND (
-              ${passwordVerified}::boolean = true
-              OR (
-                ${autoLockEnabled}::boolean = true
-                AND (
-                  auto_lock_enabled = false
-                  OR ${autoLockMinutes}::int <= auto_lock_minutes
+          ),
+          updated_user AS (
+            UPDATE users
+            SET auto_lock_enabled = ${autoLockEnabled}::boolean,
+                auto_lock_minutes = ${autoLockMinutes}::int
+            WHERE id = ${uid}::uuid
+              AND is_active = true
+              AND deleting_at IS NULL
+              AND credential_version = ${expectedVersion}::int
+              AND EXISTS (SELECT 1 FROM locked_session)
+              AND (
+                ${passwordVerified}::boolean = true
+                OR (
+                  ${autoLockEnabled}::boolean = true
+                  AND (
+                    auto_lock_enabled = false
+                    OR ${autoLockMinutes}::int <= auto_lock_minutes
+                  )
                 )
               )
-            )
-          RETURNING id
+            RETURNING id
+          ),
+          touch_session AS (
+            UPDATE sessions
+            SET last_seen_at = now()
+            WHERE id IN (SELECT id FROM locked_session)
+              AND EXISTS (SELECT 1 FROM updated_user)
+          )
+          SELECT id FROM updated_user
         `,
       ]);
       const updatedUser = txRes[1] as Array<{ id: string }>;

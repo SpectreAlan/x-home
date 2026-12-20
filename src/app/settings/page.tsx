@@ -632,18 +632,18 @@ export default function SettingsPage() {
             修改个人数据密钥（Vault Key）
           </h2>
           <p className="mb-3.5 text-xs leading-relaxed text-[var(--ios-subtext)]">
-            采用信封加密机制：修改个人密钥仅在本地用新密钥重新封装数据密钥
+            采用信封加密与 60 万次 PBKDF2-SHA256 派生机制：修改个人密钥仅在本地用新密钥重新封装数据密钥
             {user?.role === "admin"
               ? "与管理员私钥（不会影响已有数据及管理其他用户资料的能力；环境变量 ADMIN_INIT_VAULT_KEY 仅用于首次建号初始化，修改后请牢记新密钥）"
               : "，无需重加密已有便签/网站/文件，新密钥立即生效"}
             。
           </p>
           <form onSubmit={handleUpdateVaultKey} className="space-y-3">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-2">
               <div>
                 <label
                   htmlFor="settings-vk-password"
-                  className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]"
+                  className="mb-1.5 block text-xs font-medium text-[var(--ios-subtext)]"
                 >
                   轮换密钥 · 当前登录密码
                 </label>
@@ -661,7 +661,7 @@ export default function SettingsPage() {
               <div>
                 <label
                   htmlFor="settings-vk-current"
-                  className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]"
+                  className="mb-1.5 block text-xs font-medium text-[var(--ios-subtext)]"
                 >
                   当前个人数据密钥
                 </label>
@@ -676,14 +676,14 @@ export default function SettingsPage() {
                 />
               </div>
             </div>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-2">
               <div>
-                <div className="mb-1 flex items-center justify-between gap-2">
+                <div className="mb-1.5 flex min-h-[24px] items-center justify-between gap-2">
                   <label
                     htmlFor="settings-vk-new"
-                    className="block text-xs font-medium text-[var(--ios-subtext)]"
+                    className="whitespace-nowrap text-xs font-medium text-[var(--ios-subtext)]"
                   >
-                    新个人数据密钥（{user?.role === "admin" ? "≥12 位" : "≥10 位"}，60 万次 PBKDF2）
+                    新个人数据密钥（{user?.role === "admin" ? "≥12 位" : "≥10 位"}）
                   </label>
                   <button
                     type="button"
@@ -703,9 +703,9 @@ export default function SettingsPage() {
                           showToast("已生成 16 位随机强密钥，请务必保存", "info")
                         );
                     }}
-                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--ios-tint)] hover:underline"
+                    className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-[var(--ios-tint)]/10 px-2 py-0.5 text-[11px] font-semibold text-[var(--ios-tint)] transition hover:bg-[var(--ios-tint)]/18"
                   >
-                    <Dices className="h-3 w-3" /> 生成随机强密钥
+                    <Dices className="h-3 w-3 shrink-0" /> 随机生成
                   </button>
                 </div>
                 <input
@@ -723,12 +723,14 @@ export default function SettingsPage() {
                 />
               </div>
               <div>
-                <label
-                  htmlFor="settings-vk-confirm"
-                  className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]"
-                >
-                  确认新个人数据密钥
-                </label>
+                <div className="mb-1.5 flex min-h-[24px] items-center">
+                  <label
+                    htmlFor="settings-vk-confirm"
+                    className="whitespace-nowrap text-xs font-medium text-[var(--ios-subtext)]"
+                  >
+                    确认新个人数据密钥
+                  </label>
+                </div>
                 <input
                   id="settings-vk-confirm"
                   name="vaultKeyConfirm"

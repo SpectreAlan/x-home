@@ -296,13 +296,13 @@ export default function RegisterPage() {
               </div>
             </div>
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-2">
               <div>
                 <label
                   htmlFor="reg-vault-key"
-                  className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]"
+                  className="mb-1 block whitespace-nowrap text-xs font-medium text-[var(--ios-subtext)]"
                 >
-                  个人数据密钥（≥10位，建议 12 位+随机）
+                  个人数据密钥（≥10 位）
                 </label>
                 <div className="relative">
                   <KeyRound className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ios-subtext)]" />

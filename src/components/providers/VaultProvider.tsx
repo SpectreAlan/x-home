@@ -24,7 +24,8 @@ import {
 } from "@/lib/crypto/vault";
 import type { UserProfile } from "@/lib/types";
 
-const HEARTBEAT_MIN_INTERVAL_MS = 60_000;
+const MAX_HEARTBEAT_INTERVAL_MS = 25_000;
+const MIN_HEARTBEAT_INTERVAL_MS = 10_000;
 
 export interface UnlockOptions {
   profileOverride?: UserProfile;
@@ -245,7 +246,9 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
 
   const isUnlocked = Boolean(user && dek && !user.isLocked);
 
-  // Unified local inactivity countdown + throttled server activity heartbeat
+  // Unified local inactivity countdown + dynamic server activity heartbeat
+  // Resets countdown on real user interactions (click/touch/scroll/wheel/keydown) while visible;
+  // continues wall-clock timing when tab is hidden or browser is backgrounded.
   useEffect(() => {
     if (
       !user ||
@@ -258,53 +261,103 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
     }
 
     const timeoutMs = Math.max(1, user.autoLockMinutes) * 60_000;
+    // Keep server `sessions.last_seen_at` strictly fresher than `timeoutMs` (e.g. 15s for 1-minute auto-lock)
+    const heartbeatIntervalMs = Math.min(
+      MAX_HEARTBEAT_INTERVAL_MS,
+      Math.max(MIN_HEARTBEAT_INTERVAL_MS, Math.floor(timeoutMs / 4))
+    );
     const nowInit = Date.now();
     lastActivityRef.current = nowInit;
     lastHeartbeatRef.current = nowInit;
+    lastThrottleRef.current = 0;
+
+    let heartbeatInFlight = false;
+    const sendHeartbeat = (now: number) => {
+      if (heartbeatInFlight || document.hidden) return;
+      heartbeatInFlight = true;
+      lastHeartbeatRef.current = now;
+      securePost("/api/auth/lock-state", { action: "heartbeat" })
+        .catch(() => {})
+        .finally(() => {
+          heartbeatInFlight = false;
+        });
+    };
 
     const recordActivity = () => {
+      if (document.hidden) return;
       const now = Date.now();
-      if (now - lastThrottleRef.current < 1000) return;
+      // If wall-clock inactivity already exceeded timeout (e.g. tab just woke up), lock immediately
+      if (now - lastActivityRef.current >= timeoutMs) {
+        void lockVault("timeout");
+        return;
+      }
+      if (now - lastThrottleRef.current < 500) return;
       lastThrottleRef.current = now;
       lastActivityRef.current = now;
 
-      // Sync active usage to server sessions.last_seen_at (at most once per 60s)
-      if (now - lastHeartbeatRef.current >= HEARTBEAT_MIN_INTERVAL_MS) {
-        lastHeartbeatRef.current = now;
-        securePost("/api/auth/lock-state", { action: "heartbeat" }).catch(
-          () => {}
-        );
+      if (now - lastHeartbeatRef.current >= heartbeatIntervalMs) {
+        sendHeartbeat(now);
       }
     };
 
-    const checkTimeout = () => {
-      if (Date.now() - lastActivityRef.current >= timeoutMs) {
+    const checkTimeoutAndSync = () => {
+      const now = Date.now();
+      if (now - lastActivityRef.current >= timeoutMs) {
         void lockVault("timeout");
+        return;
+      }
+      // Flush any unsynced recent activity to server so server `last_seen_at` never lags past `timeoutMs`
+      if (
+        !document.hidden &&
+        lastActivityRef.current > lastHeartbeatRef.current &&
+        now - lastHeartbeatRef.current >= heartbeatIntervalMs
+      ) {
+        sendHeartbeat(now);
       }
     };
 
-    const events: (keyof WindowEventMap)[] = [
-      "mousemove",
+    const windowEvents: (keyof WindowEventMap)[] = [
+      "click",
       "mousedown",
-      "keydown",
-      "touchstart",
-      "scroll",
-      "wheel",
       "pointerdown",
+      "touchstart",
+      "keydown",
+      "wheel",
     ];
 
-    events.forEach((ev) =>
-      window.addEventListener(ev, recordActivity, { passive: true })
+    windowEvents.forEach((ev) =>
+      window.addEventListener(ev, recordActivity, {
+        passive: true,
+        capture: true,
+      })
     );
-    document.addEventListener("visibilitychange", checkTimeout);
-    const timer = window.setInterval(checkTimeout, 2000);
+    // Use capture on document so scroll inside inner overflow containers (lists/modals) also resets timer
+    document.addEventListener("scroll", recordActivity, {
+      passive: true,
+      capture: true,
+    });
+    document.addEventListener("visibilitychange", checkTimeoutAndSync);
+    window.addEventListener("focus", checkTimeoutAndSync);
+    const timer = window.setInterval(checkTimeoutAndSync, 1000);
 
     return () => {
-      events.forEach((ev) => window.removeEventListener(ev, recordActivity));
-      document.removeEventListener("visibilitychange", checkTimeout);
+      windowEvents.forEach((ev) =>
+        window.removeEventListener(ev, recordActivity, { capture: true })
+      );
+      document.removeEventListener("scroll", recordActivity, { capture: true });
+      document.removeEventListener("visibilitychange", checkTimeoutAndSync);
+      window.removeEventListener("focus", checkTimeoutAndSync);
       window.clearInterval(timer);
     };
-  }, [user, isUnlocked, isPublicPage, lockVault]);
+  }, [
+    user?.id,
+    user?.autoLockEnabled,
+    user?.autoLockMinutes,
+    user?.isLocked,
+    isUnlocked,
+    isPublicPage,
+    lockVault,
+  ]);
 
   const unlockWithVaultKey = useCallback(
     async (vaultKey: string, opts?: UnlockOptions) => {
@@ -452,7 +505,9 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
             }
           : prev
       );
-      lastActivityRef.current = Date.now();
+      const now = Date.now();
+      lastActivityRef.current = now;
+      lastHeartbeatRef.current = now;
     },
     []
   );

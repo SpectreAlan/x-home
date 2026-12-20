@@ -416,8 +416,8 @@ export default function LoginPage() {
         </AnimatePresence>
 
         <div className="mt-6 border-t border-[var(--ios-border)] pt-4 text-center text-xs text-[var(--ios-subtext)]">
-          {registrationEnabled ? (
-            <p>
+          {registrationEnabled && (
+            <p className="mb-2">
               还没有账号？{" "}
               <Link
                 href="/register"
@@ -426,10 +426,8 @@ export default function LoginPage() {
                 立即注册并配置密钥
               </Link>
             </p>
-          ) : (
-            <p>新用户注册通道已由管理员关闭</p>
           )}
-          <p className="mt-2 text-[11px] opacity-75">
+          <p className="text-[11px] opacity-75">
             全链路 ECDH 加密传输 · 数据库 AES-256-GCM 密文存储
           </p>
         </div>

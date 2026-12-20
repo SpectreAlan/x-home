@@ -12,13 +12,13 @@ import {
   uploadChunks,
   usedNonces,
 } from "@/db/schema";
+import { claimAndDeleteExpiredFilesWithOutbox } from "./file-deletion";
 import {
   RECONCILE_SHA_SENTINEL,
   deleteChunkFromGitHub,
   deleteFileChunksWithRetryQueue,
   drainClaimedOutboxTasks,
   inspectGitHubObject,
-  type ClaimedOutboxTask,
 } from "./github-storage";
 import { normalizeUuid } from "./uuid";
 
@@ -170,124 +170,15 @@ export async function cleanupExpiredRecords(
       )
     : and(eq(uploadChunks.status, "pending_reconcile"), reconcileDueCond);
 
-  // 1. Atomically claim expired files with DB `now()` + `FOR UPDATE SKIP LOCKED`,
-  // durably enqueue all chunks into transactional outbox, and unbind `files` in ONE statement!
-  // Serializes cleanly against concurrent renewal (`UPDATE files WHERE deleting_at IS NULL AND expires_at > now()`).
-  const expiredClaimRows = (normUserId
-    ? await neonSql`
-        WITH claimed_expired AS (
-          UPDATE files
-          SET deleting_at = now(),
-              delete_claim_token = ${claimToken},
-              delete_lease_expires_at = ${leaseUntilIso}::timestamptz
-          WHERE id IN (
-            SELECT id FROM files
-            WHERE user_id = ${normUserId}::uuid
-              AND deleting_at IS NULL
-              AND expires_at IS NOT NULL
-              AND expires_at <= now()
-            ORDER BY expires_at ASC
-            LIMIT 50
-            FOR UPDATE SKIP LOCKED
-          )
-          RETURNING id, user_id, storage_chunks
-        ),
-        enqueued AS (
-          INSERT INTO pending_storage_deletions (
-            owner_user_id, storage_path, storage_sha, attempts,
-            claim_token, lease_expires_at, next_retry_at
-          )
-          SELECT
-            c.user_id,
-            elem->>'path',
-            elem->>'sha',
-            0,
-            ${claimToken},
-            ${leaseUntilIso}::timestamptz,
-            now()
-          FROM claimed_expired c,
-               jsonb_array_elements(c.storage_chunks) AS elem
-          WHERE elem->>'path' IS NOT NULL
-            AND elem->>'sha' IS NOT NULL
-            AND NOT EXISTS (
-              SELECT 1 FROM pending_storage_deletions p
-              WHERE p.storage_path = elem->>'path'
-            )
-          RETURNING id, storage_path, storage_sha
-        ),
-        removed AS (
-          DELETE FROM files
-          WHERE id IN (SELECT id FROM claimed_expired)
-          RETURNING id
-        )
-        SELECT
-          (SELECT count(*)::int FROM removed) AS files_deleted,
-          coalesce(
-            (SELECT jsonb_agg(jsonb_build_object('id', id, 'storagePath', storage_path, 'storageSha', storage_sha)) FROM enqueued),
-            '[]'::jsonb
-          ) AS tasks
-      `
-    : await neonSql`
-        WITH claimed_expired AS (
-          UPDATE files
-          SET deleting_at = now(),
-              delete_claim_token = ${claimToken},
-              delete_lease_expires_at = ${leaseUntilIso}::timestamptz
-          WHERE id IN (
-            SELECT id FROM files
-            WHERE deleting_at IS NULL
-              AND expires_at IS NOT NULL
-              AND expires_at <= now()
-            ORDER BY expires_at ASC
-            LIMIT 50
-            FOR UPDATE SKIP LOCKED
-          )
-          RETURNING id, user_id, storage_chunks
-        ),
-        enqueued AS (
-          INSERT INTO pending_storage_deletions (
-            owner_user_id, storage_path, storage_sha, attempts,
-            claim_token, lease_expires_at, next_retry_at
-          )
-          SELECT
-            c.user_id,
-            elem->>'path',
-            elem->>'sha',
-            0,
-            ${claimToken},
-            ${leaseUntilIso}::timestamptz,
-            now()
-          FROM claimed_expired c,
-               jsonb_array_elements(c.storage_chunks) AS elem
-          WHERE elem->>'path' IS NOT NULL
-            AND elem->>'sha' IS NOT NULL
-            AND NOT EXISTS (
-              SELECT 1 FROM pending_storage_deletions p
-              WHERE p.storage_path = elem->>'path'
-            )
-          RETURNING id, storage_path, storage_sha
-        ),
-        removed AS (
-          DELETE FROM files
-          WHERE id IN (SELECT id FROM claimed_expired)
-          RETURNING id
-        )
-        SELECT
-          (SELECT count(*)::int FROM removed) AS files_deleted,
-          coalesce(
-            (SELECT jsonb_agg(jsonb_build_object('id', id, 'storagePath', storage_path, 'storageSha', storage_sha)) FROM enqueued),
-            '[]'::jsonb
-          ) AS tasks
-      `) as Array<{
-    files_deleted: number;
-    tasks: ClaimedOutboxTask[] | string;
-  }>;
-
-  const filesDeleted = expiredClaimRows[0]?.files_deleted || 0;
-  const expiredOutboxTasks: ClaimedOutboxTask[] =
-    typeof expiredClaimRows[0]?.tasks === "string"
-      ? JSON.parse(expiredClaimRows[0].tasks)
-      : expiredClaimRows[0]?.tasks || [];
+  // 1. Atomically lock expired files with DB `now()` + `FOR UPDATE SKIP LOCKED`,
+  // DELETE ONCE with RETURNING, and insert all chunks into transactional outbox in ONE statement!
+  const { filesDeleted, tasks: expiredOutboxTasks } =
+    await claimAndDeleteExpiredFilesWithOutbox(neonSql, {
+      userId: normUserId,
+      claimToken,
+      leaseUntilIso,
+      limit: 50,
+    });
 
   if (expiredOutboxTasks.length > 0) {
     await drainClaimedOutboxTasks(expiredOutboxTasks, claimToken, {

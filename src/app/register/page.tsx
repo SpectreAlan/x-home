@@ -177,13 +177,19 @@ export default function RegisterPage() {
         ) : (
           <form onSubmit={handleRegister} className="space-y-3.5">
             <div>
-              <label className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]">
+              <label
+                htmlFor="reg-username"
+                className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]"
+              >
                 用户名（字母/数字/下划线）
               </label>
               <div className="relative">
                 <User className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ios-subtext)]" />
                 <input
+                  id="reg-username"
+                  name="username"
                   type="text"
+                  autoComplete="username"
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
                   placeholder="3-32位用户名"
@@ -194,13 +200,19 @@ export default function RegisterPage() {
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div>
-                <label className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]">
+                <label
+                  htmlFor="reg-password"
+                  className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]"
+                >
                   登录密码（≥8位）
                 </label>
                 <div className="relative">
                   <Lock className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ios-subtext)]" />
                   <input
+                    id="reg-password"
+                    name="password"
                     type="password"
+                    autoComplete="new-password"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="登录密码"
@@ -209,11 +221,17 @@ export default function RegisterPage() {
                 </div>
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]">
+                <label
+                  htmlFor="reg-confirm-password"
+                  className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]"
+                >
                   确认登录密码
                 </label>
                 <input
+                  id="reg-confirm-password"
+                  name="confirmPassword"
                   type="password"
+                  autoComplete="new-password"
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
                   placeholder="再次输入密码"
@@ -233,12 +251,17 @@ export default function RegisterPage() {
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div>
-                <label className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]">
+                <label
+                  htmlFor="reg-vault-key"
+                  className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]"
+                >
                   个人数据密钥（≥6位）
                 </label>
                 <div className="relative">
                   <KeyRound className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ios-subtext)]" />
                   <input
+                    id="reg-vault-key"
+                    name="vaultKey"
                     type="password"
                     value={vaultKey}
                     onChange={(e) => setVaultKey(e.target.value)}
@@ -248,10 +271,15 @@ export default function RegisterPage() {
                 </div>
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]">
+                <label
+                  htmlFor="reg-confirm-vault-key"
+                  className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]"
+                >
                   确认个人密钥
                 </label>
                 <input
+                  id="reg-confirm-vault-key"
+                  name="confirmVaultKey"
                   type="password"
                   value={confirmVaultKey}
                   onChange={(e) => setConfirmVaultKey(e.target.value)}
@@ -262,13 +290,18 @@ export default function RegisterPage() {
             </div>
 
             <div>
-              <label className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]">
-                绑定 PushDeer Key（用于登录二次验证码推送）
+              <label
+                htmlFor="reg-pushdeer-key"
+                className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]"
+              >
+                绑定 PushDeer Key（注册时服务端将自动验证推送可达性）
               </label>
               <div className="flex gap-2">
                 <div className="relative flex-1">
                   <BellRing className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ios-subtext)]" />
                   <input
+                    id="reg-pushdeer-key"
+                    name="pushdeerKey"
                     type="text"
                     value={pushdeerKey}
                     onChange={(e) => {

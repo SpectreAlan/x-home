@@ -193,6 +193,11 @@ export async function consumeSharedIngressLimit(params: {
   windowSeconds: number;
 }): Promise<SharedIngressLimitResult> {
   const globalKey = `${params.keyPrefix}:global`;
+  // Adaptive per-IP tightening when global budget crosses 70% utilization:
+  // throttles distributed attackers early to preserve headroom for clean IPs while
+  // still keeping total DB rows strictly bounded by `maxGlobal`.
+  const elevatedGlobalThreshold = Math.floor(params.maxGlobal * 0.7);
+  const tightenedPerIp = Math.max(2, Math.floor(params.maxPerIp / 3));
   const neonSql = getNeonSql();
 
   const txRes = await neonSql.transaction((tx) => [
@@ -211,10 +216,15 @@ export async function consumeSharedIngressLimit(params: {
           coalesce((SELECT count FROM p), 0) AS ip_cnt,
           (SELECT window_ends_at FROM p) AS ip_ends,
           coalesce((SELECT count FROM g), 0) AS gl_cnt,
-          (SELECT window_ends_at FROM g) AS gl_ends
+          (SELECT window_ends_at FROM g) AS gl_ends,
+          CASE
+            WHEN coalesce((SELECT count FROM g), 0) >= ${elevatedGlobalThreshold}
+              THEN ${tightenedPerIp}
+            ELSE ${params.maxPerIp}
+          END AS eff_max_ip
       ),
       allow_flag AS (
-        SELECT (ip_cnt < ${params.maxPerIp} AND gl_cnt < ${params.maxGlobal}) AS ok
+        SELECT (ip_cnt < eff_max_ip AND gl_cnt < ${params.maxGlobal}) AS ok
         FROM decision
       ),
       up_ip AS (
@@ -252,7 +262,8 @@ export async function consumeSharedIngressLimit(params: {
         d.ip_cnt,
         d.ip_ends,
         d.gl_cnt,
-        d.gl_ends
+        d.gl_ends,
+        d.eff_max_ip
       FROM decision d
     `,
   ]);
@@ -263,6 +274,7 @@ export async function consumeSharedIngressLimit(params: {
     ip_ends: string | Date | null;
     gl_cnt: number;
     gl_ends: string | Date | null;
+    eff_max_ip: number;
   }>)[0];
 
   if (row?.allowed) {
@@ -270,7 +282,8 @@ export async function consumeSharedIngressLimit(params: {
   }
 
   const nowMs = Date.now();
-  const ipBlocked = (row?.ip_cnt ?? 0) >= params.maxPerIp;
+  const effectiveMaxIp = row?.eff_max_ip ?? params.maxPerIp;
+  const ipBlocked = (row?.ip_cnt ?? 0) >= effectiveMaxIp;
   const endsRaw = ipBlocked ? row?.ip_ends : row?.gl_ends;
   const retryAfterSeconds = endsRaw
     ? Math.max(1, Math.ceil((new Date(endsRaw).getTime() - nowMs) / 1000))

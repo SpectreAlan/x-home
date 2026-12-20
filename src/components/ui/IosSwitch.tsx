@@ -7,14 +7,24 @@ interface IosSwitchProps {
   checked: boolean;
   onChange: (checked: boolean) => void;
   disabled?: boolean;
+  ariaLabel?: string;
+  id?: string;
 }
 
-export function IosSwitch({ checked, onChange, disabled }: IosSwitchProps) {
+export function IosSwitch({
+  checked,
+  onChange,
+  disabled,
+  ariaLabel,
+  id,
+}: IosSwitchProps) {
   return (
     <button
+      id={id}
       type="button"
       role="switch"
       aria-checked={checked}
+      aria-label={ariaLabel}
       disabled={disabled}
       onClick={() => !disabled && onChange(!checked)}
       className={`relative inline-flex h-[30px] w-[50px] shrink-0 cursor-pointer items-center rounded-full p-[2px] transition-colors duration-200 ${

@@ -9,6 +9,7 @@ import {
   hashPasswordAsync,
   sha256Hex,
 } from "@/lib/crypto/server-crypto";
+import { sendPushDeerMessage } from "@/lib/pushdeer";
 import { consumeRateLimit, getTrustedClientIp } from "@/lib/rate-limit";
 
 export const dynamic = "force-dynamic";
@@ -87,6 +88,33 @@ export const POST = withEncryptedApi(
 
     if (existing.length > 0) {
       throw new ApiError("该用户名已被占用", 409);
+    }
+
+    // Server-side PushDeer verification before creating the account (prevents binding an unreachable Key
+    // that would permanently lock the user out of 2FA login!), rate-limited per key hash to prevent spam abuse.
+    const keyHash = sha256Hex(pushdeerKey);
+    const keyLimit = await consumeRateLimit({
+      key: `reg-push-key:${keyHash}`,
+      maxRequests: 3,
+      windowSeconds: 600,
+    });
+    if (!keyLimit.allowed) {
+      throw new ApiError(
+        `该 PushDeer Key 验证过于频繁，请 ${keyLimit.retryAfterSeconds} 秒后再试`,
+        429
+      );
+    }
+
+    const pushVerify = await sendPushDeerMessage(
+      pushdeerKey,
+      "xHome 注册绑定验证成功",
+      `欢迎注册 xHome！账号 **${username}** 已成功绑定此 PushDeer 设备用于接收登录二次验证码。`
+    );
+    if (!pushVerify.ok) {
+      throw new ApiError(
+        `PushDeer Key 验证失败：${pushVerify.error || "请确认 Key 有效且设备在线"}`,
+        400
+      );
     }
 
     const passwordHash = await hashPasswordAsync(password);

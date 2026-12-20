@@ -290,6 +290,8 @@ export default function SettingsPage() {
               </p>
             </div>
             <IosSwitch
+              id="settings-autolock-switch"
+              ariaLabel="开启或关闭自动锁定"
               checked={autoLockEnabled}
               onChange={handleToggleAutoLock}
               disabled={savingAutoLock}
@@ -303,7 +305,10 @@ export default function SettingsPage() {
             >
               {autoLockEnabled && (
                 <div className="space-y-2">
-                  <label className="flex items-center gap-1.5 text-xs font-medium text-[var(--ios-subtext)]">
+                  <label
+                    htmlFor="settings-autolock-minutes"
+                    className="flex items-center gap-1.5 text-xs font-medium text-[var(--ios-subtext)]"
+                  >
                     <Clock className="h-3.5 w-3.5" />
                     无操作自动锁定时间（分钟）
                   </label>
@@ -325,6 +330,8 @@ export default function SettingsPage() {
                   </div>
                   <div className="flex items-center gap-2">
                     <input
+                      id="settings-autolock-minutes"
+                      name="autoLockMinutes"
                       type="number"
                       min={1}
                       max={1440}
@@ -342,13 +349,19 @@ export default function SettingsPage() {
 
               {(needAutoLockReauth || isLengtheningTimeout) && (
                 <div className="space-y-1.5">
-                  <label className="block text-xs font-medium text-[#C46B00] dark:text-[#FF9F0A]">
+                  <label
+                    htmlFor="settings-autolock-password"
+                    className="block text-xs font-medium text-[#C46B00] dark:text-[#FF9F0A]"
+                  >
                     {autoLockEnabled
                       ? "延长自动锁定时间需验证当前登录密码"
                       : "关闭自动锁定需验证当前登录密码"}
                   </label>
                   <input
+                    id="settings-autolock-password"
+                    name="autoLockCurrentPassword"
                     type="password"
+                    autoComplete="current-password"
                     value={autoLockPassword}
                     onChange={(e) => setAutoLockPassword(e.target.value)}
                     placeholder="输入当前登录密码以确认变更"
@@ -454,37 +467,68 @@ export default function SettingsPage() {
           </p>
           <form onSubmit={handleSavePushKey} className="space-y-3">
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <input
-                type="password"
-                value={pushLoginPassword}
-                onChange={(e) => setPushLoginPassword(e.target.value)}
-                placeholder="当前登录密码"
-                className="ios-input w-full rounded-2xl px-4 py-2.5 text-sm"
-              />
-              <input
-                type="password"
-                value={pushVaultKey}
-                onChange={(e) => setPushVaultKey(e.target.value)}
-                placeholder="当前个人数据密钥 (Vault Key)"
-                className="ios-input w-full rounded-2xl px-4 py-2.5 text-sm"
-              />
+              <div>
+                <label
+                  htmlFor="settings-push-password"
+                  className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]"
+                >
+                  更换推送通道 · 当前登录密码
+                </label>
+                <input
+                  id="settings-push-password"
+                  name="pushCurrentPassword"
+                  type="password"
+                  autoComplete="current-password"
+                  value={pushLoginPassword}
+                  onChange={(e) => setPushLoginPassword(e.target.value)}
+                  placeholder="当前登录密码"
+                  className="ios-input w-full rounded-2xl px-4 py-2.5 text-sm"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="settings-push-vault-key"
+                  className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]"
+                >
+                  更换推送通道 · 当前个人密钥
+                </label>
+                <input
+                  id="settings-push-vault-key"
+                  name="pushCurrentVaultKey"
+                  type="password"
+                  value={pushVaultKey}
+                  onChange={(e) => setPushVaultKey(e.target.value)}
+                  placeholder="当前个人数据密钥 (Vault Key)"
+                  className="ios-input w-full rounded-2xl px-4 py-2.5 text-sm"
+                />
+              </div>
             </div>
-            <div className="flex gap-2">
-              <input
-                type="text"
-                value={pushdeerKey}
-                onChange={(e) => setPushdeerKey(e.target.value)}
-                placeholder="输入新的 PushDeer Key (PDU...)"
-                className="ios-input flex-1 rounded-2xl px-4 py-2.5 text-sm"
-              />
-              <button
-                type="button"
-                onClick={handleTestPush}
-                disabled={testingPush}
-                className="rounded-2xl bg-zinc-500/12 px-3.5 text-xs font-semibold hover:bg-zinc-500/20"
+            <div>
+              <label
+                htmlFor="settings-push-new-key"
+                className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]"
               >
-                {testingPush ? "测试中" : "测试推送"}
-              </button>
+                新的 PushDeer Key
+              </label>
+              <div className="flex gap-2">
+                <input
+                  id="settings-push-new-key"
+                  name="newPushdeerKey"
+                  type="text"
+                  value={pushdeerKey}
+                  onChange={(e) => setPushdeerKey(e.target.value)}
+                  placeholder="输入新的 PushDeer Key (PDU...)"
+                  className="ios-input flex-1 rounded-2xl px-4 py-2.5 text-sm"
+                />
+                <button
+                  type="button"
+                  onClick={handleTestPush}
+                  disabled={testingPush}
+                  className="rounded-2xl bg-zinc-500/12 px-3.5 text-xs font-semibold hover:bg-zinc-500/20"
+                >
+                  {testingPush ? "测试中" : "测试推送"}
+                </button>
+              </div>
             </div>
             <button
               type="submit"
@@ -503,28 +547,61 @@ export default function SettingsPage() {
             修改登录密码
           </h2>
           <form onSubmit={handleUpdatePassword} className="space-y-3">
-            <input
-              type="password"
-              value={currentPassword}
-              onChange={(e) => setCurrentPassword(e.target.value)}
-              placeholder="当前登录密码"
-              className="ios-input w-full rounded-2xl px-4 py-2.5 text-sm"
-            />
+            <div>
+              <label
+                htmlFor="settings-pwd-current"
+                className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]"
+              >
+                修改密码 · 当前登录密码
+              </label>
+              <input
+                id="settings-pwd-current"
+                name="passwordCurrent"
+                type="password"
+                autoComplete="current-password"
+                value={currentPassword}
+                onChange={(e) => setCurrentPassword(e.target.value)}
+                placeholder="当前登录密码"
+                className="ios-input w-full rounded-2xl px-4 py-2.5 text-sm"
+              />
+            </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <input
-                type="password"
-                value={newPassword}
-                onChange={(e) => setNewPassword(e.target.value)}
-                placeholder="新密码（至少 8 位）"
-                className="ios-input w-full rounded-2xl px-4 py-2.5 text-sm"
-              />
-              <input
-                type="password"
-                value={confirmPassword}
-                onChange={(e) => setConfirmPassword(e.target.value)}
-                placeholder="确认新密码"
-                className="ios-input w-full rounded-2xl px-4 py-2.5 text-sm"
-              />
+              <div>
+                <label
+                  htmlFor="settings-pwd-new"
+                  className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]"
+                >
+                  新登录密码（至少 8 位）
+                </label>
+                <input
+                  id="settings-pwd-new"
+                  name="passwordNew"
+                  type="password"
+                  autoComplete="new-password"
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  placeholder="新密码（至少 8 位）"
+                  className="ios-input w-full rounded-2xl px-4 py-2.5 text-sm"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="settings-pwd-confirm"
+                  className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]"
+                >
+                  确认新登录密码
+                </label>
+                <input
+                  id="settings-pwd-confirm"
+                  name="passwordConfirm"
+                  type="password"
+                  autoComplete="new-password"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="确认新密码"
+                  className="ios-input w-full rounded-2xl px-4 py-2.5 text-sm"
+                />
+              </div>
             </div>
             <button
               type="submit"
@@ -551,36 +628,77 @@ export default function SettingsPage() {
           </p>
           <form onSubmit={handleUpdateVaultKey} className="space-y-3">
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <input
-                type="password"
-                value={vkLoginPassword}
-                onChange={(e) => setVkLoginPassword(e.target.value)}
-                placeholder="当前登录密码"
-                className="ios-input w-full rounded-2xl px-4 py-2.5 text-sm"
-              />
-              <input
-                type="password"
-                value={currentVaultKey}
-                onChange={(e) => setCurrentVaultKey(e.target.value)}
-                placeholder="当前个人数据密钥 (原 Vault Key)"
-                className="ios-input w-full rounded-2xl px-4 py-2.5 text-sm"
-              />
+              <div>
+                <label
+                  htmlFor="settings-vk-password"
+                  className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]"
+                >
+                  轮换密钥 · 当前登录密码
+                </label>
+                <input
+                  id="settings-vk-password"
+                  name="vaultKeyCurrentPassword"
+                  type="password"
+                  autoComplete="current-password"
+                  value={vkLoginPassword}
+                  onChange={(e) => setVkLoginPassword(e.target.value)}
+                  placeholder="当前登录密码"
+                  className="ios-input w-full rounded-2xl px-4 py-2.5 text-sm"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="settings-vk-current"
+                  className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]"
+                >
+                  当前个人数据密钥
+                </label>
+                <input
+                  id="settings-vk-current"
+                  name="vaultKeyCurrent"
+                  type="password"
+                  value={currentVaultKey}
+                  onChange={(e) => setCurrentVaultKey(e.target.value)}
+                  placeholder="当前个人数据密钥 (原 Vault Key)"
+                  className="ios-input w-full rounded-2xl px-4 py-2.5 text-sm"
+                />
+              </div>
             </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <input
-                type="password"
-                value={newVaultKey}
-                onChange={(e) => setNewVaultKey(e.target.value)}
-                placeholder="新个人数据密钥（至少 6 位）"
-                className="ios-input w-full rounded-2xl px-4 py-2.5 text-sm"
-              />
-              <input
-                type="password"
-                value={confirmNewVaultKey}
-                onChange={(e) => setConfirmNewVaultKey(e.target.value)}
-                placeholder="确认新个人数据密钥"
-                className="ios-input w-full rounded-2xl px-4 py-2.5 text-sm"
-              />
+              <div>
+                <label
+                  htmlFor="settings-vk-new"
+                  className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]"
+                >
+                  新个人数据密钥（至少 6 位）
+                </label>
+                <input
+                  id="settings-vk-new"
+                  name="vaultKeyNew"
+                  type="password"
+                  value={newVaultKey}
+                  onChange={(e) => setNewVaultKey(e.target.value)}
+                  placeholder="新个人数据密钥（至少 6 位）"
+                  className="ios-input w-full rounded-2xl px-4 py-2.5 text-sm"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="settings-vk-confirm"
+                  className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]"
+                >
+                  确认新个人数据密钥
+                </label>
+                <input
+                  id="settings-vk-confirm"
+                  name="vaultKeyConfirm"
+                  type="password"
+                  value={confirmNewVaultKey}
+                  onChange={(e) => setConfirmNewVaultKey(e.target.value)}
+                  placeholder="确认新个人数据密钥"
+                  className="ios-input w-full rounded-2xl px-4 py-2.5 text-sm"
+                />
+              </div>
             </div>
             <button
               type="submit"

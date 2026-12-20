@@ -112,8 +112,11 @@ export const POST = withEncryptedApi(
         ? new Date(data.expiresAt).toISOString()
         : null;
       const neonSql = getNeonSql();
+      // Strict global lock order: `user-sec` -> `bookmarks-quota` so concurrent account deletion serializes cleanly
       const txRes = await neonSql.transaction((tx) => [
+        tx`SELECT pg_advisory_xact_lock(hashtext(${`user-sec:${ownerId}`}))`,
         tx`SELECT pg_advisory_xact_lock(hashtext(${`bookmarks-quota:${ownerId}`}))`,
+        tx`SELECT is_active, deleting_at FROM users WHERE id = ${ownerId}::uuid LIMIT 1`,
         tx`
           INSERT INTO bookmarks (user_id, is_pinned, encrypted_payload, iv, expires_at)
           SELECT ${ownerId}::uuid, ${data.isPinned}, ${data.encryptedPayload}, ${data.iv}, ${expiresIso}::timestamptz
@@ -129,7 +132,11 @@ export const POST = withEncryptedApi(
         `,
       ]);
 
-      const inserted = txRes[1] as Array<{
+      const targetUserState = (txRes[2] as Array<{
+        is_active: boolean;
+        deleting_at: string | Date | null;
+      }>)[0];
+      const inserted = txRes[3] as Array<{
         id: string;
         is_pinned: boolean;
         encrypted_payload: string;
@@ -139,6 +146,13 @@ export const POST = withEncryptedApi(
         updated_at: string | Date;
       }>;
       if (inserted.length === 0) {
+        if (
+          !targetUserState ||
+          !targetUserState.is_active ||
+          targetUserState.deleting_at !== null
+        ) {
+          throw new ApiError("目标账号已停用或正在删除中，无法创建收藏网站", 403);
+        }
         throw new ApiError(
           `已达到单用户收藏网站数量上限（${MAX_BOOKMARKS_PER_USER} 条）`,
           403

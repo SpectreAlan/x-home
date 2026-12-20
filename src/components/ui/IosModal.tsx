@@ -52,6 +52,7 @@ export function IosModal({
               </div>
               <button
                 type="button"
+                aria-label="关闭弹窗"
                 onClick={onClose}
                 className="flex h-8 w-8 items-center justify-center rounded-full bg-zinc-500/15 text-[var(--ios-subtext)] active:scale-90"
               >
@@ -96,6 +97,7 @@ export function IosModal({
               </div>
               <button
                 type="button"
+                aria-label="关闭弹窗"
                 onClick={onClose}
                 className="flex h-8 w-8 items-center justify-center rounded-full bg-zinc-500/15 text-[var(--ios-subtext)] transition hover:bg-zinc-500/25 active:scale-90"
               >

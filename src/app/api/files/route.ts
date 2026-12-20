@@ -6,10 +6,8 @@ import { getDb, getNeonSql } from "@/db";
 import { files } from "@/db/schema";
 import { ApiError, withEncryptedApi } from "@/lib/api-wrapper";
 import { cleanupExpiredRecords } from "@/lib/cleanup";
-import {
-  drainClaimedOutboxTasks,
-  type ClaimedOutboxTask,
-} from "@/lib/github-storage";
+import { deleteOwnedFileWithOutbox } from "@/lib/file-deletion";
+import { drainClaimedOutboxTasks } from "@/lib/github-storage";
 import { normalizeUuid } from "@/lib/uuid";
 
 export const dynamic = "force-dynamic";
@@ -150,76 +148,25 @@ export const POST = withEncryptedApi(
       };
     }
 
-    // action === "delete": Transactional Outbox — atomically mark deleting_at, enqueue all GitHub chunks,
-    // and remove DB index in ONE transaction, then best-effort purge claimed outbox tasks!
+    // action === "delete": Transactional Outbox — lock row with FOR UPDATE, DELETE ONCE with RETURNING,
+    // and insert all GitHub chunks into `pending_storage_deletions` in ONE PostgreSQL statement,
+    // then best-effort purge claimed outbox tasks!
     const fileId = normalizeUuid(data.id);
     const claimToken = crypto.randomUUID();
     const neonSql = getNeonSql();
 
-    const txRes = await neonSql.transaction((tx) => [
-      tx`SELECT pg_advisory_xact_lock(hashtext(${`file-lifecycle:${fileId}`}))`,
-      tx`
-        WITH claimed AS (
-          UPDATE files
-          SET deleting_at = COALESCE(deleting_at, now()),
-              delete_claim_token = ${claimToken},
-              delete_lease_expires_at = now() + interval '2 minutes'
-          WHERE id = ${fileId}::uuid
-            AND user_id = ${ownerId}::uuid
-            AND deleting_at IS NULL
-          RETURNING id, user_id, storage_chunks
-        ),
-        enqueued AS (
-          INSERT INTO pending_storage_deletions (
-            owner_user_id, storage_path, storage_sha, attempts,
-            claim_token, lease_expires_at, next_retry_at
-          )
-          SELECT
-            c.user_id,
-            elem->>'path',
-            elem->>'sha',
-            0,
-            ${claimToken},
-            now() + interval '2 minutes',
-            now()
-          FROM claimed c,
-               jsonb_array_elements(c.storage_chunks) AS elem
-          WHERE elem->>'path' IS NOT NULL
-            AND elem->>'sha' IS NOT NULL
-            AND NOT EXISTS (
-              SELECT 1 FROM pending_storage_deletions p
-              WHERE p.storage_path = elem->>'path'
-            )
-          RETURNING id, storage_path, storage_sha
-        ),
-        removed AS (
-          DELETE FROM files
-          WHERE id IN (SELECT id FROM claimed)
-          RETURNING id
-        )
-        SELECT
-          (SELECT id FROM removed LIMIT 1) AS deleted_id,
-          coalesce(
-            (SELECT jsonb_agg(jsonb_build_object('id', id, 'storagePath', storage_path, 'storageSha', storage_sha)) FROM enqueued),
-            '[]'::jsonb
-          ) AS tasks
-      `,
-    ]);
+    const { deletedId, tasks } = await deleteOwnedFileWithOutbox(neonSql, {
+      fileId,
+      ownerId,
+      claimToken,
+    });
 
-    const row = (txRes[1] as Array<{
-      deleted_id: string | null;
-      tasks: ClaimedOutboxTask[] | string;
-    }>)[0];
-
-    if (!row?.deleted_id) {
+    if (!deletedId) {
       throw new ApiError("文件不存在或已被删除", 404);
     }
 
-    const tasks: ClaimedOutboxTask[] =
-      typeof row.tasks === "string" ? JSON.parse(row.tasks) : row.tasks || [];
-
     await drainClaimedOutboxTasks(tasks, claimToken, { timeBudgetMs: 6_000 });
 
-    return { deletedId: row.deleted_id };
+    return { deletedId };
   }
 );

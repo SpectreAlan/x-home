@@ -9,13 +9,18 @@ export interface PushDeerResult {
 export async function sendPushDeerMessage(
   pushkey: string,
   title: string,
-  markdownBody?: string
+  markdownBody?: string,
+  opts?: { fetchImpl?: typeof fetch; endpointOverride?: string }
 ): Promise<PushDeerResult> {
   if (!pushkey || !pushkey.trim()) {
     return { ok: false, error: "PushDeer Key 不能为空" };
   }
 
-  const endpoint = process.env.PUSHDEER_ENDPOINT || DEFAULT_PUSHDEER_ENDPOINT;
+  const endpoint =
+    opts?.endpointOverride ||
+    process.env.PUSHDEER_ENDPOINT ||
+    DEFAULT_PUSHDEER_ENDPOINT;
+  const fetchImpl = opts?.fetchImpl ?? fetch;
 
   try {
     const form = new URLSearchParams();
@@ -28,7 +33,7 @@ export async function sendPushDeerMessage(
       form.set("type", "text");
     }
 
-    const response = await fetch(endpoint, {
+    const response = await fetchImpl(endpoint, {
       method: "POST",
       headers: {
         "Content-Type": "application/x-www-form-urlencoded",
@@ -39,15 +44,29 @@ export async function sendPushDeerMessage(
     });
 
     const data = (await response.json().catch(() => null)) as {
-      code?: number;
-      error?: string;
+      code?: unknown;
+      error?: unknown;
       content?: { result?: string[] };
     } | null;
 
-    if (!response.ok || (data && data.code !== 0)) {
+    const apiError =
+      data && typeof data === "object" && typeof data.error === "string"
+        ? data.error
+        : undefined;
+
+    // Strictly require BOTH HTTP 2xx AND valid JSON object with `code === 0`!
+    // Prevents 2xx HTML/proxy/non-JSON responses from falsely reporting delivery success.
+    if (!response.ok) {
       return {
         ok: false,
-        error: data?.error || `PushDeer 推送失败 (HTTP ${response.status})`,
+        error: apiError || `PushDeer 推送失败 (HTTP ${response.status})`,
+      };
+    }
+
+    if (!data || typeof data !== "object" || data.code !== 0) {
+      return {
+        ok: false,
+        error: apiError || "PushDeer 响应格式异常或推送被拒绝",
       };
     }
 

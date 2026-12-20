@@ -251,6 +251,7 @@ function NotesContent() {
             <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ios-subtext)]" />
             <input
               type="search"
+              aria-label="搜索便签"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="搜索便签标题、正文或标签..."
@@ -288,13 +289,33 @@ function NotesContent() {
             ))}
           </div>
         ) : filtered.length === 0 ? (
-          <div className="ios-card flex flex-col items-center justify-center rounded-[24px] py-14 text-center">
-            <StickyNote className="mb-3 h-10 w-10 text-[#FF9500]/60" />
-            <p className="text-sm font-semibold">暂无便签记录</p>
-            <p className="mt-1 text-xs text-[var(--ios-subtext)]">
-              点击右上角「新建便签」，随时安全记录工作备忘
-            </p>
-          </div>
+          notes.length === 0 ? (
+            <div className="ios-card flex flex-col items-center justify-center rounded-[24px] py-14 text-center">
+              <StickyNote className="mb-3 h-10 w-10 text-[#FF9500]/60" />
+              <p className="text-sm font-semibold">暂无便签记录</p>
+              <p className="mt-1 text-xs text-[var(--ios-subtext)]">
+                点击右上角「新建便签」，随时安全记录工作备忘
+              </p>
+            </div>
+          ) : (
+            <div className="ios-card flex flex-col items-center justify-center rounded-[24px] py-14 text-center">
+              <Search className="mb-3 h-10 w-10 text-[#FF9500]/60" />
+              <p className="text-sm font-semibold">未找到匹配的便签</p>
+              <p className="mt-1 text-xs text-[var(--ios-subtext)]">
+                当前搜索或标签筛选条件下没有符合的便签记录
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setQuery("");
+                  setSelectedTag("全部");
+                }}
+                className="mt-4 rounded-full bg-zinc-500/12 px-4 py-2 text-xs font-semibold text-[var(--ios-text)] transition hover:bg-zinc-500/20"
+              >
+                清除搜索与筛选
+              </button>
+            </div>
+          )
         ) : (
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {filtered.map((note) => (
@@ -314,6 +335,7 @@ function NotesContent() {
                       type="button"
                       onClick={() => handleTogglePin(note)}
                       title={note.isPinned ? "取消常用置顶" : "置顶到常用区"}
+                      aria-label={note.isPinned ? "取消常用置顶" : "置顶到常用区"}
                       className={`shrink-0 rounded-full p-1.5 transition ${
                         note.isPinned
                           ? "bg-[#FF9500]/15 text-[#FF9500]"
@@ -359,6 +381,7 @@ function NotesContent() {
                       }}
                       className="rounded-lg p-1.5 text-[var(--ios-subtext)] transition hover:bg-zinc-500/12 hover:text-[var(--ios-text)]"
                       title="复制内容"
+                      aria-label={`复制便签 ${note.data.title}`}
                     >
                       <Copy className="h-3.5 w-3.5" />
                     </button>
@@ -367,6 +390,7 @@ function NotesContent() {
                       onClick={() => openEditModal(note)}
                       className="rounded-lg p-1.5 text-[var(--ios-subtext)] transition hover:bg-zinc-500/12 hover:text-[var(--ios-tint)]"
                       title="编辑"
+                      aria-label={`编辑便签 ${note.data.title}`}
                     >
                       <Pencil className="h-3.5 w-3.5" />
                     </button>
@@ -375,6 +399,7 @@ function NotesContent() {
                       onClick={() => handleDelete(note)}
                       className="rounded-lg p-1.5 text-[var(--ios-subtext)] transition hover:bg-[#FF3B30]/12 hover:text-[#FF3B30]"
                       title="删除"
+                      aria-label={`删除便签 ${note.data.title}`}
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
@@ -394,10 +419,15 @@ function NotesContent() {
       >
         <form onSubmit={handleSave} className="space-y-4">
           <div>
-            <label className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]">
+            <label
+              htmlFor="note-title"
+              className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]"
+            >
               标题
             </label>
             <input
+              id="note-title"
+              name="title"
               type="text"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
@@ -407,10 +437,15 @@ function NotesContent() {
           </div>
 
           <div>
-            <label className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]">
+            <label
+              htmlFor="note-content"
+              className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]"
+            >
               内容
             </label>
             <textarea
+              id="note-content"
+              name="content"
               rows={6}
               value={content}
               onChange={(e) => setContent(e.target.value)}
@@ -420,10 +455,15 @@ function NotesContent() {
           </div>
 
           <div>
-            <label className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]">
+            <label
+              htmlFor="note-tags"
+              className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]"
+            >
               标签（用空格或逗号分隔）
             </label>
             <input
+              id="note-tags"
+              name="tags"
               type="text"
               value={tagsText}
               onChange={(e) => setTagsText(e.target.value)}
@@ -444,6 +484,7 @@ function NotesContent() {
                     type="button"
                     onClick={() => setColor(c.value)}
                     title={c.label}
+                    aria-label={`选择色标：${c.label}`}
                     className={`h-5 w-5 rounded-full ${c.ring} transition ${
                       color === c.value
                         ? "scale-110 ring-2 ring-[var(--ios-text)] ring-offset-2 ring-offset-[var(--ios-surface)]"
@@ -456,7 +497,11 @@ function NotesContent() {
 
             <div className="flex items-center gap-2.5">
               <span className="text-xs font-medium">常用置顶</span>
-              <IosSwitch checked={isPinned} onChange={setIsPinned} />
+              <IosSwitch
+                ariaLabel="常用置顶"
+                checked={isPinned}
+                onChange={setIsPinned}
+              />
             </div>
           </div>
 

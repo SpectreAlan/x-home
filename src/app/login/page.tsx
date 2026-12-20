@@ -5,10 +5,12 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
 import {
+  AlertTriangle,
   ArrowLeft,
   BellRing,
   KeyRound,
   Lock,
+  RefreshCw,
   ShieldCheck,
   User,
 } from "lucide-react";
@@ -34,6 +36,10 @@ export default function LoginPage() {
   const [vaultKey, setVaultKey] = useState("");
   const [cooldown, setCooldown] = useState(0);
   const [loading, setLoading] = useState(false);
+  const [otpConsumedMessage, setOtpConsumedMessage] = useState<string | null>(
+    null
+  );
+  const [logoutFailedWarning, setLogoutFailedWarning] = useState(false);
 
   useEffect(() => {
     securePost<{ registrationEnabled: boolean }>("/api/auth/public-config", {})
@@ -66,6 +72,9 @@ export default function LoginPage() {
       });
       setChallengeId(res.challengeId);
       setMaskedHint(res.maskedHint);
+      setOtpCode("");
+      setOtpConsumedMessage(null);
+      setLogoutFailedWarning(false);
       setStep(2);
       setCooldown(45);
       showToast("验证码已通过 PushDeer 推送至你的设备", "success");
@@ -89,8 +98,11 @@ export default function LoginPage() {
       });
       setChallengeId(res.challengeId);
       setMaskedHint(res.maskedHint);
+      setOtpCode("");
+      setOtpConsumedMessage(null);
+      setLogoutFailedWarning(false);
       setCooldown(45);
-      showToast("已重新发送 PushDeer 验证码", "success");
+      showToast("已重新发送 PushDeer 验证码，请输入新验证码", "success");
     } catch (err) {
       showToast(err instanceof Error ? err.message : "重发失败", "error");
     } finally {
@@ -98,8 +110,21 @@ export default function LoginPage() {
     }
   };
 
+  const handleBackToStep1 = () => {
+    setStep(1);
+    setChallengeId("");
+    setOtpCode("");
+    setVaultKey("");
+    setOtpConsumedMessage(null);
+    setLogoutFailedWarning(false);
+  };
+
   const handleVerifyAndUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!challengeId) {
+      showToast("刚才的验证码已使用作废，请先点击「重新发送」获取新验证码", "error");
+      return;
+    }
     if (!/^\d{6}$/.test(otpCode.trim())) {
       showToast("请输入 6 位 PushDeer 验证码", "error");
       return;
@@ -124,9 +149,30 @@ export default function LoginPage() {
           profileOverride: res.user,
         });
       } catch (vaultErr) {
-        // Vault key wrong: clear server session so login does not stay half-authenticated
-        await securePost("/api/auth/logout", {}).catch(() => {});
-        throw vaultErr;
+        // Server OTP challenge has ALREADY been consumed! Clear stale challenge/code & revoke half-auth session
+        setChallengeId("");
+        setOtpCode("");
+        setVaultKey("");
+
+        let logoutOk = false;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            await securePost("/api/auth/logout", {});
+            logoutOk = true;
+            break;
+          } catch {
+            // Retry once if transient error
+          }
+        }
+        setLogoutFailedWarning(!logoutOk);
+        setOtpConsumedMessage(
+          vaultErr instanceof Error
+            ? `${vaultErr.message}。刚才的验证码已使用作废，请重新获取验证码后再输入正确密钥。`
+            : "个人数据密钥不正确，刚才的验证码已使用作废，请重新获取验证码后再试。"
+        );
+        throw new Error(
+          "个人数据密钥不正确，刚才的验证码已作废，请重新获取验证码"
+        );
       }
 
       showToast(`欢迎回来，${res.user.username}`, "success");
@@ -177,12 +223,17 @@ export default function LoginPage() {
               className="space-y-4"
             >
               <div>
-                <label className="mb-1.5 block text-xs font-medium text-[var(--ios-subtext)]">
+                <label
+                  htmlFor="login-username"
+                  className="mb-1.5 block text-xs font-medium text-[var(--ios-subtext)]"
+                >
                   账号
                 </label>
                 <div className="relative">
                   <User className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ios-subtext)]" />
                   <input
+                    id="login-username"
+                    name="username"
                     type="text"
                     autoComplete="username"
                     value={username}
@@ -194,12 +245,17 @@ export default function LoginPage() {
               </div>
 
               <div>
-                <label className="mb-1.5 block text-xs font-medium text-[var(--ios-subtext)]">
+                <label
+                  htmlFor="login-password"
+                  className="mb-1.5 block text-xs font-medium text-[var(--ios-subtext)]"
+                >
                   登录密码
                 </label>
                 <div className="relative">
                   <Lock className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ios-subtext)]" />
                   <input
+                    id="login-password"
+                    name="password"
                     type="password"
                     autoComplete="current-password"
                     value={password}
@@ -231,7 +287,7 @@ export default function LoginPage() {
               <div className="flex items-center justify-between">
                 <button
                   type="button"
-                  onClick={() => setStep(1)}
+                  onClick={handleBackToStep1}
                   className="inline-flex items-center gap-1 text-xs font-medium text-[var(--ios-tint)]"
                 >
                   <ArrowLeft className="h-3.5 w-3.5" /> 返回上一步
@@ -241,9 +297,54 @@ export default function LoginPage() {
                 </span>
               </div>
 
+              {otpConsumedMessage && (
+                <div
+                  role="alert"
+                  className="space-y-2.5 rounded-2xl bg-[#FF9500]/12 p-3.5 text-xs text-[#B25A00] dark:text-[#FF9F0A]"
+                >
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                    <div className="space-y-1">
+                      <p className="font-semibold">需要重新获取验证码</p>
+                      <p className="leading-relaxed opacity-95">
+                        {otpConsumedMessage}
+                      </p>
+                      {logoutFailedWarning && (
+                        <p className="font-medium text-[#FF3B30]">
+                          提示：刚才未能确认清理临时会话，建议刷新页面或点击下方重新登录。
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-2 pl-6">
+                    <button
+                      type="button"
+                      disabled={cooldown > 0 || loading}
+                      onClick={handleResendOtp}
+                      className="inline-flex items-center gap-1 rounded-xl bg-[#FF9500] px-3 py-1.5 text-xs font-semibold text-white transition hover:opacity-90 disabled:opacity-50"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      {cooldown > 0
+                        ? `${cooldown}s 后重新发送`
+                        : "立即重新发送验证码"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleBackToStep1}
+                      className="rounded-xl bg-zinc-500/15 px-3 py-1.5 text-xs font-medium text-[var(--ios-text)] transition hover:bg-zinc-500/25"
+                    >
+                      返回修改账号密码
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <div>
                 <div className="mb-1.5 flex items-center justify-between">
-                  <label className="text-xs font-medium text-[var(--ios-subtext)]">
+                  <label
+                    htmlFor="login-otp"
+                    className="text-xs font-medium text-[var(--ios-subtext)]"
+                  >
                     PushDeer 6 位验证码
                   </label>
                   <button
@@ -256,26 +357,36 @@ export default function LoginPage() {
                   </button>
                 </div>
                 <input
+                  id="login-otp"
+                  name="otpCode"
                   type="text"
                   inputMode="numeric"
+                  autoComplete="one-time-code"
                   maxLength={6}
                   value={otpCode}
                   onChange={(e) =>
                     setOtpCode(e.target.value.replace(/\D/g, "").slice(0, 6))
                   }
-                  placeholder="输入 6 位数字验证码"
+                  placeholder={
+                    challengeId ? "输入 6 位数字验证码" : "请先重新发送获取新验证码"
+                  }
                   autoFocus
                   className="ios-input w-full rounded-2xl px-4 py-3.5 text-center font-mono text-xl tracking-[0.45em]"
                 />
               </div>
 
               <div>
-                <label className="mb-1.5 block text-xs font-medium text-[var(--ios-subtext)]">
+                <label
+                  htmlFor="login-vault-key"
+                  className="mb-1.5 block text-xs font-medium text-[var(--ios-subtext)]"
+                >
                   个人数据密钥 (Vault Key，仅在本地解密数据库)
                 </label>
                 <div className="relative">
                   <KeyRound className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ios-subtext)]" />
                   <input
+                    id="login-vault-key"
+                    name="vaultKey"
                     type="password"
                     value={vaultKey}
                     onChange={(e) => setVaultKey(e.target.value)}
@@ -287,11 +398,15 @@ export default function LoginPage() {
 
               <button
                 type="submit"
-                disabled={loading}
-                className="ios-btn-primary mt-2 flex w-full items-center justify-center gap-2 rounded-2xl py-3.5 text-[15px] font-semibold"
+                disabled={loading || !challengeId}
+                className="ios-btn-primary mt-2 flex w-full items-center justify-center gap-2 rounded-2xl py-3.5 text-[15px] font-semibold disabled:opacity-50"
               >
                 <ShieldCheck className="h-4 w-4" />
-                {loading ? "正在验证并本地解密..." : "验证并解锁进入"}
+                {loading
+                  ? "正在验证并本地解密..."
+                  : !challengeId
+                    ? "请先重新发送验证码"
+                    : "验证并解锁进入"}
               </button>
             </motion.form>
           )}

@@ -24,7 +24,7 @@ import { securePost } from "@/lib/api-client";
 const LOCK_TIMEOUT_PRESETS = [1, 3, 5, 15, 30, 60];
 
 export default function SettingsPage() {
-  const { user, lockVault, updateAutoLock, logout } = useVault();
+  const { user, lockVault, updateAutoLock, changeVaultKey, logout } = useVault();
   const { theme, setTheme } = useTheme();
   const { showToast } = useToast();
 
@@ -32,6 +32,13 @@ export default function SettingsPage() {
   const [autoLockEnabled, setAutoLockEnabled] = useState(false);
   const [timeoutMinutes, setTimeoutMinutes] = useState("5");
   const [savingAutoLock, setSavingAutoLock] = useState(false);
+
+  // Vault Key rotation state
+  const [vkLoginPassword, setVkLoginPassword] = useState("");
+  const [currentVaultKey, setCurrentVaultKey] = useState("");
+  const [newVaultKey, setNewVaultKey] = useState("");
+  const [confirmNewVaultKey, setConfirmNewVaultKey] = useState("");
+  const [savingVaultKey, setSavingVaultKey] = useState(false);
 
   // PushDeer state
   const [pushdeerKey, setPushdeerKey] = useState("");
@@ -153,6 +160,49 @@ export default function SettingsPage() {
       showToast(err instanceof Error ? err.message : "修改失败", "error");
     } finally {
       setSavingPwd(false);
+    }
+  };
+
+  const handleUpdateVaultKey = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!vkLoginPassword) {
+      showToast("请输入当前登录密码以确认身份", "error");
+      return;
+    }
+    if (!currentVaultKey) {
+      showToast("请输入当前的个人数据密钥", "error");
+      return;
+    }
+    if (newVaultKey.length < 6) {
+      showToast("新的个人数据密钥至少需要 6 位", "error");
+      return;
+    }
+    if (newVaultKey !== confirmNewVaultKey) {
+      showToast("两次输入的新密钥不一致", "error");
+      return;
+    }
+
+    setSavingVaultKey(true);
+    try {
+      await changeVaultKey({
+        currentPassword: vkLoginPassword,
+        currentVaultKey,
+        newVaultKey,
+      });
+      setVkLoginPassword("");
+      setCurrentVaultKey("");
+      setNewVaultKey("");
+      setConfirmNewVaultKey("");
+      showToast(
+        user?.role === "admin"
+          ? "管理员个人数据密钥已更新（已同步重封装管理员私钥，所有历史数据无需重加密）"
+          : "个人数据密钥已更新（所有历史加密数据保持完整可用）",
+        "success"
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "修改个人密钥失败", "error");
+    } finally {
+      setSavingVaultKey(false);
     }
   };
 
@@ -372,6 +422,62 @@ export default function SettingsPage() {
               className="ios-btn-primary rounded-2xl px-5 py-2.5 text-xs font-semibold"
             >
               {savingPwd ? "修改中..." : "保存新密码"}
+            </button>
+          </form>
+        </section>
+
+        {/* Change Personal Vault Key */}
+        <section className="ios-card rounded-[24px] p-5">
+          <h2 className="mb-1.5 flex items-center gap-2 text-sm font-bold">
+            <ShieldCheck className="h-4 w-4 text-[#FF9500]" />
+            修改个人数据密钥（Vault Key）
+          </h2>
+          <p className="mb-3.5 text-xs leading-relaxed text-[var(--ios-subtext)]">
+            采用信封加密机制：修改个人密钥仅在本地用新密钥重新封装数据密钥
+            {user?.role === "admin"
+              ? "与管理员私钥（不会影响已有数据及管理其他用户资料的能力；环境变量 ADMIN_INIT_VAULT_KEY 仅用于首次建号初始化，修改后请牢记新密钥）"
+              : "，无需重加密已有便签/网站/文件，新密钥立即生效"}
+            。
+          </p>
+          <form onSubmit={handleUpdateVaultKey} className="space-y-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <input
+                type="password"
+                value={vkLoginPassword}
+                onChange={(e) => setVkLoginPassword(e.target.value)}
+                placeholder="当前登录密码"
+                className="ios-input w-full rounded-2xl px-4 py-2.5 text-sm"
+              />
+              <input
+                type="password"
+                value={currentVaultKey}
+                onChange={(e) => setCurrentVaultKey(e.target.value)}
+                placeholder="当前个人数据密钥 (原 Vault Key)"
+                className="ios-input w-full rounded-2xl px-4 py-2.5 text-sm"
+              />
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <input
+                type="password"
+                value={newVaultKey}
+                onChange={(e) => setNewVaultKey(e.target.value)}
+                placeholder="新个人数据密钥（至少 6 位）"
+                className="ios-input w-full rounded-2xl px-4 py-2.5 text-sm"
+              />
+              <input
+                type="password"
+                value={confirmNewVaultKey}
+                onChange={(e) => setConfirmNewVaultKey(e.target.value)}
+                placeholder="确认新个人数据密钥"
+                className="ios-input w-full rounded-2xl px-4 py-2.5 text-sm"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={savingVaultKey}
+              className="ios-btn-primary rounded-2xl px-5 py-2.5 text-xs font-semibold"
+            >
+              {savingVaultKey ? "正在本地重封装密钥..." : "更新个人数据密钥"}
             </button>
           </form>
         </section>

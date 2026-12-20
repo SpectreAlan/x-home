@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { getDb } from "@/db";
@@ -26,7 +27,22 @@ const schema = z.discriminatedUnion("action", [
     autoLockEnabled: z.boolean(),
     autoLockMinutes: z.number().int().min(1, "最少 1 分钟").max(1440, "最多 1440 分钟"),
   }),
+  z.object({
+    action: z.literal("update-vault-key"),
+    currentPassword: z.string().min(1, "请输入当前登录密码"),
+    dekProof: z.string().min(32).max(128),
+    vaultSalt: z.string().min(8),
+    dekWrappedUser: z.string().min(20),
+    adminPrivateKeyEnc: z.string().min(20).nullable().optional(),
+  }),
 ]);
+
+function constantTimeMatch(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, "utf8");
+  const bufB = Buffer.from(b, "utf8");
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
 
 export const POST = withEncryptedApi(
   { requireAuth: true },
@@ -67,6 +83,43 @@ export const POST = withEncryptedApi(
         updated: true,
         autoLockEnabled: parsed.data.autoLockEnabled,
         autoLockMinutes: parsed.data.autoLockMinutes,
+      };
+    }
+
+    if (parsed.data.action === "update-vault-key") {
+      if (!verifyPassword(parsed.data.currentPassword, user.passwordHash)) {
+        throw new ApiError("当前登录密码不正确", 400);
+      }
+      if (
+        user.dekProofHash &&
+        !constantTimeMatch(parsed.data.dekProof, user.dekProofHash)
+      ) {
+        throw new ApiError("密钥校验未通过，无法修改个人数据密钥", 403);
+      }
+      if (user.role === "admin" && !parsed.data.adminPrivateKeyEnc) {
+        throw new ApiError("管理员修改个人密钥时必须同步重封装管理员私钥", 400);
+      }
+
+      await db
+        .update(users)
+        .set({
+          vaultSalt: parsed.data.vaultSalt,
+          dekWrappedUser: parsed.data.dekWrappedUser,
+          dekProofHash: user.dekProofHash || parsed.data.dekProof,
+          ...(user.role === "admin"
+            ? { adminPrivateKeyEnc: parsed.data.adminPrivateKeyEnc }
+            : {}),
+        })
+        .where(eq(users.id, user.id));
+
+      return {
+        updated: true,
+        vaultSalt: parsed.data.vaultSalt,
+        dekWrappedUser: parsed.data.dekWrappedUser,
+        adminPrivateKeyEnc:
+          user.role === "admin"
+            ? parsed.data.adminPrivateKeyEnc ?? null
+            : user.adminPrivateKeyEnc,
       };
     }
 

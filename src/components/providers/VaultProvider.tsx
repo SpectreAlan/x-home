@@ -11,13 +11,14 @@ import React, {
 import { usePathname } from "next/navigation";
 import { useToast } from "@/components/providers/ToastProvider";
 import { securePost } from "@/lib/api-client";
-import { base64ToBytes, bytesToBase64 } from "@/lib/crypto/encoding";
+import { base64ToBytes, bytesToBase64, randomBytes } from "@/lib/crypto/encoding";
 import {
   computeDekProof,
   deriveKEK,
   importDEK,
   unwrapBytesWithKEK,
   unwrapDEKWithAdminPrivateKey,
+  wrapBytesWithKEK,
 } from "@/lib/crypto/vault";
 import type { UserProfile } from "@/lib/types";
 
@@ -37,6 +38,11 @@ interface VaultContextValue {
   ) => Promise<void>;
   lockVault: (reason?: "manual" | "timeout") => Promise<void>;
   updateAutoLock: (enabled: boolean, minutes: number) => Promise<void>;
+  changeVaultKey: (params: {
+    currentPassword: string;
+    currentVaultKey: string;
+    newVaultKey: string;
+  }) => Promise<void>;
   logout: () => Promise<void>;
   refreshProfile: () => Promise<UserProfile | null>;
   unwrapTargetUserDek: (dekWrappedAdmin: string) => Promise<CryptoKey>;
@@ -373,6 +379,77 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
     []
   );
 
+  const changeVaultKey = useCallback(
+    async (params: {
+      currentPassword: string;
+      currentVaultKey: string;
+      newVaultKey: string;
+    }) => {
+      if (!user) {
+        throw new Error("未获取到当前账号信息");
+      }
+      if (params.newVaultKey.length < 6) {
+        throw new Error("新的个人数据密钥至少需要 6 位");
+      }
+
+      // 1. Verify current vault key by unwrapping DEK (and admin RSA private key if admin)
+      const oldKek = await deriveKEK(params.currentVaultKey, user.vaultSalt);
+      let rawDek: Uint8Array;
+      try {
+        rawDek = await unwrapBytesWithKEK(user.dekWrappedUser, oldKek);
+      } catch {
+        throw new Error("当前个人数据密钥不正确");
+      }
+
+      let adminPrivBytes: Uint8Array | null = null;
+      if (user.role === "admin" && user.adminPrivateKeyEnc) {
+        try {
+          adminPrivBytes = await unwrapBytesWithKEK(
+            user.adminPrivateKeyEnc,
+            oldKek
+          );
+        } catch {
+          throw new Error("当前个人密钥无法解包管理员私钥");
+        }
+      }
+
+      // 2. Re-wrap the exact same DEK & admin private key with a fresh salt + new KEK
+      const newVaultSalt = bytesToBase64(randomBytes(16));
+      const newKek = await deriveKEK(params.newVaultKey, newVaultSalt);
+      const [newDekWrappedUser, newAdminPrivateKeyEnc, dekProof] =
+        await Promise.all([
+          wrapBytesWithKEK(rawDek, newKek),
+          adminPrivBytes ? wrapBytesWithKEK(adminPrivBytes, newKek) : Promise.resolve(null),
+          computeDekProof(rawDek),
+        ]);
+
+      const res = await securePost<{
+        vaultSalt: string;
+        dekWrappedUser: string;
+        adminPrivateKeyEnc: string | null;
+      }>("/api/auth/update-settings", {
+        action: "update-vault-key",
+        currentPassword: params.currentPassword,
+        dekProof,
+        vaultSalt: newVaultSalt,
+        dekWrappedUser: newDekWrappedUser,
+        adminPrivateKeyEnc: newAdminPrivateKeyEnc,
+      });
+
+      setUser((prev) =>
+        prev
+          ? {
+              ...prev,
+              vaultSalt: res.vaultSalt,
+              dekWrappedUser: res.dekWrappedUser,
+              adminPrivateKeyEnc: res.adminPrivateKeyEnc,
+            }
+          : prev
+      );
+    },
+    [user]
+  );
+
   const unwrapTargetUserDek = useCallback(
     async (dekWrappedAdmin: string): Promise<CryptoKey> => {
       if (!adminPrivateKey) {
@@ -398,6 +475,7 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
         unlockWithVaultKey,
         lockVault,
         updateAutoLock,
+        changeVaultKey,
         logout,
         refreshProfile,
         unwrapTargetUserDek,

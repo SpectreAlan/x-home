@@ -59,6 +59,7 @@ export const sessions = pgTable(
     userId: uuid("user_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
+    credentialVersion: integer("credential_version").default(1).notNull(),
     isLocked: boolean("is_locked").default(false).notNull(),
     lockFailedAttempts: integer("lock_failed_attempts").default(0).notNull(),
     revokedAt: timestamp("revoked_at", { withTimezone: true }),
@@ -205,9 +206,14 @@ export const uploadChunks = pgTable(
     storagePath: text("storage_path").notNull(),
     storageSha: text("storage_sha").notNull(),
     chunkSize: integer("chunk_size").notNull(),
-    status: text("status", { enum: ["uploading", "finalizing", "cleaning"] })
+    status: text("status", {
+      enum: ["uploading", "pending_reconcile", "finalizing", "cleaning"],
+    })
       .default("uploading")
       .notNull(),
+    claimToken: text("claim_token"),
+    leaseExpiresAt: timestamp("lease_expires_at", { withTimezone: true }),
+    reconcileChecks: integer("reconcile_checks").default(0).notNull(),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
@@ -230,6 +236,10 @@ export const pendingStorageDeletions = pgTable(
     storagePath: text("storage_path").notNull(),
     storageSha: text("storage_sha").notNull(),
     attempts: integer("attempts").default(0).notNull(),
+    notFoundChecks: integer("not_found_checks").default(0).notNull(),
+    claimToken: text("claim_token"),
+    leaseExpiresAt: timestamp("lease_expires_at", { withTimezone: true }),
+    lastCheckedAt: timestamp("last_checked_at", { withTimezone: true }),
     lastError: text("last_error"),
     nextRetryAt: timestamp("next_retry_at", { withTimezone: true })
       .defaultNow()

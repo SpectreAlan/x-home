@@ -1,8 +1,8 @@
 import crypto from "node:crypto";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
-import { getDb } from "@/db";
-import { otpChallenges, users } from "@/db/schema";
+import { getDb, getNeonSql } from "@/db";
+import { users } from "@/db/schema";
 import { ApiError, withEncryptedApi } from "@/lib/api-wrapper";
 import { ensureSystemBootstrapped } from "@/lib/bootstrap";
 import {
@@ -13,17 +13,38 @@ import {
   verifyPasswordAsync,
 } from "@/lib/crypto/server-crypto";
 import { sendLoginOtpViaPushDeer } from "@/lib/pushdeer";
-import { consumeRateLimit, getTrustedClientIp } from "@/lib/rate-limit";
+import {
+  consumeRateLimit,
+  getRateLimitCount,
+  getTrustedClientIp,
+} from "@/lib/rate-limit";
 
 export const dynamic = "force-dynamic";
+
+// Constant-time dummy scrypt hash used when username does not exist to mitigate timing enumeration
+const DUMMY_SCRYPT_HASH =
+  "scrypt:0123456789abcdef0123456789abcdef:4c3c1b0a5e9f8d7c6b5a4e3d2c1b0a9f8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b2a1f0e9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b";
 
 const schema = z.object({
   username: z.string().trim().min(1, "请输入用户名").max(64),
   password: z.string().min(1, "请输入登录密码").max(128),
 });
 
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 export const POST = withEncryptedApi(
-  { requireAuth: false },
+  {
+    requireAuth: false,
+    // Per-IP checked FIRST before global so a single abusive IP cannot drain global login capacity
+    sharedIngressLimit: {
+      keyPrefix: "login-init",
+      maxPerIp: 20,
+      maxGlobal: 300,
+      windowSeconds: 600,
+    },
+  },
   async ({ req, body }) => {
     await ensureSystemBootstrapped();
     const parsed = schema.safeParse(body);
@@ -32,34 +53,25 @@ export const POST = withEncryptedApi(
     }
 
     const ip = getTrustedClientIp(req);
-    const unameLower = parsed.data.username.toLowerCase();
+    const ipHash = sha256Hex(ip);
+    const unameHash = sha256Hex(parsed.data.username.toLowerCase());
+    const acctFailKey = `login-fail-acct:${unameHash}`;
 
-    // Multi-dimensional rate limit BEFORE expensive scrypt verification
-    const [ipLimit, userLimit, globalLimit] = await Promise.all([
-      consumeRateLimit({
-        key: `login-ip:${sha256Hex(ip)}`,
-        maxRequests: 15,
-        windowSeconds: 600,
-      }),
-      consumeRateLimit({
-        key: `login-user:${sha256Hex(unameLower)}`,
-        maxRequests: 8,
-        windowSeconds: 600,
-      }),
-      consumeRateLimit({
-        key: "login-global",
-        maxRequests: 120,
-        windowSeconds: 60,
-      }),
-    ]);
+    // Read current distributed failure risk level for this username without mutating counters
+    const currentAcctFailures = await getRateLimitCount(acctFailKey);
+    // Tighten per-(IP, username) budget dynamically when account is under distributed guessing
+    const pairMax = currentAcctFailures >= 10 ? 4 : 8;
 
-    if (!ipLimit.allowed || !userLimit.allowed || !globalLimit.allowed) {
-      const wait = Math.max(
-        ipLimit.retryAfterSeconds,
-        userLimit.retryAfterSeconds,
-        globalLimit.retryAfterSeconds
+    const pairLimit = await consumeRateLimit({
+      key: `login-pair:${ipHash}:${unameHash}`,
+      maxRequests: pairMax,
+      windowSeconds: 600,
+    });
+    if (!pairLimit.allowed) {
+      throw new ApiError(
+        `当前来源对该账号尝试过于频繁，请 ${pairLimit.retryAfterSeconds} 秒后再试`,
+        429
       );
-      throw new ApiError(`登录尝试过于频繁，请 ${wait} 秒后再试`, 429);
     }
 
     const db = getDb();
@@ -69,11 +81,27 @@ export const POST = withEncryptedApi(
       .where(eq(users.username, parsed.data.username))
       .limit(1);
 
-    const passwordValid = user
-      ? await verifyPasswordAsync(parsed.data.password, user.passwordHash)
-      : false;
+    // Always run scrypt even for nonexistent usernames to mitigate timing-based username enumeration
+    const hashToCheck = user ? user.passwordHash : DUMMY_SCRYPT_HASH;
+    const scryptMatch = await verifyPasswordAsync(
+      parsed.data.password,
+      hashToCheck
+    );
+    const passwordValid = Boolean(user && scryptMatch);
 
     if (!user || !passwordValid) {
+      const failState = await consumeRateLimit({
+        key: acctFailKey,
+        maxRequests: 50,
+        windowSeconds: 600,
+      }).catch(() => ({ count: currentAcctFailures + 1 }));
+
+      // Progressive backoff on repeated wrong guesses (slows distributed guessing without hard-locking real user)
+      if (failState.count >= 10) {
+        const delayMs = Math.min(1200, (failState.count - 9) * 120);
+        await sleep(delayMs);
+      }
+
       throw new ApiError("用户名或登录密码错误", 401);
     }
 
@@ -89,7 +117,6 @@ export const POST = withEncryptedApi(
       );
     }
 
-    // Atomic 45-second push cooldown reservation prevents concurrent duplicate pushes
     const cooldownRes = await consumeRateLimit({
       key: `otp-cool:${user.id}`,
       maxRequests: 1,
@@ -105,7 +132,8 @@ export const POST = withEncryptedApi(
     const challengeId = crypto.randomUUID();
     const otpCode = generateNumericOtp(6);
     const codeHash = hashOtpCode(otpCode, challengeId);
-    const expiresAt = new Date(Date.now() + 5 * 60_000);
+    const expiresAtIso = new Date(Date.now() + 5 * 60_000).toISOString();
+    const expectedCredVersion = user.credentialVersion;
 
     const pushRes = await sendLoginOtpViaPushDeer(pushkey, user.username, otpCode);
     if (!pushRes.ok) {
@@ -115,14 +143,22 @@ export const POST = withEncryptedApi(
       );
     }
 
-    await db.insert(otpChallenges).values({
-      id: challengeId,
-      userId: user.id,
-      codeHash,
-      credentialVersion: user.credentialVersion,
-      attempts: 0,
-      expiresAt,
-    });
+    const neonSql = getNeonSql();
+    const inserted = (await neonSql`
+      INSERT INTO otp_challenges (id, user_id, code_hash, credential_version, attempts, expires_at)
+      SELECT ${challengeId}::uuid, ${user.id}::uuid, ${codeHash}, ${expectedCredVersion}, 0, ${expiresAtIso}::timestamptz
+      WHERE EXISTS (
+        SELECT 1 FROM users
+        WHERE id = ${user.id}::uuid
+          AND is_active = true
+          AND credential_version = ${expectedCredVersion}
+      )
+      RETURNING id
+    `) as Array<{ id: string }>;
+
+    if (inserted.length === 0) {
+      throw new ApiError("账号安全设置刚发生变更，请重新发起登录", 409);
+    }
 
     return {
       challengeId,

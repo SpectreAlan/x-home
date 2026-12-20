@@ -48,6 +48,7 @@ export async function syncDatabaseSchema(): Promise<void> {
     CREATE TABLE IF NOT EXISTS sessions (
       id uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
       user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      credential_version integer DEFAULT 1 NOT NULL,
       is_locked boolean DEFAULT false NOT NULL,
       lock_failed_attempts integer DEFAULT 0 NOT NULL,
       revoked_at timestamptz,
@@ -56,6 +57,7 @@ export async function syncDatabaseSchema(): Promise<void> {
       last_seen_at timestamptz DEFAULT now() NOT NULL
     )
   `;
+  await sql`ALTER TABLE sessions ADD COLUMN IF NOT EXISTS credential_version integer DEFAULT 1 NOT NULL`;
   await sql`CREATE INDEX IF NOT EXISTS sessions_user_idx ON sessions (user_id)`;
   await sql`CREATE INDEX IF NOT EXISTS sessions_expires_idx ON sessions (expires_at)`;
 
@@ -149,11 +151,17 @@ export async function syncDatabaseSchema(): Promise<void> {
       storage_sha text NOT NULL,
       chunk_size integer NOT NULL,
       status text DEFAULT 'uploading' NOT NULL,
+      claim_token text,
+      lease_expires_at timestamptz,
+      reconcile_checks integer DEFAULT 0 NOT NULL,
       expires_at timestamptz NOT NULL,
       created_at timestamptz DEFAULT now() NOT NULL
     )
   `;
   await sql`ALTER TABLE upload_chunks ADD COLUMN IF NOT EXISTS status text DEFAULT 'uploading' NOT NULL`;
+  await sql`ALTER TABLE upload_chunks ADD COLUMN IF NOT EXISTS claim_token text`;
+  await sql`ALTER TABLE upload_chunks ADD COLUMN IF NOT EXISTS lease_expires_at timestamptz`;
+  await sql`ALTER TABLE upload_chunks ADD COLUMN IF NOT EXISTS reconcile_checks integer DEFAULT 0 NOT NULL`;
   await sql`CREATE UNIQUE INDEX IF NOT EXISTS upload_chunks_file_idx_uniq ON upload_chunks (user_id, file_id, chunk_index)`;
   await sql`CREATE INDEX IF NOT EXISTS upload_chunks_expires_idx ON upload_chunks (expires_at)`;
 
@@ -163,10 +171,18 @@ export async function syncDatabaseSchema(): Promise<void> {
       storage_path text NOT NULL,
       storage_sha text NOT NULL,
       attempts integer DEFAULT 0 NOT NULL,
+      not_found_checks integer DEFAULT 0 NOT NULL,
+      claim_token text,
+      lease_expires_at timestamptz,
+      last_checked_at timestamptz,
       last_error text,
       next_retry_at timestamptz DEFAULT now() NOT NULL,
       created_at timestamptz DEFAULT now() NOT NULL
     )
   `;
+  await sql`ALTER TABLE pending_storage_deletions ADD COLUMN IF NOT EXISTS not_found_checks integer DEFAULT 0 NOT NULL`;
+  await sql`ALTER TABLE pending_storage_deletions ADD COLUMN IF NOT EXISTS claim_token text`;
+  await sql`ALTER TABLE pending_storage_deletions ADD COLUMN IF NOT EXISTS lease_expires_at timestamptz`;
+  await sql`ALTER TABLE pending_storage_deletions ADD COLUMN IF NOT EXISTS last_checked_at timestamptz`;
   await sql`CREATE INDEX IF NOT EXISTS pending_deletions_retry_idx ON pending_storage_deletions (next_retry_at)`;
 }

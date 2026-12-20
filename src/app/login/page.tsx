@@ -15,6 +15,7 @@ import {
 import { useToast } from "@/components/providers/ToastProvider";
 import { useVault } from "@/components/providers/VaultProvider";
 import { securePost } from "@/lib/api-client";
+import { sanitizeSafeRedirectPath } from "@/lib/safe-redirect";
 import type { UserProfile } from "@/lib/types";
 
 export default function LoginPage() {
@@ -121,9 +122,6 @@ export default function LoginPage() {
       try {
         await unlockWithVaultKey(vaultKey, {
           profileOverride: res.user,
-          migrationPassword: res.user.needsDekProofMigration
-            ? password
-            : undefined,
         });
       } catch (vaultErr) {
         // Vault key wrong: clear server session so login does not stay half-authenticated
@@ -133,11 +131,10 @@ export default function LoginPage() {
 
       showToast(`欢迎回来，${res.user.username}`, "success");
       const params = new URLSearchParams(window.location.search);
-      const rawRedirect = params.get("redirect");
-      const safeTarget =
-        rawRedirect && rawRedirect.startsWith("/") && !rawRedirect.startsWith("//")
-          ? rawRedirect
-          : "/";
+      const safeTarget = sanitizeSafeRedirectPath(
+        params.get("redirect"),
+        window.location.origin
+      );
       // Client-side replace preserves in-memory non-extractable CryptoKeys without writing secrets to storage
       router.replace(safeTarget);
     } catch (err) {

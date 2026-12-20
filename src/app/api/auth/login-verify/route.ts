@@ -1,10 +1,9 @@
 import { and, eq, gt, lt, sql } from "drizzle-orm";
 import { z } from "zod";
-import { getDb } from "@/db";
-import { otpChallenges, sessions, users } from "@/db/schema";
+import { getDb, getNeonSql } from "@/db";
+import { otpChallenges, users } from "@/db/schema";
 import { ApiError, withEncryptedApi } from "@/lib/api-wrapper";
-import { hashOtpCode, sha256Hex } from "@/lib/crypto/server-crypto";
-import { consumeRateLimit, getTrustedClientIp } from "@/lib/rate-limit";
+import { hashOtpCode } from "@/lib/crypto/server-crypto";
 import {
   SESSION_COOKIE_NAME,
   SESSION_MAX_AGE_SECONDS,
@@ -25,31 +24,26 @@ const schema = z.object({
 });
 
 export const POST = withEncryptedApi(
-  { requireAuth: false },
+  {
+    requireAuth: false,
+    // Shared rate limit runs BEFORE decryption & nonce persistence
+    sharedIngressLimit: {
+      keyPrefix: "otp-verify",
+      maxPerIp: 25,
+      maxGlobal: 200,
+      windowSeconds: 600,
+    },
+  },
   async ({ req, body, applyResponse }) => {
     const parsed = schema.safeParse(body);
     if (!parsed.success) {
       throw new ApiError(parsed.error.issues[0]?.message || "验证码格式错误", 400);
     }
 
-    const ip = getTrustedClientIp(req);
-    const ipLimit = await consumeRateLimit({
-      key: `otp-verify-ip:${sha256Hex(ip)}`,
-      maxRequests: 25,
-      windowSeconds: 600,
-    });
-    if (!ipLimit.allowed) {
-      throw new ApiError(
-        `验证尝试过于频繁，请 ${ipLimit.retryAfterSeconds} 秒后再试`,
-        429
-      );
-    }
-
     const db = getDb();
     const now = new Date();
     const expectedHash = hashOtpCode(parsed.data.code, parsed.data.challengeId);
 
-    // Atomic conditional consumption: ONLY ONE concurrent request can ever delete & win
     const [consumed] = await db
       .delete(otpChallenges)
       .where(
@@ -98,44 +92,52 @@ export const POST = withEncryptedApi(
       );
     }
 
+    const sessionExpiresAt = new Date(
+      Date.now() + SESSION_MAX_AGE_SECONDS * 1000
+    ).toISOString();
+
+    // Atomic conditional session insert: binds session.credential_version to users.credential_version
+    // Eliminates race condition with concurrent password changes!
+    const neonSql = getNeonSql();
+    const txRes = await neonSql.transaction((tx) => [
+      tx`
+        INSERT INTO sessions (user_id, credential_version, is_locked, lock_failed_attempts, expires_at)
+        SELECT id, credential_version, true, 0, ${sessionExpiresAt}::timestamptz
+        FROM users
+        WHERE id = ${consumed.userId}::uuid
+          AND is_active = true
+          AND credential_version = ${consumed.credentialVersion}
+        RETURNING id
+      `,
+      tx`
+        UPDATE users
+        SET last_login_at = now()
+        WHERE id = ${consumed.userId}::uuid
+          AND is_active = true
+          AND credential_version = ${consumed.credentialVersion}
+      `,
+    ]);
+
+    const createdSessions = txRes[0] as Array<{ id: string }>;
+    if (createdSessions.length === 0) {
+      throw new ApiError(
+        "账号状态或登录密码已变更，该验证码已失效，请重新登录",
+        401
+      );
+    }
+
     const [user] = await db
       .select()
       .from(users)
       .where(eq(users.id, consumed.userId))
       .limit(1);
 
-    if (!user || !user.isActive) {
+    if (!user) {
       throw new ApiError("账号不可用", 403);
     }
 
-    // Reject OTP challenges issued prior to a password change
-    if (consumed.credentialVersion !== user.credentialVersion) {
-      throw new ApiError("账号密码已变更，该验证码已失效，请重新登录", 401);
-    }
-
-    const sessionExpiresAt = new Date(
-      Date.now() + SESSION_MAX_AGE_SECONDS * 1000
-    );
-
-    // Create session in LOCKED state: Vault Key proof verification is mandatory before accessing protected APIs
-    const [[createdSession]] = await Promise.all([
-      db
-        .insert(sessions)
-        .values({
-          userId: user.id,
-          isLocked: true,
-          lockFailedAttempts: 0,
-          expiresAt: sessionExpiresAt,
-        })
-        .returning({ id: sessions.id }),
-      db
-        .update(users)
-        .set({ lastLoginAt: now })
-        .where(eq(users.id, user.id)),
-    ]);
-
     const token = await signSessionToken({
-      sid: createdSession.id,
+      sid: createdSessions[0].id,
       uid: user.id,
       username: user.username,
       role: user.role,

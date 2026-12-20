@@ -1,11 +1,12 @@
+import crypto from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { getDb, getNeonSql } from "@/db";
-import { uploadChunks } from "@/db/schema";
+import { files, uploadChunks } from "@/db/schema";
 import { ApiError, withEncryptedApi } from "@/lib/api-wrapper";
 import {
+  GitHubUploadError,
   buildStoragePath,
-  deleteFileChunksWithRetryQueue,
   uploadChunkToGitHub,
 } from "@/lib/github-storage";
 
@@ -54,17 +55,20 @@ export const POST = withEncryptedApi(
       throw new ApiError("单个分片大小超出限制（上限 2.6 MB）", 413);
     }
 
+    // Server-generated unique 48-bit hex object nonce guarantees paths are NEVER reused across uploads
+    const objectNonce = crypto.randomBytes(6).toString("hex");
     const storagePath = buildStoragePath(
       ownerId,
       data.fileId,
       data.chunkIndex,
-      data.totalChunks
+      data.totalChunks,
+      objectNonce
     );
     const expiresAt = new Date(Date.now() + UPLOAD_SESSION_TTL_MS).toISOString();
 
-    // Step 1: Atomically serialize per-user quota check & reserve chunk slot inside ONE PG transaction
-    const sql = getNeonSql();
-    const txResults = await sql.transaction((tx) => [
+    // Step 1: Atomic reservation counting BOTH finalized files AND distinct staged file_ids
+    const neonSql = getNeonSql();
+    const txResults = await neonSql.transaction((tx) => [
       tx`SELECT pg_advisory_xact_lock(hashtext(${`upload-quota:${ownerId}`}))`,
       tx`SELECT id FROM files WHERE id = ${data.fileId}::uuid LIMIT 1`,
       tx`
@@ -76,15 +80,16 @@ export const POST = withEncryptedApi(
           AND (expires_at IS NULL OR expires_at > now())
       `,
       tx`
-        SELECT coalesce(sum(chunk_size), 0)::bigint AS pending_bytes
+        SELECT
+          count(DISTINCT CASE WHEN file_id != ${data.fileId}::uuid THEN file_id END)::int AS other_staged_files,
+          coalesce(sum(chunk_size), 0)::bigint AS pending_bytes
         FROM upload_chunks
         WHERE user_id = ${ownerId}::uuid
-          AND status IN ('uploading', 'finalizing')
+          AND status IN ('uploading', 'finalizing', 'pending_reconcile')
           AND expires_at > now()
       `,
       tx`
         SELECT
-          count(*)::int AS same_file_chunks,
           coalesce(sum(chunk_size), 0)::bigint AS same_file_bytes,
           bool_or(chunk_index = ${data.chunkIndex}) AS has_dup_idx,
           bool_or(total_chunks != ${data.totalChunks}) AS has_mismatch_total
@@ -106,8 +111,14 @@ export const POST = withEncryptedApi(
               AND (chunk_index = ${data.chunkIndex} OR total_chunks != ${data.totalChunks})
           )
           AND (
-            SELECT count(*) FROM files
-            WHERE user_id = ${ownerId}::uuid AND (expires_at IS NULL OR expires_at > now())
+            (SELECT count(*) FROM files WHERE user_id = ${ownerId}::uuid AND (expires_at IS NULL OR expires_at > now()))
+            + (
+              SELECT count(DISTINCT file_id) FROM upload_chunks
+              WHERE user_id = ${ownerId}::uuid
+                AND file_id != ${data.fileId}::uuid
+                AND status IN ('uploading', 'finalizing', 'pending_reconcile')
+                AND expires_at > now()
+            )
           ) < ${MAX_USER_FILE_COUNT}
           AND (
             (SELECT coalesce(sum(chunk_size), 0) FROM upload_chunks WHERE user_id = ${ownerId}::uuid AND file_id = ${data.fileId}::uuid)
@@ -115,7 +126,7 @@ export const POST = withEncryptedApi(
           ) <= ${MAX_SINGLE_FILE_BYTES}
           AND (
             (SELECT coalesce(sum(file_size), 0) FROM files WHERE user_id = ${ownerId}::uuid AND (expires_at IS NULL OR expires_at > now()))
-            + (SELECT coalesce(sum(chunk_size), 0) FROM upload_chunks WHERE user_id = ${ownerId}::uuid AND status IN ('uploading', 'finalizing') AND expires_at > now())
+            + (SELECT coalesce(sum(chunk_size), 0) FROM upload_chunks WHERE user_id = ${ownerId}::uuid AND status IN ('uploading', 'finalizing', 'pending_reconcile') AND expires_at > now())
             + ${actualSize}
           ) <= ${MAX_USER_QUOTA_BYTES}
         RETURNING id
@@ -124,7 +135,10 @@ export const POST = withEncryptedApi(
 
     const existingFile = txResults[1] as Array<{ id: string }>;
     const fileStats = (txResults[2] as Array<{ file_cnt: number; active_bytes: string }>)[0];
-    const pendingStats = (txResults[3] as Array<{ pending_bytes: string }>)[0];
+    const pendingStats = (txResults[3] as Array<{
+      other_staged_files: number;
+      pending_bytes: string;
+    }>)[0];
     const sameFileStats = (txResults[4] as Array<{
       same_file_bytes: string;
       has_dup_idx: boolean | null;
@@ -142,13 +156,21 @@ export const POST = withEncryptedApi(
       if (sameFileStats?.has_mismatch_total) {
         throw new ApiError("分片总数与已上传分片不一致", 400);
       }
-      if ((fileStats?.file_cnt || 0) >= MAX_USER_FILE_COUNT) {
+      if (
+        (fileStats?.file_cnt || 0) + (pendingStats?.other_staged_files || 0) >=
+        MAX_USER_FILE_COUNT
+      ) {
         throw new ApiError("已达到单用户最大文件数量上限（500 个）", 403);
       }
-      if (Number(sameFileStats?.same_file_bytes || 0) + actualSize > MAX_SINGLE_FILE_BYTES) {
+      if (
+        Number(sameFileStats?.same_file_bytes || 0) + actualSize >
+        MAX_SINGLE_FILE_BYTES
+      ) {
         throw new ApiError("单文件总大小超出 25 MB 上限", 413);
       }
-      const used = Number(fileStats?.active_bytes || 0) + Number(pendingStats?.pending_bytes || 0);
+      const used =
+        Number(fileStats?.active_bytes || 0) +
+        Number(pendingStats?.pending_bytes || 0);
       if (used + actualSize > MAX_USER_QUOTA_BYTES) {
         throw new ApiError("已超出个人存储空间配额（200 MB）", 413);
       }
@@ -158,7 +180,7 @@ export const POST = withEncryptedApi(
     const reservedChunkId = inserted[0].id;
     const db = getDb();
 
-    // Step 2: Upload chunk to GitHub; release reservation immediately if GitHub upload fails
+    // Step 2: Upload to GitHub; on uncertain network/5xx error transition to 'pending_reconcile' with 2m cooldown
     let uploaded: { path: string; sha: string };
     try {
       uploaded = await uploadChunkToGitHub({
@@ -167,14 +189,27 @@ export const POST = withEncryptedApi(
         commitMessage: `chore(xhome): upload encrypted archive ${data.fileId} [${data.chunkIndex + 1}/${data.totalChunks}]`,
       });
     } catch (ghErr) {
-      await db
-        .delete(uploadChunks)
-        .where(eq(uploadChunks.id, reservedChunkId))
-        .catch(() => {});
+      if (ghErr instanceof GitHubUploadError && ghErr.definiteNotWritten) {
+        await db
+          .delete(uploadChunks)
+          .where(eq(uploadChunks.id, reservedChunkId))
+          .catch(() => {});
+      } else {
+        await db
+          .update(uploadChunks)
+          .set({
+            status: "pending_reconcile",
+            leaseExpiresAt: new Date(Date.now() + 2 * 60_000),
+          })
+          .where(eq(uploadChunks.id, reservedChunkId))
+          .catch(() => {});
+      }
       throw ghErr;
     }
 
-    // Step 3: Commit real GitHub SHA to reserved chunk row; compensate GitHub object if DB write fails
+    // Step 3: Commit real GitHub SHA safely.
+    // NEVER blindly delete the GitHub object on confirmation error (DB may have committed before response drop,
+    // or a concurrent finalize may have already referenced it!). Defer safely to the unified lease/reconcile protocol.
     try {
       const [confirmed] = await db
         .update(uploadChunks)
@@ -191,17 +226,78 @@ export const POST = withEncryptedApi(
         .returning({ id: uploadChunks.id });
 
       if (!confirmed) {
-        throw new Error("Upload reservation expired before confirmation");
+        // Check if file was already finalized or chunk already confirmed
+        const [alreadyFinalized, existingRow] = await Promise.all([
+          db
+            .select({ id: files.id })
+            .from(files)
+            .where(eq(files.id, data.fileId))
+            .limit(1),
+          db
+            .select({
+              status: uploadChunks.status,
+              storageSha: uploadChunks.storageSha,
+            })
+            .from(uploadChunks)
+            .where(eq(uploadChunks.id, reservedChunkId))
+            .limit(1),
+        ]);
+
+        if (
+          alreadyFinalized.length > 0 ||
+          existingRow[0]?.storageSha === uploaded.sha
+        ) {
+          return { chunkIndex: data.chunkIndex, size: actualSize };
+        }
+
+        // Reservation was lost/expired: leave for lease-protected reconciliation without deleting live objects
+        throw new ApiError("上传会话已过期，请重新上传", 409);
       }
     } catch (confirmErr) {
-      await deleteFileChunksWithRetryQueue(
-        [{ path: uploaded.path, sha: uploaded.sha }],
-        { userId: ownerId, fileId: data.fileId }
-      ).catch(() => {});
-      await db
-        .delete(uploadChunks)
-        .where(eq(uploadChunks.id, reservedChunkId))
-        .catch(() => {});
+      if (confirmErr instanceof ApiError) throw confirmErr;
+
+      // Uncertain DB confirmation outcome: check if committed; if still pending, mark pending_reconcile (never blind-delete GitHub!)
+      try {
+        const [alreadyFinalized, row] = await Promise.all([
+          db
+            .select({ id: files.id })
+            .from(files)
+            .where(eq(files.id, data.fileId))
+            .limit(1),
+          db
+            .select({
+              id: uploadChunks.id,
+              status: uploadChunks.status,
+              storageSha: uploadChunks.storageSha,
+            })
+            .from(uploadChunks)
+            .where(eq(uploadChunks.id, reservedChunkId))
+            .limit(1),
+        ]);
+
+        if (
+          alreadyFinalized.length > 0 ||
+          row[0]?.storageSha === uploaded.sha
+        ) {
+          return { chunkIndex: data.chunkIndex, size: actualSize };
+        }
+        if (row[0] && row[0].status === "uploading" && row[0].storageSha === "pending") {
+          await db
+            .update(uploadChunks)
+            .set({
+              status: "pending_reconcile",
+              leaseExpiresAt: new Date(Date.now() + 2 * 60_000),
+            })
+            .where(
+              and(
+                eq(uploadChunks.id, reservedChunkId),
+                eq(uploadChunks.status, "uploading")
+              )
+            );
+        }
+      } catch {
+        // DB unreachable: leave reservation untouched so cleanup reconciles after expiry
+      }
       throw confirmErr;
     }
 

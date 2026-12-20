@@ -1,4 +1,4 @@
-import { sql } from "drizzle-orm";
+import { and, eq, gt, sql } from "drizzle-orm";
 import type { NextRequest } from "next/server";
 import { getDb } from "@/db";
 import { rateLimits } from "@/db/schema";
@@ -157,4 +157,17 @@ export async function consumeRateLimit(params: {
     count: row.count,
     retryAfterSeconds,
   };
+}
+
+/**
+ * Reads current active window count for a rate-limit key without mutating it.
+ */
+export async function getRateLimitCount(key: string): Promise<number> {
+  const db = getDb();
+  const [row] = await db
+    .select({ count: rateLimits.count })
+    .from(rateLimits)
+    .where(and(eq(rateLimits.key, key), gt(rateLimits.windowEndsAt, new Date())))
+    .limit(1);
+  return row?.count ?? 0;
 }

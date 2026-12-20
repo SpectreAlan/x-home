@@ -24,13 +24,22 @@ import { securePost } from "@/lib/api-client";
 const LOCK_TIMEOUT_PRESETS = [1, 3, 5, 15, 30, 60];
 
 export default function SettingsPage() {
-  const { user, lockVault, updateAutoLock, changeVaultKey, logout } = useVault();
+  const {
+    user,
+    lockVault,
+    updateAutoLock,
+    updatePushDeerKey,
+    changeVaultKey,
+    logout,
+  } = useVault();
   const { theme, setTheme } = useTheme();
   const { showToast } = useToast();
 
   // Auto-Lock (DB-backed) state
   const [autoLockEnabled, setAutoLockEnabled] = useState(false);
   const [timeoutMinutes, setTimeoutMinutes] = useState("5");
+  const [autoLockPassword, setAutoLockPassword] = useState("");
+  const [needAutoLockReauth, setNeedAutoLockReauth] = useState(false);
   const [savingAutoLock, setSavingAutoLock] = useState(false);
 
   // Vault Key rotation state
@@ -40,8 +49,10 @@ export default function SettingsPage() {
   const [confirmNewVaultKey, setConfirmNewVaultKey] = useState("");
   const [savingVaultKey, setSavingVaultKey] = useState(false);
 
-  // PushDeer state
+  // PushDeer state (requires password + vault key re-auth)
   const [pushdeerKey, setPushdeerKey] = useState("");
+  const [pushLoginPassword, setPushLoginPassword] = useState("");
+  const [pushVaultKey, setPushVaultKey] = useState("");
   const [testingPush, setTestingPush] = useState(false);
   const [savingPush, setSavingPush] = useState(false);
 
@@ -59,15 +70,24 @@ export default function SettingsPage() {
   }, [user]);
 
   const handleToggleAutoLock = async (next: boolean) => {
+    // Disabling auto-lock requires login password re-authentication
+    if (!next && user?.autoLockEnabled) {
+      setAutoLockEnabled(false);
+      setNeedAutoLockReauth(true);
+      return;
+    }
+
+    setNeedAutoLockReauth(false);
     setAutoLockEnabled(next);
-    const parsedMins = Math.max(1, Math.min(1440, Math.floor(Number(timeoutMinutes) || 5)));
+    const parsedMins = Math.max(
+      1,
+      Math.min(1440, Math.floor(Number(timeoutMinutes) || 5))
+    );
     setSavingAutoLock(true);
     try {
       await updateAutoLock(next, parsedMins);
       showToast(
-        next
-          ? `已开启自动锁定（无操作 ${parsedMins} 分钟自动锁定）`
-          : "已关闭自动锁定",
+        `已开启自动锁定（无操作 ${parsedMins} 分钟自动锁定）`,
         "success"
       );
     } catch (err) {
@@ -78,17 +98,38 @@ export default function SettingsPage() {
     }
   };
 
-  const handleSaveAutoLockTime = async (e: React.FormEvent) => {
+  const handleSaveAutoLockConfig = async (e: React.FormEvent) => {
     e.preventDefault();
     const mins = Math.floor(Number(timeoutMinutes));
     if (!Number.isFinite(mins) || mins < 1 || mins > 1440) {
       showToast("请输入 1 ~ 1440 分钟之间的有效时间", "error");
       return;
     }
+
+    const isWeakening =
+      !autoLockEnabled ||
+      (Boolean(user?.autoLockEnabled) && mins > (user?.autoLockMinutes || 5));
+    if (isWeakening && !autoLockPassword) {
+      setNeedAutoLockReauth(true);
+      showToast("关闭自动锁定或延长锁定时间需要输入当前登录密码", "error");
+      return;
+    }
+
     setSavingAutoLock(true);
     try {
-      await updateAutoLock(autoLockEnabled, mins);
-      showToast(`自动锁定时间已更新为 ${mins} 分钟并写入数据库`, "success");
+      await updateAutoLock(
+        autoLockEnabled,
+        mins,
+        isWeakening ? autoLockPassword : undefined
+      );
+      setAutoLockPassword("");
+      setNeedAutoLockReauth(false);
+      showToast(
+        autoLockEnabled
+          ? `自动锁定时间已更新为 ${mins} 分钟并写入数据库`
+          : "已验证身份并关闭自动锁定",
+        "success"
+      );
     } catch (err) {
       showToast(err instanceof Error ? err.message : "保存失败", "error");
     } finally {
@@ -120,14 +161,24 @@ export default function SettingsPage() {
       showToast("请输入新的 PushDeer Key", "error");
       return;
     }
+    if (!pushLoginPassword || !pushVaultKey) {
+      showToast("更换二次验证 PushDeer 通道需验证当前登录密码与个人密钥", "error");
+      return;
+    }
     setSavingPush(true);
     try {
-      await securePost("/api/auth/update-settings", {
-        action: "update-pushdeer",
+      await updatePushDeerKey({
+        currentPassword: pushLoginPassword,
+        currentVaultKey: pushVaultKey,
         pushdeerKey: pushdeerKey.trim(),
       });
       setPushdeerKey("");
-      showToast("PushDeer Key 已加密更新", "success");
+      setPushLoginPassword("");
+      setPushVaultKey("");
+      showToast(
+        "PushDeer Key 已验证可用并更新（已通知旧设备并注销其他会话）",
+        "success"
+      );
     } catch (err) {
       showToast(err instanceof Error ? err.message : "更新失败", "error");
     } finally {
@@ -155,7 +206,7 @@ export default function SettingsPage() {
       setCurrentPassword("");
       setNewPassword("");
       setConfirmPassword("");
-      showToast("登录密码已修改（个人数据密钥保持不变）", "success");
+      showToast("登录密码已修改（已自动撤销其他设备会话并作废旧验证码）", "success");
     } catch (err) {
       showToast(err instanceof Error ? err.message : "修改失败", "error");
     } finally {
@@ -195,8 +246,8 @@ export default function SettingsPage() {
       setConfirmNewVaultKey("");
       showToast(
         user?.role === "admin"
-          ? "管理员个人数据密钥已更新（已同步重封装管理员私钥，所有历史数据无需重加密）"
-          : "个人数据密钥已更新（所有历史加密数据保持完整可用）",
+          ? "管理员个人数据密钥已更新（已同步重封装管理员私钥并注销其他会话）"
+          : "个人数据密钥已更新（已注销其他会话，历史加密数据完整保留）",
         "success"
       );
     } catch (err) {
@@ -205,6 +256,11 @@ export default function SettingsPage() {
       setSavingVaultKey(false);
     }
   };
+
+  const isLengtheningTimeout =
+    autoLockEnabled &&
+    Boolean(user?.autoLockEnabled) &&
+    Number(timeoutMinutes) > (user?.autoLockMinutes || 5);
 
   return (
     <AppShell>
@@ -225,11 +281,11 @@ export default function SettingsPage() {
             <div>
               <h2 className="flex items-center gap-2 text-sm font-bold">
                 <Lock className="h-4 w-4 text-[#007AFF]" />
-                自动锁定（数据库同步 · 统一个人密钥解锁）
+                自动锁定（数据库与服务端同步）
               </h2>
               <p className="mt-0.5 text-xs text-[var(--ios-subtext)]">
-                {autoLockEnabled
-                  ? `已开启 · 无操作 ${user?.autoLockMinutes ?? timeoutMinutes} 分钟自动写入数据库并锁定`
+                {user?.autoLockEnabled
+                  ? `已开启 · 无操作 ${user.autoLockMinutes} 分钟自动写入数据库并锁定`
                   : "开启后，超过设定时间无操作将自动同步数据库并锁定页面"}
               </p>
             </div>
@@ -240,52 +296,71 @@ export default function SettingsPage() {
             />
           </div>
 
-          {autoLockEnabled && (
+          {(autoLockEnabled || needAutoLockReauth) && (
             <form
-              onSubmit={handleSaveAutoLockTime}
+              onSubmit={handleSaveAutoLockConfig}
               className="mt-4 space-y-4 border-t border-[var(--ios-border)] pt-4"
             >
-              <div className="space-y-2">
-                <label className="flex items-center gap-1.5 text-xs font-medium text-[var(--ios-subtext)]">
-                  <Clock className="h-3.5 w-3.5" />
-                  无操作自动锁定时间（分钟）
-                </label>
-                <div className="flex flex-wrap gap-1.5">
-                  {LOCK_TIMEOUT_PRESETS.map((m) => (
-                    <button
-                      key={m}
-                      type="button"
-                      onClick={() => setTimeoutMinutes(String(m))}
-                      className={`rounded-full px-3 py-1 text-xs font-medium transition ${
-                        Number(timeoutMinutes) === m
-                          ? "bg-[var(--ios-tint)] text-white shadow-xs"
-                          : "bg-zinc-500/12 text-[var(--ios-text)] hover:bg-zinc-500/20"
-                      }`}
-                    >
-                      {m} 分钟
-                    </button>
-                  ))}
+              {autoLockEnabled && (
+                <div className="space-y-2">
+                  <label className="flex items-center gap-1.5 text-xs font-medium text-[var(--ios-subtext)]">
+                    <Clock className="h-3.5 w-3.5" />
+                    无操作自动锁定时间（分钟）
+                  </label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {LOCK_TIMEOUT_PRESETS.map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => setTimeoutMinutes(String(m))}
+                        className={`rounded-full px-3 py-1 text-xs font-medium transition ${
+                          Number(timeoutMinutes) === m
+                            ? "bg-[var(--ios-tint)] text-white shadow-xs"
+                            : "bg-zinc-500/12 text-[var(--ios-text)] hover:bg-zinc-500/20"
+                        }`}
+                      >
+                        {m} 分钟
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="number"
+                      min={1}
+                      max={1440}
+                      value={timeoutMinutes}
+                      onChange={(e) => setTimeoutMinutes(e.target.value)}
+                      placeholder="自定义分钟数 (1~1440)"
+                      className="ios-input w-44 rounded-2xl px-3.5 py-2 text-sm tabular-nums"
+                    />
+                    <span className="text-xs text-[var(--ios-subtext)]">
+                      分钟无任何操作自动锁定
+                    </span>
+                  </div>
                 </div>
-                <div className="flex items-center gap-2">
+              )}
+
+              {(needAutoLockReauth || isLengtheningTimeout) && (
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-medium text-[#C46B00] dark:text-[#FF9F0A]">
+                    {autoLockEnabled
+                      ? "延长自动锁定时间需验证当前登录密码"
+                      : "关闭自动锁定需验证当前登录密码"}
+                  </label>
                   <input
-                    type="number"
-                    min={1}
-                    max={1440}
-                    value={timeoutMinutes}
-                    onChange={(e) => setTimeoutMinutes(e.target.value)}
-                    placeholder="自定义分钟数 (1~1440)"
-                    className="ios-input w-44 rounded-2xl px-3.5 py-2 text-sm tabular-nums"
+                    type="password"
+                    value={autoLockPassword}
+                    onChange={(e) => setAutoLockPassword(e.target.value)}
+                    placeholder="输入当前登录密码以确认变更"
+                    className="ios-input w-full rounded-2xl px-4 py-2.5 text-sm"
                   />
-                  <span className="text-xs text-[var(--ios-subtext)]">
-                    分钟无任何操作自动锁定
-                  </span>
                 </div>
-              </div>
+              )}
 
               <div className="flex items-start gap-2 rounded-2xl bg-[#FF9500]/10 p-3 text-xs text-[#C46B00] dark:text-[#FF9F0A]">
                 <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
                 <span>
-                  防篡改保护：锁定状态与输错次数实时持久化在数据库；刷新页面或修改浏览器缓存均无法绕过锁定。统一使用<strong>个人数据密钥（Vault Key）</strong>解锁，<strong>连续 3 次输错将由服务端直接销毁会话并退出登录</strong>。
+                  防篡改保护：锁定状态、失败次数与超时时间由服务端强制校验；密钥仅驻留内存，刷新页面即同步锁定，<strong>连续 3 次输错个人密钥将永久撤销当前会话</strong>。
                 </span>
               </div>
 
@@ -295,16 +370,35 @@ export default function SettingsPage() {
                   disabled={savingAutoLock}
                   className="ios-btn-primary rounded-2xl px-5 py-2.5 text-xs font-semibold"
                 >
-                  {savingAutoLock ? "保存中..." : "保存锁定时间"}
+                  {savingAutoLock
+                    ? "保存中..."
+                    : autoLockEnabled
+                      ? "保存锁定时间"
+                      : "验证密码并关闭自动锁定"}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => void lockVault("manual")}
-                  className="inline-flex items-center gap-1.5 rounded-2xl bg-zinc-500/12 px-4 py-2.5 text-xs font-semibold transition hover:bg-zinc-500/20"
-                >
-                  <Lock className="h-3.5 w-3.5" />
-                  立即锁定测试
-                </button>
+                {needAutoLockReauth && !autoLockEnabled && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAutoLockEnabled(true);
+                      setNeedAutoLockReauth(false);
+                      setAutoLockPassword("");
+                    }}
+                    className="rounded-2xl bg-zinc-500/12 px-4 py-2.5 text-xs font-semibold"
+                  >
+                    取消
+                  </button>
+                )}
+                {autoLockEnabled && (
+                  <button
+                    type="button"
+                    onClick={() => void lockVault("manual")}
+                    className="inline-flex items-center gap-1.5 rounded-2xl bg-zinc-500/12 px-4 py-2.5 text-xs font-semibold transition hover:bg-zinc-500/20"
+                  >
+                    <Lock className="h-3.5 w-3.5" />
+                    立即锁定测试
+                  </button>
+                )}
               </div>
             </form>
           )}
@@ -342,7 +436,7 @@ export default function SettingsPage() {
           </div>
         </section>
 
-        {/* PushDeer Settings */}
+        {/* PushDeer Settings (Re-authenticated 2FA channel rotation) */}
         <section className="ios-card rounded-[24px] p-5">
           <div className="mb-3 flex items-center justify-between">
             <h2 className="flex items-center gap-2 text-sm font-bold">
@@ -356,9 +450,25 @@ export default function SettingsPage() {
             )}
           </div>
           <p className="mb-3.5 text-xs text-[var(--ios-subtext)]">
-            PushDeer Key 在数据库中以服务端密钥加密存储。如需更换设备，可重新绑定并先点击测试推送确认。
+            为防止会话被盗后篡改二次验证通道，更换 PushDeer Key 需重新验证登录密码与个人密钥；提交时会自动验证新通道可达并向旧设备发送安全告警。
           </p>
           <form onSubmit={handleSavePushKey} className="space-y-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <input
+                type="password"
+                value={pushLoginPassword}
+                onChange={(e) => setPushLoginPassword(e.target.value)}
+                placeholder="当前登录密码"
+                className="ios-input w-full rounded-2xl px-4 py-2.5 text-sm"
+              />
+              <input
+                type="password"
+                value={pushVaultKey}
+                onChange={(e) => setPushVaultKey(e.target.value)}
+                placeholder="当前个人数据密钥 (Vault Key)"
+                className="ios-input w-full rounded-2xl px-4 py-2.5 text-sm"
+              />
+            </div>
             <div className="flex gap-2">
               <input
                 type="text"
@@ -381,7 +491,7 @@ export default function SettingsPage() {
               disabled={savingPush}
               className="ios-btn-primary rounded-2xl px-5 py-2.5 text-xs font-semibold"
             >
-              {savingPush ? "保存中..." : "更新 PushDeer Key"}
+              {savingPush ? "验证并更新中..." : "重新认证并更新 PushDeer Key"}
             </button>
           </form>
         </section>
@@ -489,7 +599,7 @@ export default function SettingsPage() {
             <div>
               <p className="font-semibold">端到端加密保护已开启</p>
               <p className="mt-0.5 opacity-90">
-                当前所有接口请求与响应均采用临时 ECDH + AES-256-GCM 密文信封传输；所有业务数据在落库前均已使用个人密钥派生加密。
+                当前所有接口请求与响应均采用临时 ECDH + AES-256-GCM 密文信封传输；所有业务数据在落库前均已使用个人密钥派生加密，密钥仅驻留内存。
               </p>
             </div>
           </div>
@@ -505,7 +615,7 @@ export default function SettingsPage() {
             </button>
             <button
               type="button"
-              onClick={() => logout()}
+              onClick={() => void logout()}
               className="flex flex-1 items-center justify-center gap-2 rounded-2xl bg-[#FF3B30]/12 py-3 text-sm font-semibold text-[#FF3B30] transition hover:bg-[#FF3B30]/20"
             >
               <LogOut className="h-4 w-4" />

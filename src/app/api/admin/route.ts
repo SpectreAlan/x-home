@@ -1,18 +1,20 @@
 import { and, desc, eq, gt, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
-import { getDb } from "@/db";
+import { getDb, getNeonSql } from "@/db";
 import {
   bookmarks,
   files,
   notes,
-  sessions,
   systemConfig,
   uploadChunks,
   users,
 } from "@/db/schema";
 import { ApiError, withEncryptedApi } from "@/lib/api-wrapper";
 import { CONFIG_KEY_REG_ENABLED, getSystemPublicConfig } from "@/lib/bootstrap";
-import { deleteFileChunksWithRetryQueue } from "@/lib/github-storage";
+import {
+  deleteFileChunksWithRetryQueue,
+  enqueuePendingReconcileDeletion,
+} from "@/lib/github-storage";
 
 export const dynamic = "force-dynamic";
 
@@ -140,19 +142,34 @@ export const POST = withEncryptedApi(
         throw new ApiError("不能停用管理员账号", 400);
       }
 
-      await db
-        .update(users)
-        .set({ isActive: data.isActive })
-        .where(eq(users.id, target.id));
-
-      // Immediately revoke all sessions when disabling a user
+      const neonSql = getNeonSql();
       if (!data.isActive) {
-        await db
-          .update(sessions)
-          .set({ revokedAt: new Date() })
-          .where(
-            and(eq(sessions.userId, target.id), isNull(sessions.revokedAt))
-          );
+        // Atomically disable account, bump credential_version, revoke all sessions, and purge pending OTPs
+        // Even if re-enabled later, old sessions can NEVER resurrect!
+        await neonSql.transaction((tx) => [
+          tx`SELECT pg_advisory_xact_lock(hashtext(${`user-sec:${target.id}`}))`,
+          tx`
+            UPDATE users
+            SET is_active = false,
+                credential_version = credential_version + 1
+            WHERE id = ${target.id}::uuid AND role != 'admin'
+          `,
+          tx`
+            UPDATE sessions
+            SET revoked_at = now()
+            WHERE user_id = ${target.id}::uuid AND revoked_at IS NULL
+          `,
+          tx`DELETE FROM otp_challenges WHERE user_id = ${target.id}::uuid`,
+        ]);
+      } else {
+        await neonSql.transaction((tx) => [
+          tx`SELECT pg_advisory_xact_lock(hashtext(${`user-sec:${target.id}`}))`,
+          tx`
+            UPDATE users
+            SET is_active = true
+            WHERE id = ${target.id}::uuid AND role != 'admin'
+          `,
+        ]);
       }
 
       return { userId: target.id, isActive: data.isActive };
@@ -172,7 +189,25 @@ export const POST = withEncryptedApi(
         throw new ApiError("不能删除超级管理员账号", 400);
       }
 
-      // 1. Delete all finalized files & pending upload chunks from GitHub (with retry queue)
+      // 0. Atomically disable user, bump credential_version, revoke all sessions & purge OTPs
+      const neonSql = getNeonSql();
+      await neonSql.transaction((tx) => [
+        tx`SELECT pg_advisory_xact_lock(hashtext(${`user-sec:${target.id}`}))`,
+        tx`
+          UPDATE users
+          SET is_active = false,
+              credential_version = credential_version + 1
+          WHERE id = ${target.id}::uuid AND role != 'admin'
+        `,
+        tx`
+          UPDATE sessions
+          SET revoked_at = now()
+          WHERE user_id = ${target.id}::uuid AND revoked_at IS NULL
+        `,
+        tx`DELETE FROM otp_challenges WHERE user_id = ${target.id}::uuid`,
+      ]);
+
+      // 1. Delete all finalized files & pending upload chunks from GitHub (reconciling unknown pending SHAs!)
       const [userFiles, userStagedChunks] = await Promise.all([
         db
           .select({ id: files.id, storageChunks: files.storageChunks })
@@ -195,10 +230,17 @@ export const POST = withEncryptedApi(
         });
       }
       for (const c of userStagedChunks) {
-        await deleteFileChunksWithRetryQueue(
-          [{ path: c.storagePath, sha: c.storageSha }],
-          { userId: target.id, fileId: c.fileId }
-        );
+        if (c.storageSha === "pending") {
+          await enqueuePendingReconcileDeletion(c.storagePath, {
+            userId: target.id,
+            fileId: c.fileId,
+          });
+        } else {
+          await deleteFileChunksWithRetryQueue(
+            [{ path: c.storagePath, sha: c.storageSha }],
+            { userId: target.id, fileId: c.fileId }
+          );
+        }
       }
 
       // 2. Delete user row -> Postgres ON DELETE CASCADE purges sessions, notes, bookmarks, files, upload_chunks, otp_challenges

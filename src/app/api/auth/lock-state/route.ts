@@ -4,7 +4,6 @@ import { z } from "zod";
 import { getDb } from "@/db";
 import { sessions, users } from "@/db/schema";
 import { ApiError, withEncryptedApi } from "@/lib/api-wrapper";
-import { verifyPasswordAsync } from "@/lib/crypto/server-crypto";
 import {
   SESSION_COOKIE_NAME,
   getSessionCookieOptions,
@@ -17,11 +16,10 @@ const BASE64_REGEX = /^[A-Za-z0-9+/]+={0,2}$/;
 
 const schema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("lock") }),
+  z.object({ action: z.literal("heartbeat") }),
   z.object({
     action: z.literal("unlock"),
     dekProof: z.string().min(40).max(128).regex(BASE64_REGEX),
-    /** Required ONLY once for legacy accounts whose dek_proof_hash is NULL */
-    migrationPassword: z.string().min(1).max(128).optional(),
   }),
   z.object({ action: z.literal("unlock-failed") }),
 ]);
@@ -42,6 +40,34 @@ export const POST = withEncryptedApi(
     }
 
     const db = getDb();
+
+    if (parsed.data.action === "heartbeat") {
+      if (session!.isLocked) {
+        throw new ApiError("当前会话处于锁定状态，请先解锁", 423);
+      }
+      if (session!.autoLockEnabled) {
+        const idleMs = Date.now() - session!.lastSeenAt.getTime();
+        if (idleMs > Math.max(1, session!.autoLockMinutes) * 60_000) {
+          await db
+            .update(sessions)
+            .set({ isLocked: true })
+            .where(eq(sessions.id, session!.sid));
+          throw new ApiError("长时间无操作，当前会话已自动锁定", 423);
+        }
+      }
+      await db
+        .update(sessions)
+        .set({ lastSeenAt: new Date() })
+        .where(
+          and(
+            eq(sessions.id, session!.sid),
+            eq(sessions.isLocked, false),
+            isNull(sessions.revokedAt)
+          )
+        );
+      return { alive: true };
+    }
+
     const [user] = await db
       .select()
       .from(users)
@@ -115,47 +141,16 @@ export const POST = withEncryptedApi(
       return recordFailure();
     }
 
-    // action === "unlock": strictly verify DEK proof against DB
-    const submittedProof = parsed.data.dekProof;
-
+    // action === "unlock": NEVER allow unverified client self-registration of dek_proof_hash.
+    // Legacy accounts without dek_proof_hash must complete offline verified migration (`pnpm db:migrate-proof`).
     if (!user.dekProofHash) {
-      // Controlled one-time migration for legacy accounts missing dek_proof_hash:
-      // Must re-verify login password and atomically register proof ONLY if still NULL
-      if (!parsed.data.migrationPassword) {
-        throw new ApiError(
-          "该历史账号尚未完成安全密钥摘要迁移，请退出后重新登录一次",
-          403
-        );
-      }
-      const pwdValid = await verifyPasswordAsync(
-        parsed.data.migrationPassword,
-        user.passwordHash
+      throw new ApiError(
+        "该历史账号尚未完成离线持钥摘要迁移，请管理员运行 pnpm db:migrate-proof 后再解锁",
+        403
       );
-      if (!pwdValid) {
-        return recordFailure();
-      }
+    }
 
-      const [migrated] = await db
-        .update(users)
-        .set({ dekProofHash: submittedProof })
-        .where(and(eq(users.id, user.id), isNull(users.dekProofHash)))
-        .returning({ dekProofHash: users.dekProofHash });
-
-      if (!migrated) {
-        // Concurrent request already migrated; re-fetch and verify strictly against stored proof
-        const [refreshed] = await db
-          .select({ dekProofHash: users.dekProofHash })
-          .from(users)
-          .where(eq(users.id, user.id))
-          .limit(1);
-        if (
-          !refreshed?.dekProofHash ||
-          !constantTimeMatch(submittedProof, refreshed.dekProofHash)
-        ) {
-          return recordFailure();
-        }
-      }
-    } else if (!constantTimeMatch(submittedProof, user.dekProofHash)) {
+    if (!constantTimeMatch(parsed.data.dekProof, user.dekProofHash)) {
       return recordFailure();
     }
 

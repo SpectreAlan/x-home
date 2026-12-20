@@ -12,7 +12,15 @@ const schema = z.object({
 });
 
 export const POST = withEncryptedApi(
-  { requireAuth: false },
+  {
+    requireAuth: false,
+    sharedIngressLimit: {
+      keyPrefix: "test-push-ingress",
+      maxPerIp: 10,
+      maxGlobal: 60,
+      windowSeconds: 600,
+    },
+  },
   async ({ req, body, session }) => {
     const parsed = schema.safeParse(body);
     if (!parsed.success) {

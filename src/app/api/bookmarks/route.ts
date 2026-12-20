@@ -1,7 +1,7 @@
-import { and, desc, eq, gt, isNull, or, sql } from "drizzle-orm";
+import { and, desc, eq, gt, isNull, or } from "drizzle-orm";
 import { after } from "next/server";
 import { z } from "zod";
-import { getDb } from "@/db";
+import { getDb, getNeonSql } from "@/db";
 import { bookmarks } from "@/db/schema";
 import { ApiError, withEncryptedApi } from "@/lib/api-wrapper";
 import { cleanupExpiredRecords } from "@/lib/cleanup";
@@ -107,42 +107,51 @@ export const POST = withEncryptedApi(
         throw new ApiError("过期时间必须晚于当前时间", 400);
       }
 
-      const [countRow] = await db
-        .select({ cnt: sql<number>`count(*)::int` })
-        .from(bookmarks)
-        .where(
-          and(
-            eq(bookmarks.userId, ownerId),
-            or(isNull(bookmarks.expiresAt), gt(bookmarks.expiresAt, now))
-          )
-        );
-      if ((countRow?.cnt || 0) >= MAX_BOOKMARKS_PER_USER) {
+      const expiresIso = data.expiresAt
+        ? new Date(data.expiresAt).toISOString()
+        : null;
+      const neonSql = getNeonSql();
+      const txRes = await neonSql.transaction((tx) => [
+        tx`SELECT pg_advisory_xact_lock(hashtext(${`bookmarks-quota:${ownerId}`}))`,
+        tx`
+          INSERT INTO bookmarks (user_id, is_pinned, encrypted_payload, iv, expires_at)
+          SELECT ${ownerId}::uuid, ${data.isPinned}, ${data.encryptedPayload}, ${data.iv}, ${expiresIso}::timestamptz
+          WHERE (
+            SELECT count(*) FROM bookmarks
+            WHERE user_id = ${ownerId}::uuid AND (expires_at IS NULL OR expires_at > now())
+          ) < ${MAX_BOOKMARKS_PER_USER}
+          RETURNING id, is_pinned, encrypted_payload, iv, expires_at, created_at, updated_at
+        `,
+      ]);
+
+      const inserted = txRes[1] as Array<{
+        id: string;
+        is_pinned: boolean;
+        encrypted_payload: string;
+        iv: string;
+        expires_at: string | Date | null;
+        created_at: string | Date;
+        updated_at: string | Date;
+      }>;
+      if (inserted.length === 0) {
         throw new ApiError(
           `已达到单用户收藏网站数量上限（${MAX_BOOKMARKS_PER_USER} 条）`,
           403
         );
       }
-
-      const [created] = await db
-        .insert(bookmarks)
-        .values({
-          userId: ownerId,
-          isPinned: data.isPinned,
-          encryptedPayload: data.encryptedPayload,
-          iv: data.iv,
-          expiresAt: data.expiresAt ? new Date(data.expiresAt) : null,
-        })
-        .returning();
+      const created = inserted[0];
 
       return {
         item: {
           id: created.id,
-          isPinned: created.isPinned,
-          encryptedPayload: created.encryptedPayload,
+          isPinned: created.is_pinned,
+          encryptedPayload: created.encrypted_payload,
           iv: created.iv,
-          expiresAt: created.expiresAt ? created.expiresAt.toISOString() : null,
-          createdAt: created.createdAt.toISOString(),
-          updatedAt: created.updatedAt.toISOString(),
+          expiresAt: created.expires_at
+            ? new Date(created.expires_at).toISOString()
+            : null,
+          createdAt: new Date(created.created_at).toISOString(),
+          updatedAt: new Date(created.updated_at).toISOString(),
         },
       };
     }

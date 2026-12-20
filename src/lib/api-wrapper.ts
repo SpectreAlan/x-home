@@ -3,11 +3,16 @@ import { and, eq, gt, isNull } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/db";
 import { sessions, users } from "@/db/schema";
+import { sha256Hex } from "./crypto/server-crypto";
 import {
   decryptServerRequest,
   encryptServerResponse,
 } from "./crypto/transport-server";
-import { checkIngressBurstLimit, getTrustedClientIp } from "./rate-limit";
+import {
+  checkIngressBurstLimit,
+  consumeRateLimit,
+  getTrustedClientIp,
+} from "./rate-limit";
 import {
   SESSION_COOKIE_NAME,
   getSessionCookieOptions,
@@ -52,6 +57,13 @@ interface HandlerOptions {
     bucket: string;
     maxRequests: number;
     windowMs: number;
+  };
+  /** Pre-decrypt shared cross-instance rate limit (single fixed-key counter row, executed BEFORE nonce persistence) */
+  sharedIngressLimit?: {
+    keyPrefix: string;
+    maxPerIp: number;
+    maxGlobal: number;
+    windowSeconds: number;
   };
 }
 
@@ -144,6 +156,7 @@ async function resolveActiveSession(
       and(
         eq(sessions.id, parsed.sid),
         eq(sessions.userId, parsed.uid),
+        eq(sessions.credentialVersion, users.credentialVersion),
         isNull(sessions.revokedAt),
         gt(sessions.expiresAt, now)
       )
@@ -216,7 +229,42 @@ export function withEncryptedApi<
         throw new ApiError("登录已过期，请重新登录", 401);
       }
 
-      // 2. Verify session BEFORE persisting nonces for authenticated routes
+      // 2. Read & parse JSON body FIRST so malformed/oversized junk never consumes shared DB budgets
+      const rawBody = await readJsonWithByteLimit(
+        req,
+        options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES
+      );
+
+      // 2b. Optional shared cross-instance ingress budget BEFORE decrypting & persisting used_nonces:
+      // Check per-IP limit FIRST so a single abusive IP is blocked without draining the global pool for other users!
+      if (options.sharedIngressLimit) {
+        const ip = getTrustedClientIp(req);
+        const ipLim = await consumeRateLimit({
+          key: `${options.sharedIngressLimit.keyPrefix}:ip:${sha256Hex(ip)}`,
+          maxRequests: options.sharedIngressLimit.maxPerIp,
+          windowSeconds: options.sharedIngressLimit.windowSeconds,
+        });
+        if (!ipLim.allowed) {
+          throw new ApiError(
+            `请求过于频繁，请 ${ipLim.retryAfterSeconds} 秒后再试`,
+            429
+          );
+        }
+
+        const globalLim = await consumeRateLimit({
+          key: `${options.sharedIngressLimit.keyPrefix}:global`,
+          maxRequests: options.sharedIngressLimit.maxGlobal,
+          windowSeconds: options.sharedIngressLimit.windowSeconds,
+        });
+        if (!globalLim.allowed) {
+          throw new ApiError(
+            `当前请求量过高，请 ${globalLim.retryAfterSeconds} 秒后再试`,
+            429
+          );
+        }
+      }
+
+      // 3. Verify session BEFORE persisting nonces for authenticated routes
       const session = cookieToken
         ? await resolveActiveSession(cookieToken)
         : null;
@@ -227,11 +275,6 @@ export function withEncryptedApi<
           clearSessionCookie: true,
         });
       }
-
-      const rawBody = await readJsonWithByteLimit(
-        req,
-        options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES
-      );
 
       let decrypted: { payload: TBody; resKey: CryptoKey; aad: Uint8Array };
       try {

@@ -35,7 +35,15 @@ const registerSchema = z.object({
 });
 
 export const POST = withEncryptedApi(
-  { requireAuth: false },
+  {
+    requireAuth: false,
+    sharedIngressLimit: {
+      keyPrefix: "register-ingress",
+      maxPerIp: 10,
+      maxGlobal: 60,
+      windowSeconds: 3600,
+    },
+  },
   async ({ req, body }) => {
     const cfg = await getSystemPublicConfig();
     if (!cfg.registrationEnabled) {

@@ -20,6 +20,7 @@ export function VaultLockOverlay() {
   const {
     user,
     serverLockSyncFailed,
+    serverLogoutFailed,
     unlockWithVaultKey,
     retryServerLock,
     logout,
@@ -121,6 +122,25 @@ export function VaultLockOverlay() {
             : ""}
           。请输入个人数据密钥解除锁定并在本地解密资料。
         </p>
+
+        {serverLogoutFailed && (
+          <div className="mt-4 space-y-2 rounded-2xl bg-[#FF3B30]/12 px-3.5 py-2.5 text-xs text-[#FF3B30]">
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>
+                本地内存密钥已清除，但服务端会话撤销尚未确认成功。请检查网络连接后点击重试退出。
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => void logout()}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#FF3B30] px-3 py-1.5 text-[11px] font-semibold text-white transition hover:opacity-90"
+            >
+              <LogOut className="h-3 w-3" />
+              重试安全退出
+            </button>
+          </div>
+        )}
 
         {serverLockSyncFailed && (
           <div className="mt-4 space-y-2 rounded-2xl bg-[#FF9500]/14 px-3.5 py-2.5 text-xs text-[#C46B00] dark:text-[#FF9F0A]">

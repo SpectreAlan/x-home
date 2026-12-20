@@ -75,6 +75,7 @@ export interface UserProfile {
   dekWrappedUser: string;
   adminPrivateKeyEnc: string | null;
   hasPushKey: boolean;
+  needsDekProofMigration?: boolean;
   autoLockEnabled: boolean;
   autoLockMinutes: number;
   isLocked: boolean;

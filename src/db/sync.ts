@@ -38,6 +38,7 @@ export async function syncDatabaseSchema(): Promise<void> {
   `;
 
   await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS dek_proof_hash text`;
+  await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS credential_version integer DEFAULT 1 NOT NULL`;
   await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS auto_lock_enabled boolean DEFAULT false NOT NULL`;
   await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS auto_lock_minutes integer DEFAULT 5 NOT NULL`;
   await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS is_locked boolean DEFAULT false NOT NULL`;
@@ -63,11 +64,13 @@ export async function syncDatabaseSchema(): Promise<void> {
       id uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
       user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       code_hash text NOT NULL,
+      credential_version integer DEFAULT 1 NOT NULL,
       attempts integer DEFAULT 0 NOT NULL,
       expires_at timestamptz NOT NULL,
       created_at timestamptz DEFAULT now() NOT NULL
     )
   `;
+  await sql`ALTER TABLE otp_challenges ADD COLUMN IF NOT EXISTS credential_version integer DEFAULT 1 NOT NULL`;
   await sql`CREATE INDEX IF NOT EXISTS otp_challenges_user_idx ON otp_challenges (user_id)`;
   await sql`CREATE INDEX IF NOT EXISTS otp_challenges_expires_idx ON otp_challenges (expires_at)`;
 
@@ -145,10 +148,12 @@ export async function syncDatabaseSchema(): Promise<void> {
       storage_path text NOT NULL,
       storage_sha text NOT NULL,
       chunk_size integer NOT NULL,
+      status text DEFAULT 'uploading' NOT NULL,
       expires_at timestamptz NOT NULL,
       created_at timestamptz DEFAULT now() NOT NULL
     )
   `;
+  await sql`ALTER TABLE upload_chunks ADD COLUMN IF NOT EXISTS status text DEFAULT 'uploading' NOT NULL`;
   await sql`CREATE UNIQUE INDEX IF NOT EXISTS upload_chunks_file_idx_uniq ON upload_chunks (user_id, file_id, chunk_index)`;
   await sql`CREATE INDEX IF NOT EXISTS upload_chunks_expires_idx ON upload_chunks (expires_at)`;
 

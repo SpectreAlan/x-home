@@ -119,6 +119,7 @@ export const POST = withEncryptedApi(
       id: challengeId,
       userId: user.id,
       codeHash,
+      credentialVersion: user.credentialVersion,
       attempts: 0,
       expiresAt,
     });

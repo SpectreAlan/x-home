@@ -60,10 +60,12 @@ export const POST = withEncryptedApi(
           gt(otpChallenges.expiresAt, now)
         )
       )
-      .returning({ userId: otpChallenges.userId });
+      .returning({
+        userId: otpChallenges.userId,
+        credentialVersion: otpChallenges.credentialVersion,
+      });
 
     if (!consumed) {
-      // Atomic increment of attempts on existing non-expired challenge
       const [failedRow] = await db
         .update(otpChallenges)
         .set({ attempts: sql`${otpChallenges.attempts} + 1` })
@@ -106,16 +108,22 @@ export const POST = withEncryptedApi(
       throw new ApiError("账号不可用", 403);
     }
 
+    // Reject OTP challenges issued prior to a password change
+    if (consumed.credentialVersion !== user.credentialVersion) {
+      throw new ApiError("账号密码已变更，该验证码已失效，请重新登录", 401);
+    }
+
     const sessionExpiresAt = new Date(
       Date.now() + SESSION_MAX_AGE_SECONDS * 1000
     );
 
+    // Create session in LOCKED state: Vault Key proof verification is mandatory before accessing protected APIs
     const [[createdSession]] = await Promise.all([
       db
         .insert(sessions)
         .values({
           userId: user.id,
-          isLocked: false,
+          isLocked: true,
           lockFailedAttempts: 0,
           expiresAt: sessionExpiresAt,
         })
@@ -150,9 +158,10 @@ export const POST = withEncryptedApi(
         dekWrappedUser: user.dekWrappedUser,
         adminPrivateKeyEnc: user.adminPrivateKeyEnc,
         hasPushKey: true,
+        needsDekProofMigration: !user.dekProofHash,
         autoLockEnabled: user.autoLockEnabled,
         autoLockMinutes: user.autoLockMinutes,
-        isLocked: false,
+        isLocked: true,
         lockFailedAttempts: 0,
         createdAt: user.createdAt.toISOString(),
         lastLoginAt: now.toISOString(),

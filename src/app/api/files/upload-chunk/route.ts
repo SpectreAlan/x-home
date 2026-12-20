@@ -1,10 +1,11 @@
-import { and, eq, gt, isNull, or, sql } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { z } from "zod";
-import { getDb } from "@/db";
-import { files, uploadChunks } from "@/db/schema";
+import { getDb, getNeonSql } from "@/db";
+import { uploadChunks } from "@/db/schema";
 import { ApiError, withEncryptedApi } from "@/lib/api-wrapper";
 import {
   buildStoragePath,
+  deleteFileChunksWithRetryQueue,
   uploadChunkToGitHub,
 } from "@/lib/github-storage";
 
@@ -47,93 +48,10 @@ export const POST = withEncryptedApi(
       ownerId = data.targetUserId;
     }
 
-    // Verify ACTUAL decoded byte length (never trust client-reported size)
     const decodedBuf = Buffer.from(data.contentBase64, "base64");
     const actualSize = decodedBuf.byteLength;
     if (actualSize <= 0 || actualSize > MAX_SINGLE_CHUNK_BYTES) {
       throw new ApiError("单个分片大小超出限制（上限 2.6 MB）", 413);
-    }
-
-    const db = getDb();
-    const now = new Date();
-
-    // Prevent overwriting an already finalized file ID
-    const existingFile = await db
-      .select({ id: files.id })
-      .from(files)
-      .where(eq(files.id, data.fileId))
-      .limit(1);
-    if (existingFile.length > 0) {
-      throw new ApiError("该文件 ID 已存在，请重新发起上传", 409);
-    }
-
-    // Check existing staging chunks for this file + enforce per-user quota
-    const [existingStaged, activeFileUsage, pendingUsage] = await Promise.all([
-      db
-        .select({
-          chunkIndex: uploadChunks.chunkIndex,
-          totalChunks: uploadChunks.totalChunks,
-          chunkSize: uploadChunks.chunkSize,
-        })
-        .from(uploadChunks)
-        .where(
-          and(
-            eq(uploadChunks.userId, ownerId),
-            eq(uploadChunks.fileId, data.fileId)
-          )
-        ),
-      db
-        .select({
-          cnt: sql<number>`count(*)::int`,
-          totalSize: sql<number>`coalesce(sum(${files.fileSize}), 0)::bigint`,
-        })
-        .from(files)
-        .where(
-          and(
-            eq(files.userId, ownerId),
-            or(isNull(files.expiresAt), gt(files.expiresAt, now))
-          )
-        ),
-      db
-        .select({
-          totalSize: sql<number>`coalesce(sum(${uploadChunks.chunkSize}), 0)::bigint`,
-        })
-        .from(uploadChunks)
-        .where(
-          and(
-            eq(uploadChunks.userId, ownerId),
-            gt(uploadChunks.expiresAt, now)
-          )
-        ),
-    ]);
-
-    if ((activeFileUsage[0]?.cnt || 0) >= MAX_USER_FILE_COUNT) {
-      throw new ApiError("已达到单用户最大文件数量上限（500 个）", 403);
-    }
-
-    if (
-      existingStaged.some((c) => c.totalChunks !== data.totalChunks)
-    ) {
-      throw new ApiError("分片总数与已上传分片不一致", 400);
-    }
-
-    if (existingStaged.some((c) => c.chunkIndex === data.chunkIndex)) {
-      throw new ApiError("该分片已上传，禁止重复覆盖", 409);
-    }
-
-    const stagedFileBytes = existingStaged.reduce(
-      (sum, c) => sum + c.chunkSize,
-      0
-    );
-    if (stagedFileBytes + actualSize > MAX_SINGLE_FILE_BYTES) {
-      throw new ApiError("单文件总大小超出 25 MB 上限", 413);
-    }
-
-    const totalUsedBytes =
-      Number(activeFileUsage[0]?.totalSize || 0) +
-      Number(pendingUsage[0]?.totalSize || 0);
-    if (totalUsedBytes + actualSize > MAX_USER_QUOTA_BYTES) {
-      throw new ApiError("已超出个人存储空间配额（200 MB）", 413);
     }
 
     const storagePath = buildStoragePath(
@@ -142,23 +60,150 @@ export const POST = withEncryptedApi(
       data.chunkIndex,
       data.totalChunks
     );
+    const expiresAt = new Date(Date.now() + UPLOAD_SESSION_TTL_MS).toISOString();
 
-    const uploaded = await uploadChunkToGitHub({
-      path: storagePath,
-      contentBase64: decodedBuf.toString("base64"),
-      commitMessage: `chore(xhome): upload encrypted archive ${data.fileId} [${data.chunkIndex + 1}/${data.totalChunks}]`,
-    });
+    // Step 1: Atomically serialize per-user quota check & reserve chunk slot inside ONE PG transaction
+    const sql = getNeonSql();
+    const txResults = await sql.transaction((tx) => [
+      tx`SELECT pg_advisory_xact_lock(hashtext(${`upload-quota:${ownerId}`}))`,
+      tx`SELECT id FROM files WHERE id = ${data.fileId}::uuid LIMIT 1`,
+      tx`
+        SELECT
+          count(*)::int AS file_cnt,
+          coalesce(sum(file_size), 0)::bigint AS active_bytes
+        FROM files
+        WHERE user_id = ${ownerId}::uuid
+          AND (expires_at IS NULL OR expires_at > now())
+      `,
+      tx`
+        SELECT coalesce(sum(chunk_size), 0)::bigint AS pending_bytes
+        FROM upload_chunks
+        WHERE user_id = ${ownerId}::uuid
+          AND status IN ('uploading', 'finalizing')
+          AND expires_at > now()
+      `,
+      tx`
+        SELECT
+          count(*)::int AS same_file_chunks,
+          coalesce(sum(chunk_size), 0)::bigint AS same_file_bytes,
+          bool_or(chunk_index = ${data.chunkIndex}) AS has_dup_idx,
+          bool_or(total_chunks != ${data.totalChunks}) AS has_mismatch_total
+        FROM upload_chunks
+        WHERE user_id = ${ownerId}::uuid AND file_id = ${data.fileId}::uuid
+      `,
+      tx`
+        INSERT INTO upload_chunks (
+          file_id, user_id, chunk_index, total_chunks,
+          storage_path, storage_sha, chunk_size, status, expires_at
+        )
+        SELECT
+          ${data.fileId}::uuid, ${ownerId}::uuid, ${data.chunkIndex}, ${data.totalChunks},
+          ${storagePath}, 'pending', ${actualSize}, 'uploading', ${expiresAt}::timestamptz
+        WHERE NOT EXISTS (SELECT 1 FROM files WHERE id = ${data.fileId}::uuid)
+          AND NOT EXISTS (
+            SELECT 1 FROM upload_chunks
+            WHERE user_id = ${ownerId}::uuid AND file_id = ${data.fileId}::uuid
+              AND (chunk_index = ${data.chunkIndex} OR total_chunks != ${data.totalChunks})
+          )
+          AND (
+            SELECT count(*) FROM files
+            WHERE user_id = ${ownerId}::uuid AND (expires_at IS NULL OR expires_at > now())
+          ) < ${MAX_USER_FILE_COUNT}
+          AND (
+            (SELECT coalesce(sum(chunk_size), 0) FROM upload_chunks WHERE user_id = ${ownerId}::uuid AND file_id = ${data.fileId}::uuid)
+            + ${actualSize}
+          ) <= ${MAX_SINGLE_FILE_BYTES}
+          AND (
+            (SELECT coalesce(sum(file_size), 0) FROM files WHERE user_id = ${ownerId}::uuid AND (expires_at IS NULL OR expires_at > now()))
+            + (SELECT coalesce(sum(chunk_size), 0) FROM upload_chunks WHERE user_id = ${ownerId}::uuid AND status IN ('uploading', 'finalizing') AND expires_at > now())
+            + ${actualSize}
+          ) <= ${MAX_USER_QUOTA_BYTES}
+        RETURNING id
+      `,
+    ]);
 
-    await db.insert(uploadChunks).values({
-      fileId: data.fileId,
-      userId: ownerId,
-      chunkIndex: data.chunkIndex,
-      totalChunks: data.totalChunks,
-      storagePath: uploaded.path,
-      storageSha: uploaded.sha,
-      chunkSize: actualSize,
-      expiresAt: new Date(Date.now() + UPLOAD_SESSION_TTL_MS),
-    });
+    const existingFile = txResults[1] as Array<{ id: string }>;
+    const fileStats = (txResults[2] as Array<{ file_cnt: number; active_bytes: string }>)[0];
+    const pendingStats = (txResults[3] as Array<{ pending_bytes: string }>)[0];
+    const sameFileStats = (txResults[4] as Array<{
+      same_file_bytes: string;
+      has_dup_idx: boolean | null;
+      has_mismatch_total: boolean | null;
+    }>)[0];
+    const inserted = txResults[5] as Array<{ id: string }>;
+
+    if (inserted.length === 0) {
+      if (existingFile.length > 0) {
+        throw new ApiError("该文件 ID 已存在，请重新发起上传", 409);
+      }
+      if (sameFileStats?.has_dup_idx) {
+        throw new ApiError("该分片已上传，禁止重复覆盖", 409);
+      }
+      if (sameFileStats?.has_mismatch_total) {
+        throw new ApiError("分片总数与已上传分片不一致", 400);
+      }
+      if ((fileStats?.file_cnt || 0) >= MAX_USER_FILE_COUNT) {
+        throw new ApiError("已达到单用户最大文件数量上限（500 个）", 403);
+      }
+      if (Number(sameFileStats?.same_file_bytes || 0) + actualSize > MAX_SINGLE_FILE_BYTES) {
+        throw new ApiError("单文件总大小超出 25 MB 上限", 413);
+      }
+      const used = Number(fileStats?.active_bytes || 0) + Number(pendingStats?.pending_bytes || 0);
+      if (used + actualSize > MAX_USER_QUOTA_BYTES) {
+        throw new ApiError("已超出个人存储空间配额（200 MB）", 413);
+      }
+      throw new ApiError("上传配额预留失败，请重试", 409);
+    }
+
+    const reservedChunkId = inserted[0].id;
+    const db = getDb();
+
+    // Step 2: Upload chunk to GitHub; release reservation immediately if GitHub upload fails
+    let uploaded: { path: string; sha: string };
+    try {
+      uploaded = await uploadChunkToGitHub({
+        path: storagePath,
+        contentBase64: decodedBuf.toString("base64"),
+        commitMessage: `chore(xhome): upload encrypted archive ${data.fileId} [${data.chunkIndex + 1}/${data.totalChunks}]`,
+      });
+    } catch (ghErr) {
+      await db
+        .delete(uploadChunks)
+        .where(eq(uploadChunks.id, reservedChunkId))
+        .catch(() => {});
+      throw ghErr;
+    }
+
+    // Step 3: Commit real GitHub SHA to reserved chunk row; compensate GitHub object if DB write fails
+    try {
+      const [confirmed] = await db
+        .update(uploadChunks)
+        .set({
+          storagePath: uploaded.path,
+          storageSha: uploaded.sha,
+        })
+        .where(
+          and(
+            eq(uploadChunks.id, reservedChunkId),
+            eq(uploadChunks.status, "uploading")
+          )
+        )
+        .returning({ id: uploadChunks.id });
+
+      if (!confirmed) {
+        throw new Error("Upload reservation expired before confirmation");
+      }
+    } catch (confirmErr) {
+      await deleteFileChunksWithRetryQueue(
+        [{ path: uploaded.path, sha: uploaded.sha }],
+        { userId: ownerId, fileId: data.fileId }
+      ).catch(() => {});
+      await db
+        .delete(uploadChunks)
+        .where(eq(uploadChunks.id, reservedChunkId))
+        .catch(() => {});
+      throw confirmErr;
+    }
 
     return {
       chunkIndex: data.chunkIndex,

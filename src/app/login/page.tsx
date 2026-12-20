@@ -119,7 +119,12 @@ export default function LoginPage() {
       );
 
       try {
-        await unlockWithVaultKey(vaultKey, res.user);
+        await unlockWithVaultKey(vaultKey, {
+          profileOverride: res.user,
+          migrationPassword: res.user.needsDekProofMigration
+            ? password
+            : undefined,
+        });
       } catch (vaultErr) {
         // Vault key wrong: clear server session so login does not stay half-authenticated
         await securePost("/api/auth/logout", {}).catch(() => {});

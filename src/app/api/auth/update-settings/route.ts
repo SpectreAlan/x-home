@@ -1,8 +1,8 @@
 import crypto from "node:crypto";
-import { and, eq, isNull, ne } from "drizzle-orm";
+import { and, eq, isNull, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 import { getDb } from "@/db";
-import { sessions, users } from "@/db/schema";
+import { otpChallenges, sessions, users } from "@/db/schema";
 import { ApiError, withEncryptedApi } from "@/lib/api-wrapper";
 import {
   encryptWithServerKey,
@@ -120,7 +120,7 @@ export const POST = withEncryptedApi(
               : {}),
           })
           .where(eq(users.id, user.id)),
-        // Revoke all other active sessions on vault key rotation
+        // Revoke all other active sessions & invalidate pending OTPs on vault key rotation
         db
           .update(sessions)
           .set({ revokedAt: new Date() })
@@ -131,6 +131,7 @@ export const POST = withEncryptedApi(
               isNull(sessions.revokedAt)
             )
           ),
+        db.delete(otpChallenges).where(eq(otpChallenges.userId, user.id)),
       ]);
 
       return {
@@ -156,9 +157,12 @@ export const POST = withEncryptedApi(
     await Promise.all([
       db
         .update(users)
-        .set({ passwordHash: newHash })
+        .set({
+          passwordHash: newHash,
+          credentialVersion: sql`${users.credentialVersion} + 1`,
+        })
         .where(eq(users.id, user.id)),
-      // Revoke all other active sessions when password changes
+      // Revoke all other active sessions and invalidate all unconsumed OTP challenges
       db
         .update(sessions)
         .set({ revokedAt: new Date() })
@@ -169,6 +173,7 @@ export const POST = withEncryptedApi(
             isNull(sessions.revokedAt)
           )
         ),
+      db.delete(otpChallenges).where(eq(otpChallenges.userId, user.id)),
     ]);
 
     return { updated: true };

@@ -92,8 +92,15 @@ export async function securePost<TResponse = unknown>(
     }>(rawJson as EncryptedResponseEnvelope, resKey, aad);
 
     if (!decrypted.ok || !response.ok) {
-      if (response.status === 423 && typeof window !== "undefined") {
-        window.dispatchEvent(new Event("xhome:server-locked"));
+      if (typeof window !== "undefined") {
+        if (response.status === 423) {
+          window.dispatchEvent(new Event("xhome:server-locked"));
+        } else if (
+          response.status === 401 &&
+          !pathname.startsWith("/api/auth/login")
+        ) {
+          window.dispatchEvent(new Event("xhome:session-revoked"));
+        }
       }
       throw new ClientApiError(
         decrypted.error || `请求失败 (HTTP ${response.status})`,
@@ -103,8 +110,15 @@ export async function securePost<TResponse = unknown>(
     return decrypted.data as TResponse;
   }
 
-  if (response.status === 423 && typeof window !== "undefined") {
-    window.dispatchEvent(new Event("xhome:server-locked"));
+  if (typeof window !== "undefined") {
+    if (response.status === 423) {
+      window.dispatchEvent(new Event("xhome:server-locked"));
+    } else if (
+      response.status === 401 &&
+      !pathname.startsWith("/api/auth/login")
+    ) {
+      window.dispatchEvent(new Event("xhome:session-revoked"));
+    }
   }
 
   const fallbackErr =

@@ -13,6 +13,8 @@ import { consumeRateLimit, getTrustedClientIp } from "@/lib/rate-limit";
 
 export const dynamic = "force-dynamic";
 
+const BASE64_REGEX = /^[A-Za-z0-9+/]+={0,2}$/;
+
 const registerSchema = z.object({
   username: z
     .string()
@@ -24,7 +26,11 @@ const registerSchema = z.object({
   vaultSalt: z.string().min(8).max(64),
   dekWrappedUser: z.string().min(20).max(512),
   dekWrappedAdmin: z.string().min(20).max(1024),
-  dekProofHash: z.string().min(32).max(128).optional(),
+  dekProofHash: z
+    .string()
+    .min(40, "缺少有效的密钥校验摘要")
+    .max(128)
+    .regex(BASE64_REGEX, "密钥校验摘要格式无效"),
   pushdeerKey: z.string().trim().min(6, "请绑定有效的 PushDeer Key").max(200),
 });
 
@@ -85,7 +91,7 @@ export const POST = withEncryptedApi(
         vaultSalt,
         dekWrappedUser,
         dekWrappedAdmin,
-        dekProofHash: dekProofHash || null,
+        dekProofHash,
         pushdeerKeyEnc: encryptWithServerKey(pushdeerKey),
         isActive: true,
       })

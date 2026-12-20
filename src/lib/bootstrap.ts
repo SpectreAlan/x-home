@@ -1,5 +1,5 @@
-import { eq, sql } from "drizzle-orm";
-import { getDb } from "@/db";
+import { eq } from "drizzle-orm";
+import { getDb, getNeonSql } from "@/db";
 import { systemConfig, users } from "@/db/schema";
 import { syncDatabaseSchema } from "@/db/sync";
 import { bytesToBase64, randomBytes } from "./crypto/encoding";
@@ -17,7 +17,7 @@ let initializedPromise: Promise<void> | null = null;
 
 export const CONFIG_KEY_REG_ENABLED = "registration_enabled";
 export const CONFIG_KEY_ADMIN_PUBKEY = "admin_public_key";
-const BOOTSTRAP_ADVISORY_LOCK_ID = 784512349;
+const BOOTSTRAP_XACT_LOCK_ID = 784512349;
 
 const FORBIDDEN_PLACEHOLDERS = new Set([
   "ChangeMe!StrongPassword2026",
@@ -30,52 +30,62 @@ const FORBIDDEN_PLACEHOLDERS = new Set([
   "admin123",
 ]);
 
+/**
+ * By default (including CLI scripts where NODE_ENV is unset and all production runs),
+ * requires explicit strong distinct credentials. Dev defaults are ONLY allowed when
+ * BOTH NODE_ENV === "development" AND ALLOW_DEV_DEFAULT_ADMIN === "true".
+ */
 export function validateAdminInitCredentials(env: {
   nodeEnv?: string;
+  allowDevDefaultAdmin?: string;
   password?: string;
   vaultKey?: string;
   pushKey?: string;
 }): { password: string; vaultKey: string; pushKey: string } {
-  const isProd = env.nodeEnv === "production";
+  const allowDevDefaults =
+    env.nodeEnv === "development" && env.allowDevDefaultAdmin === "true";
+
   const password = (env.password || "").trim();
   const vaultKey = (env.vaultKey || "").trim();
   const pushKey = (env.pushKey || "").trim();
 
-  if (isProd) {
-    if (!password || password.length < 12 || FORBIDDEN_PLACEHOLDERS.has(password)) {
-      throw new Error(
-        "生产环境必须配置独立的强 ADMIN_INIT_PASSWORD（至少 12 位且不可使用示例值）"
-      );
-    }
-    if (!vaultKey || vaultKey.length < 12 || FORBIDDEN_PLACEHOLDERS.has(vaultKey)) {
-      throw new Error(
-        "生产环境必须配置独立的强 ADMIN_INIT_VAULT_KEY（至少 12 位且不可使用示例值）"
-      );
-    }
-    if (password === vaultKey) {
-      throw new Error(
-        "生产环境 ADMIN_INIT_PASSWORD 与 ADMIN_INIT_VAULT_KEY 不得相同"
-      );
-    }
-    if (!pushKey || pushKey.length < 8 || FORBIDDEN_PLACEHOLDERS.has(pushKey)) {
-      throw new Error(
-        "生产环境必须配置有效的 ADMIN_INIT_PUSHKEY（不可为空或示例值）"
-      );
-    }
-    return { password, vaultKey, pushKey };
+  if (allowDevDefaults) {
+    return {
+      password: password || "dev-local-xHome-Pass-2026!",
+      vaultKey: vaultKey || "dev-local-xHome-Vault-2026!",
+      pushKey,
+    };
   }
 
-  return {
-    password: password || "dev-local-xHome-Pass-2026!",
-    vaultKey: vaultKey || "dev-local-xHome-Vault-2026!",
-    pushKey,
-  };
+  if (!password || password.length < 12 || FORBIDDEN_PLACEHOLDERS.has(password)) {
+    throw new Error(
+      "必须配置独立的强 ADMIN_INIT_PASSWORD（至少 12 位且不可使用示例值）"
+    );
+  }
+  if (!vaultKey || vaultKey.length < 12 || FORBIDDEN_PLACEHOLDERS.has(vaultKey)) {
+    throw new Error(
+      "必须配置独立的强 ADMIN_INIT_VAULT_KEY（至少 12 位且不可使用示例值）"
+    );
+  }
+  if (password === vaultKey) {
+    throw new Error(
+      "ADMIN_INIT_PASSWORD 与 ADMIN_INIT_VAULT_KEY 不得相同"
+    );
+  }
+  if (!pushKey || pushKey.length < 8 || FORBIDDEN_PLACEHOLDERS.has(pushKey)) {
+    throw new Error(
+      "必须配置有效的 ADMIN_INIT_PUSHKEY（不可为空或示例值）"
+    );
+  }
+
+  return { password, vaultKey, pushKey };
 }
 
 /**
  * Ensures the initial super-admin account (`xHome`) and system configuration exist.
- * Coordinated across instances using a PostgreSQL advisory lock so concurrent cold starts
- * can never create mismatched RSA public/private keypairs.
+ * Executes inside a SINGLE atomic PostgreSQL transaction with `pg_advisory_xact_lock`
+ * over Neon HTTP so concurrent cold starts can never create mismatched RSA keypairs
+ * or leak session locks.
  */
 export async function ensureSystemBootstrapped(): Promise<void> {
   if (!initializedPromise) {
@@ -95,94 +105,93 @@ async function runBootstrap(): Promise<void> {
   const db = getDb();
   const adminUsername = process.env.ADMIN_USERNAME || "xHome";
 
-  // Fast path: check without lock first
-  const existingFast = await db
-    .select({ id: users.id })
-    .from(users)
-    .where(eq(users.username, adminUsername))
-    .limit(1);
+  // Fast path: check existing admin + public key consistency
+  const [existingFast, existingPubKey] = await Promise.all([
+    db
+      .select({ id: users.id, role: users.role })
+      .from(users)
+      .where(eq(users.username, adminUsername))
+      .limit(1),
+    db
+      .select({ value: systemConfig.value })
+      .from(systemConfig)
+      .where(eq(systemConfig.key, CONFIG_KEY_ADMIN_PUBKEY))
+      .limit(1),
+  ]);
 
   if (existingFast.length > 0) {
+    if (existingFast[0].role !== "admin") {
+      throw new Error(`初始化校验失败：账号 ${adminUsername} 角色异常`);
+    }
+    if (!existingPubKey[0]?.value) {
+      throw new Error("初始化校验失败：缺少管理员加密公钥配置");
+    }
     return;
   }
 
-  // Acquire Postgres transaction-level / session advisory lock to serialize multi-instance init
-  await db.execute(sql`SELECT pg_advisory_lock(${BOOTSTRAP_ADVISORY_LOCK_ID})`);
-  try {
-    const existingAdmin = await db
-      .select({ id: users.id })
-      .from(users)
-      .where(eq(users.username, adminUsername))
-      .limit(1);
+  // Validate credentials & pre-compute cryptographic material before acquiring DB transaction lock
+  const creds = validateAdminInitCredentials({
+    nodeEnv: process.env.NODE_ENV,
+    allowDevDefaultAdmin: process.env.ALLOW_DEV_DEFAULT_ADMIN,
+    password: process.env.ADMIN_INIT_PASSWORD,
+    vaultKey: process.env.ADMIN_INIT_VAULT_KEY,
+    pushKey: process.env.ADMIN_INIT_PUSHKEY,
+  });
 
-    if (existingAdmin.length > 0) {
-      await db
-        .insert(systemConfig)
-        .values({ key: CONFIG_KEY_REG_ENABLED, value: "true" })
-        .onConflictDoNothing();
-      return;
-    }
+  const { publicKeySpkiBase64, privateKeyPkcs8Bytes } =
+    await generateAdminRSAKeyPair();
 
-    const creds = validateAdminInitCredentials({
-      nodeEnv: process.env.NODE_ENV,
-      password: process.env.ADMIN_INIT_PASSWORD,
-      vaultKey: process.env.ADMIN_INIT_VAULT_KEY,
-      pushKey: process.env.ADMIN_INIT_PUSHKEY,
-    });
+  const vaultSalt = bytesToBase64(randomBytes(16));
+  const adminKek = await deriveKEK(creds.vaultKey, vaultSalt);
+  const rawDek = generateRawDEK();
 
-    const { publicKeySpkiBase64, privateKeyPkcs8Bytes } =
-      await generateAdminRSAKeyPair();
+  const [
+    dekWrappedUser,
+    dekWrappedAdmin,
+    adminPrivateKeyEnc,
+    dekProofHash,
+    passwordHash,
+  ] = await Promise.all([
+    wrapBytesWithKEK(rawDek, adminKek),
+    wrapDEKWithAdminPublicKey(rawDek, publicKeySpkiBase64),
+    wrapBytesWithKEK(privateKeyPkcs8Bytes, adminKek),
+    computeDekProof(rawDek),
+    hashPasswordAsync(creds.password),
+  ]);
 
-    const vaultSalt = bytesToBase64(randomBytes(16));
-    const adminKek = await deriveKEK(creds.vaultKey, vaultSalt);
-    const rawDek = generateRawDEK();
+  const pushdeerKeyEnc = encryptWithServerKey(creds.pushKey);
 
-    const [
-      dekWrappedUser,
-      dekWrappedAdmin,
-      adminPrivateKeyEnc,
-      dekProofHash,
-      passwordHash,
-    ] = await Promise.all([
-      wrapBytesWithKEK(rawDek, adminKek),
-      wrapDEKWithAdminPublicKey(rawDek, publicKeySpkiBase64),
-      wrapBytesWithKEK(privateKeyPkcs8Bytes, adminKek),
-      computeDekProof(rawDek),
-      hashPasswordAsync(creds.password),
-    ]);
-
-    // Upsert system_config ONLY while holding the lock and confirmed admin does not exist yet
-    await db
-      .insert(systemConfig)
-      .values([
-        { key: CONFIG_KEY_ADMIN_PUBKEY, value: publicKeySpkiBase64 },
-        { key: CONFIG_KEY_REG_ENABLED, value: "true" },
-      ])
-      .onConflictDoUpdate({
-        target: systemConfig.key,
-        set: {
-          value: sql`CASE WHEN ${systemConfig.key} = ${CONFIG_KEY_ADMIN_PUBKEY} THEN ${publicKeySpkiBase64} ELSE ${systemConfig.value} END`,
-          updatedAt: new Date(),
-        },
-      });
-
-    await db.insert(users).values({
-      username: adminUsername,
-      role: "admin",
-      passwordHash,
-      vaultSalt,
-      dekWrappedUser,
-      dekWrappedAdmin,
-      adminPrivateKeyEnc,
-      dekProofHash,
-      pushdeerKeyEnc: encryptWithServerKey(creds.pushKey),
-      isActive: true,
-    });
-  } finally {
-    await db
-      .execute(sql`SELECT pg_advisory_unlock(${BOOTSTRAP_ADVISORY_LOCK_ID})`)
-      .catch(() => {});
-  }
+  // Single atomic PostgreSQL transaction over Neon HTTP with transaction-scoped advisory lock
+  const sql = getNeonSql();
+  await sql.transaction((tx) => [
+    tx`SELECT pg_advisory_xact_lock(${BOOTSTRAP_XACT_LOCK_ID})`,
+    tx`
+      INSERT INTO system_config (key, value, updated_at)
+      SELECT ${CONFIG_KEY_ADMIN_PUBKEY}, ${publicKeySpkiBase64}, now()
+      WHERE NOT EXISTS (SELECT 1 FROM users WHERE username = ${adminUsername})
+      ON CONFLICT (key) DO UPDATE SET
+        value = EXCLUDED.value,
+        updated_at = now()
+      WHERE NOT EXISTS (SELECT 1 FROM users WHERE username = ${adminUsername})
+    `,
+    tx`
+      INSERT INTO system_config (key, value, updated_at)
+      VALUES (${CONFIG_KEY_REG_ENABLED}, 'true', now())
+      ON CONFLICT (key) DO NOTHING
+    `,
+    tx`
+      INSERT INTO users (
+        username, role, password_hash, vault_salt,
+        dek_wrapped_user, dek_wrapped_admin, admin_private_key_enc,
+        dek_proof_hash, pushdeer_key_enc, is_active
+      )
+      SELECT
+        ${adminUsername}, 'admin', ${passwordHash}, ${vaultSalt},
+        ${dekWrappedUser}, ${dekWrappedAdmin}, ${adminPrivateKeyEnc},
+        ${dekProofHash}, ${pushdeerKeyEnc}, true
+      WHERE NOT EXISTS (SELECT 1 FROM users WHERE username = ${adminUsername})
+    `,
+  ]);
 }
 
 export async function getSystemPublicConfig(): Promise<{

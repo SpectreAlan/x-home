@@ -39,6 +39,7 @@ export const users = pgTable("users", {
   adminPrivateKeyEnc: text("admin_private_key_enc"),
   pushdeerKeyEnc: text("pushdeer_key_enc").notNull(),
   dekProofHash: text("dek_proof_hash"),
+  credentialVersion: integer("credential_version").default(1).notNull(),
   autoLockEnabled: boolean("auto_lock_enabled").default(false).notNull(),
   autoLockMinutes: integer("auto_lock_minutes").default(5).notNull(),
   // Legacy account-level columns kept for backward compatibility; active locking is per-session
@@ -83,6 +84,7 @@ export const otpChallenges = pgTable(
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
     codeHash: text("code_hash").notNull(),
+    credentialVersion: integer("credential_version").default(1).notNull(),
     attempts: integer("attempts").default(0).notNull(),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
     createdAt: timestamp("created_at", { withTimezone: true })
@@ -203,6 +205,9 @@ export const uploadChunks = pgTable(
     storagePath: text("storage_path").notNull(),
     storageSha: text("storage_sha").notNull(),
     chunkSize: integer("chunk_size").notNull(),
+    status: text("status", { enum: ["uploading", "finalizing", "cleaning"] })
+      .default("uploading")
+      .notNull(),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()

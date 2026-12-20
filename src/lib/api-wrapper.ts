@@ -7,25 +7,37 @@ import {
   decryptServerRequest,
   encryptServerResponse,
 } from "./crypto/transport-server";
+import { checkIngressBurstLimit, getTrustedClientIp } from "./rate-limit";
 import {
   SESSION_COOKIE_NAME,
+  getSessionCookieOptions,
   verifySessionToken,
   type SessionPayload,
 } from "./session";
 
 const DEFAULT_MAX_BODY_BYTES = 512 * 1024; // 512 KB for normal JSON APIs
+const LAST_SEEN_REFRESH_INTERVAL_MS = 30_000;
 
 export class ApiError extends Error {
   status: number;
-  constructor(message: string, status = 400) {
+  clearSessionCookie?: boolean;
+  constructor(
+    message: string,
+    status = 400,
+    opts?: { clearSessionCookie?: boolean }
+  ) {
     super(message);
     this.status = status;
+    this.clearSessionCookie = opts?.clearSessionCookie;
   }
 }
 
 export interface VerifiedSessionContext extends SessionPayload {
   isLocked: boolean;
   lockFailedAttempts: number;
+  autoLockEnabled: boolean;
+  autoLockMinutes: number;
+  lastSeenAt: Date;
 }
 
 interface HandlerOptions {
@@ -33,11 +45,16 @@ interface HandlerOptions {
   requireAdmin?: boolean;
   allowWhenLocked?: boolean;
   maxBodyBytes?: number;
+  /** Persist transport nonces in Postgres (true by default for stateful/auth routes; false for read-only public routes) */
+  persistNonce?: boolean;
+  /** Pre-decrypt in-memory ingress burst limit to prevent anonymous DB write amplification */
+  ingressLimit?: {
+    bucket: string;
+    maxRequests: number;
+    windowMs: number;
+  };
 }
 
-/**
- * Validates Origin header on mutating/cookie-authenticated requests to block cross-origin CSRF.
- */
 function assertTrustedOrigin(req: NextRequest): void {
   const origin = req.headers.get("origin");
   if (!origin) return;
@@ -54,15 +71,12 @@ function assertTrustedOrigin(req: NextRequest): void {
     const parsedOrigin = new URL(origin);
     if (parsedOrigin.host === host) return;
   } catch {
-    // Fall through to reject
+    // Fall through
   }
 
   throw new ApiError("非法请求来源", 403);
 }
 
-/**
- * Reads request body incrementally with a hard byte ceiling (never trusting Content-Length).
- */
 async function readJsonWithByteLimit(
   req: NextRequest,
   maxBytes: number
@@ -116,10 +130,13 @@ async function resolveActiveSession(
       sid: sessions.id,
       isLocked: sessions.isLocked,
       lockFailedAttempts: sessions.lockFailedAttempts,
+      lastSeenAt: sessions.lastSeenAt,
       uid: users.id,
       username: users.username,
       role: users.role,
       isActive: users.isActive,
+      autoLockEnabled: users.autoLockEnabled,
+      autoLockMinutes: users.autoLockMinutes,
     })
     .from(sessions)
     .innerJoin(users, eq(sessions.userId, users.id))
@@ -144,18 +161,12 @@ async function resolveActiveSession(
     exp: parsed.exp,
     isLocked: row.isLocked,
     lockFailedAttempts: row.lockFailedAttempts,
+    autoLockEnabled: row.autoLockEnabled,
+    autoLockMinutes: row.autoLockMinutes,
+    lastSeenAt: row.lastSeenAt,
   };
 }
 
-/**
- * Wraps a Next.js App Router POST handler with:
- * - Origin CSRF validation
- * - Hard streaming body size limit
- * - Early cookie/session verification
- * - Full ECDH + AES-256-GCM transport decryption & encryption (bound to method + pathname)
- * - Per-session revocation, live DB role check, and per-session lock enforcement
- * - Redacted 500 error handling with traceId
- */
 export function withEncryptedApi<
   TBody = Record<string, unknown>,
   TRes = unknown,
@@ -175,9 +186,46 @@ export function withEncryptedApi<
     try {
       assertTrustedOrigin(req);
 
+      // 1. Pre-decrypt in-memory burst guard on anonymous endpoints (zero DB writes on flood!)
+      const defaultAnonIngress = !options.requireAuth
+        ? {
+            bucket: `anon:${req.nextUrl.pathname}`,
+            maxRequests: 60,
+            windowMs: 60_000,
+          }
+        : undefined;
+      const ingressCfg = options.ingressLimit ?? defaultAnonIngress;
+      if (ingressCfg) {
+        const ip = getTrustedClientIp(req);
+        const burst = checkIngressBurstLimit({
+          bucket: ingressCfg.bucket,
+          ip,
+          maxRequests: ingressCfg.maxRequests,
+          windowMs: ingressCfg.windowMs,
+        });
+        if (!burst.allowed) {
+          throw new ApiError(
+            `请求过于频繁，请 ${burst.retryAfterSeconds} 秒后再试`,
+            429
+          );
+        }
+      }
+
       const cookieToken = req.cookies.get(SESSION_COOKIE_NAME)?.value;
       if (options.requireAuth && !cookieToken) {
         throw new ApiError("登录已过期，请重新登录", 401);
+      }
+
+      // 2. Verify session BEFORE persisting nonces for authenticated routes
+      const session = cookieToken
+        ? await resolveActiveSession(cookieToken)
+        : null;
+
+      if (options.requireAuth && !session) {
+        // Clear revoked/invalid cookie on 401 so middleware never traps browser in redirect loop
+        throw new ApiError("会话已失效或已被撤销，请重新登录", 401, {
+          clearSessionCookie: true,
+        });
       }
 
       const rawBody = await readJsonWithByteLimit(
@@ -190,6 +238,7 @@ export function withEncryptedApi<
         decrypted = await decryptServerRequest<TBody>(rawBody, {
           method: req.method,
           pathname: req.nextUrl.pathname,
+          persistNonce: options.persistNonce ?? true,
         });
       } catch (decErr) {
         const msg =
@@ -202,21 +251,37 @@ export function withEncryptedApi<
       resKey = decrypted.resKey;
       aad = decrypted.aad;
 
-      const session = await resolveActiveSession(cookieToken);
-
-      if (options.requireAuth && !session) {
-        throw new ApiError("会话已失效或已被撤销，请重新登录", 401);
-      }
       if (options.requireAdmin && session?.role !== "admin") {
         throw new ApiError("无权限访问管理员功能", 403);
       }
-      if (
-        options.requireAuth &&
-        session &&
-        !options.allowWhenLocked &&
-        session.isLocked
-      ) {
-        throw new ApiError("当前会话处于锁定状态，请先解锁", 423);
+
+      // 3. Enforce per-session lock AND server-side inactivity timeout
+      if (options.requireAuth && session && !options.allowWhenLocked) {
+        if (session.isLocked) {
+          throw new ApiError("当前会话处于锁定状态，请先输入个人密钥解锁", 423);
+        }
+
+        const nowMs = Date.now();
+        if (session.autoLockEnabled) {
+          const idleMs = nowMs - session.lastSeenAt.getTime();
+          if (idleMs > Math.max(1, session.autoLockMinutes) * 60_000) {
+            const db = getDb();
+            await db
+              .update(sessions)
+              .set({ isLocked: true })
+              .where(eq(sessions.id, session.sid));
+            throw new ApiError("长时间无操作，当前会话已自动锁定", 423);
+          }
+        }
+
+        // Throttled refresh of server-side session lastSeenAt
+        if (nowMs - session.lastSeenAt.getTime() >= LAST_SEEN_REFRESH_INTERVAL_MS) {
+          const db = getDb();
+          await db
+            .update(sessions)
+            .set({ lastSeenAt: new Date(nowMs) })
+            .where(eq(sessions.id, session.sid));
+        }
       }
 
       const responseModifiers: Array<(res: NextResponse) => void> = [];
@@ -239,18 +304,28 @@ export function withEncryptedApi<
       return response;
     } catch (err) {
       if (err instanceof ApiError) {
+        let response: NextResponse;
         if (resKey && aad) {
           const encryptedErr = await encryptServerResponse(
             { ok: false, error: err.message },
             resKey,
             aad
           );
-          return NextResponse.json(encryptedErr, { status: err.status });
+          response = NextResponse.json(encryptedErr, { status: err.status });
+        } else {
+          response = NextResponse.json(
+            { ok: false, error: err.message },
+            { status: err.status }
+          );
         }
-        return NextResponse.json(
-          { ok: false, error: err.message },
-          { status: err.status }
-        );
+        if (err.clearSessionCookie) {
+          response.cookies.set(
+            SESSION_COOKIE_NAME,
+            "",
+            getSessionCookieOptions(req, 0)
+          );
+        }
+        return response;
       }
 
       const traceId = crypto.randomUUID().slice(0, 8);

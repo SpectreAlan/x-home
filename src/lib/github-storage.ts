@@ -274,22 +274,16 @@ export async function deleteFileChunksWithRetryQueue(
     if (res.ok) {
       deletedCount++;
     } else {
+      // Must durably persist pending deletion; if enqueue fails, rethrow so caller keeps index intact
+      const db = getDb();
+      await db.insert(pendingStorageDeletions).values({
+        storagePath: chunk.path,
+        storageSha: chunk.sha,
+        attempts: 1,
+        lastError: (res.error || "Unknown error").slice(0, 300),
+        nextRetryAt: new Date(Date.now() + 5 * 60_000),
+      });
       queuedCount++;
-      try {
-        const db = getDb();
-        await db.insert(pendingStorageDeletions).values({
-          storagePath: chunk.path,
-          storageSha: chunk.sha,
-          attempts: 1,
-          lastError: (res.error || "Unknown error").slice(0, 300),
-          nextRetryAt: new Date(Date.now() + 5 * 60_000),
-        });
-      } catch (queueErr) {
-        console.error(
-          "[github-storage] Failed to enqueue pending deletion:",
-          queueErr
-        );
-      }
     }
   }
 

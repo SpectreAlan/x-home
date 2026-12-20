@@ -10,7 +10,7 @@ import React, {
 } from "react";
 import { usePathname } from "next/navigation";
 import { useToast } from "@/components/providers/ToastProvider";
-import { securePost } from "@/lib/api-client";
+import { ClientApiError, securePost } from "@/lib/api-client";
 import { bytesToBase64, randomBytes } from "@/lib/crypto/encoding";
 import {
   computeDekProof,
@@ -29,17 +29,24 @@ const LEGACY_STORAGE_KEYS = [
   "xhome_v1_uid",
 ];
 
+export interface UnlockOptions {
+  profileOverride?: UserProfile;
+  migrationPassword?: string;
+}
+
 interface VaultContextValue {
   user: UserProfile | null;
   dek: CryptoKey | null;
   adminPrivateKey: CryptoKey | null;
   loading: boolean;
   isUnlocked: boolean;
+  serverLockSyncFailed: boolean;
   unlockWithVaultKey: (
     vaultKey: string,
-    profileOverride?: UserProfile
+    opts?: UnlockOptions
   ) => Promise<void>;
   lockVault: (reason?: "manual" | "timeout") => Promise<void>;
+  retryServerLock: () => Promise<boolean>;
   updateAutoLock: (enabled: boolean, minutes: number) => Promise<void>;
   changeVaultKey: (params: {
     currentPassword: string;
@@ -70,13 +77,13 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const { showToast } = useToast();
 
-  // Keys are strictly kept in memory as non-extractable CryptoKey objects (never stored in sessionStorage/localStorage)
   const [user, setUser] = useState<UserProfile | null>(null);
   const [dek, setDek] = useState<CryptoKey | null>(null);
   const [adminPrivateKey, setAdminPrivateKey] = useState<CryptoKey | null>(
     null
   );
   const [loading, setLoading] = useState(true);
+  const [serverLockSyncFailed, setServerLockSyncFailed] = useState(false);
 
   const lastActivityRef = useRef<number>(Date.now());
   const lastThrottleRef = useRef<number>(0);
@@ -100,14 +107,23 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
       setUser(res.user);
       if (res.user.isLocked) {
         clearMemoryVault();
+        setServerLockSyncFailed(false);
       }
       return res.user;
-    } catch {
+    } catch (err) {
       setUser(null);
       clearMemoryVault();
+      // Server cleared revoked cookie on 401; cleanly redirect to login without trap loop
+      if (
+        err instanceof ClientApiError &&
+        err.status === 401 &&
+        !isPublicPage
+      ) {
+        window.location.replace("/login");
+      }
       return null;
     }
-  }, [clearMemoryVault]);
+  }, [clearMemoryVault, isPublicPage]);
 
   useEffect(() => {
     if (isPublicPage) {
@@ -127,13 +143,25 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     const onServerLocked = () => {
       clearMemoryVault();
+      setServerLockSyncFailed(false);
       setUser((prev) => (prev ? { ...prev, isLocked: true } : prev));
       void refreshProfile();
     };
+    const onSessionRevoked = () => {
+      clearMemoryVault();
+      setUser(null);
+      if (!PUBLIC_PATHS.some((p) => window.location.pathname.startsWith(p))) {
+        showToast("当前会话已失效，请重新登录", "error");
+        window.location.replace("/login");
+      }
+    };
     window.addEventListener("xhome:server-locked", onServerLocked);
-    return () =>
+    window.addEventListener("xhome:session-revoked", onSessionRevoked);
+    return () => {
       window.removeEventListener("xhome:server-locked", onServerLocked);
-  }, [clearMemoryVault, refreshProfile]);
+      window.removeEventListener("xhome:session-revoked", onSessionRevoked);
+    };
+  }, [clearMemoryVault, refreshProfile, showToast]);
 
   const logout = useCallback(async () => {
     try {
@@ -142,9 +170,24 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
       // ignore
     }
     clearMemoryVault();
+    setServerLockSyncFailed(false);
     setUser(null);
     window.location.replace("/login");
   }, [clearMemoryVault]);
+
+  const retryServerLock = useCallback(async (): Promise<boolean> => {
+    try {
+      await securePost("/api/auth/lock-state", { action: "lock" });
+      setServerLockSyncFailed(false);
+      setUser((prev) => (prev ? { ...prev, isLocked: true } : prev));
+      showToast("服务端锁定状态已同步完成", "success");
+      return true;
+    } catch {
+      setServerLockSyncFailed(true);
+      showToast("服务端锁定仍未同步，请检查网络或退出账号", "error");
+      return false;
+    }
+  }, [showToast]);
 
   const lockVault = useCallback(
     async (reason: "manual" | "timeout" = "manual") => {
@@ -155,13 +198,18 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
         setUser((prev) => (prev ? { ...prev, isLocked: true } : prev));
         try {
           await securePost("/api/auth/lock-state", { action: "lock" });
+          setServerLockSyncFailed(false);
+          if (reason === "timeout") {
+            showToast("长时间无操作，已自动锁定（服务端已同步）", "info");
+          } else {
+            showToast("页面已安全锁定（服务端已同步）", "info");
+          }
         } catch {
-          // Local memory keys are already cleared
-        }
-        if (reason === "timeout") {
-          showToast("长时间无操作，已自动锁定", "info");
-        } else {
-          showToast("页面已安全锁定", "info");
+          setServerLockSyncFailed(true);
+          showToast(
+            "本地密钥已清除，但服务端锁定同步失败，请重试锁定或退出账号",
+            "error"
+          );
         }
       } finally {
         lockingRef.current = false;
@@ -172,7 +220,7 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
 
   const isUnlocked = Boolean(user && dek && !user.isLocked);
 
-  // Auto-lock inactivity countdown (driven by DB autoLockEnabled & autoLockMinutes)
+  // Auto-lock inactivity countdown (mirrored & enforced server-side as well)
   useEffect(() => {
     if (
       !user ||
@@ -224,13 +272,13 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
   }, [user, isUnlocked, isPublicPage, lockVault]);
 
   const unlockWithVaultKey = useCallback(
-    async (vaultKey: string, profileOverride?: UserProfile) => {
-      const profile = profileOverride || user;
+    async (vaultKey: string, opts?: UnlockOptions) => {
+      const profile = opts?.profileOverride || user;
       if (!profile) {
         throw new Error("未获取到用户信息，请重新登录");
       }
 
-      const isFromLockScreen = !profileOverride;
+      const isFromLockScreen = !opts?.profileOverride;
       const kek = await deriveKEK(vaultKey, profile.vaultSalt);
 
       let rawDek: Uint8Array | null = null;
@@ -295,6 +343,7 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
         }>("/api/auth/lock-state", {
           action: "unlock",
           dekProof,
+          migrationPassword: opts?.migrationPassword,
         });
 
         if (!unlockRes.unlocked) {
@@ -312,14 +361,15 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
           ...profile,
           isLocked: false,
           lockFailedAttempts: 0,
+          needsDekProofMigration: false,
         };
 
+        setServerLockSyncFailed(false);
         setUser(unlockedProfile);
         setDek(importedDek);
         setAdminPrivateKey(importedAdminPriv);
         lastActivityRef.current = Date.now();
       } finally {
-        // Zero out raw key buffers immediately after importing as non-extractable CryptoKeys
         rawDek?.fill(0);
         privBytes?.fill(0);
       }
@@ -455,8 +505,10 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
         adminPrivateKey,
         loading,
         isUnlocked,
+        serverLockSyncFailed,
         unlockWithVaultKey,
         lockVault,
+        retryServerLock,
         updateAutoLock,
         changeVaultKey,
         logout,

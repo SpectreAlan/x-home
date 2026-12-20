@@ -4,6 +4,7 @@ import { z } from "zod";
 import { getDb } from "@/db";
 import { sessions, users } from "@/db/schema";
 import { ApiError, withEncryptedApi } from "@/lib/api-wrapper";
+import { verifyPasswordAsync } from "@/lib/crypto/server-crypto";
 import {
   SESSION_COOKIE_NAME,
   getSessionCookieOptions,
@@ -12,12 +13,15 @@ import {
 export const dynamic = "force-dynamic";
 
 const MAX_LOCK_ATTEMPTS = 3;
+const BASE64_REGEX = /^[A-Za-z0-9+/]+={0,2}$/;
 
 const schema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("lock") }),
   z.object({
     action: z.literal("unlock"),
-    dekProof: z.string().min(32).max(128),
+    dekProof: z.string().min(40).max(128).regex(BASE64_REGEX),
+    /** Required ONLY once for legacy accounts whose dek_proof_hash is NULL */
+    migrationPassword: z.string().min(1).max(128).optional(),
   }),
   z.object({ action: z.literal("unlock-failed") }),
 ]);
@@ -45,7 +49,7 @@ export const POST = withEncryptedApi(
       .limit(1);
 
     if (!user || !user.isActive) {
-      throw new ApiError("账号不可用", 401);
+      throw new ApiError("账号不可用", 401, { clearSessionCookie: true });
     }
 
     const clearSessionCookie = () => {
@@ -72,7 +76,6 @@ export const POST = withEncryptedApi(
     }
 
     const recordFailure = async () => {
-      // Atomic increment of per-session failure counter
       const [updated] = await db
         .update(sessions)
         .set({
@@ -87,7 +90,6 @@ export const POST = withEncryptedApi(
       const nextFailed = updated?.lockFailedAttempts ?? MAX_LOCK_ATTEMPTS;
 
       if (nextFailed >= MAX_LOCK_ATTEMPTS) {
-        // Permanently revoke this session on threshold breach (never unlock!)
         await db
           .update(sessions)
           .set({ revokedAt: new Date(), isLocked: true })
@@ -113,33 +115,56 @@ export const POST = withEncryptedApi(
       return recordFailure();
     }
 
-    // action === "unlock": cryptographically verify DEK proof against DB
+    // action === "unlock": strictly verify DEK proof against DB
     const submittedProof = parsed.data.dekProof;
-    if (user.dekProofHash) {
-      const matched = constantTimeMatch(submittedProof, user.dekProofHash);
-      if (!matched) {
+
+    if (!user.dekProofHash) {
+      // Controlled one-time migration for legacy accounts missing dek_proof_hash:
+      // Must re-verify login password and atomically register proof ONLY if still NULL
+      if (!parsed.data.migrationPassword) {
+        throw new ApiError(
+          "该历史账号尚未完成安全密钥摘要迁移，请退出后重新登录一次",
+          403
+        );
+      }
+      const pwdValid = await verifyPasswordAsync(
+        parsed.data.migrationPassword,
+        user.passwordHash
+      );
+      if (!pwdValid) {
         return recordFailure();
       }
-      await db
-        .update(sessions)
-        .set({ isLocked: false, lockFailedAttempts: 0, lastSeenAt: new Date() })
-        .where(
-          and(eq(sessions.id, session!.sid), isNull(sessions.revokedAt))
-        );
-    } else {
-      await Promise.all([
-        db
-          .update(users)
-          .set({ dekProofHash: submittedProof })
-          .where(eq(users.id, user.id)),
-        db
-          .update(sessions)
-          .set({ isLocked: false, lockFailedAttempts: 0, lastSeenAt: new Date() })
-          .where(
-            and(eq(sessions.id, session!.sid), isNull(sessions.revokedAt))
-          ),
-      ]);
+
+      const [migrated] = await db
+        .update(users)
+        .set({ dekProofHash: submittedProof })
+        .where(and(eq(users.id, user.id), isNull(users.dekProofHash)))
+        .returning({ dekProofHash: users.dekProofHash });
+
+      if (!migrated) {
+        // Concurrent request already migrated; re-fetch and verify strictly against stored proof
+        const [refreshed] = await db
+          .select({ dekProofHash: users.dekProofHash })
+          .from(users)
+          .where(eq(users.id, user.id))
+          .limit(1);
+        if (
+          !refreshed?.dekProofHash ||
+          !constantTimeMatch(submittedProof, refreshed.dekProofHash)
+        ) {
+          return recordFailure();
+        }
+      }
+    } else if (!constantTimeMatch(submittedProof, user.dekProofHash)) {
+      return recordFailure();
     }
+
+    await db
+      .update(sessions)
+      .set({ isLocked: false, lockFailedAttempts: 0, lastSeenAt: new Date() })
+      .where(
+        and(eq(sessions.id, session!.sid), isNull(sessions.revokedAt))
+      );
 
     return {
       unlocked: true,

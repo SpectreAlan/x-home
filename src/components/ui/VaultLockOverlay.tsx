@@ -2,17 +2,32 @@
 
 import React, { useEffect, useState } from "react";
 import { motion } from "framer-motion";
-import { KeyRound, Lock, LogOut, ShieldAlert, ShieldCheck } from "lucide-react";
+import {
+  AlertTriangle,
+  KeyRound,
+  Lock,
+  LogOut,
+  RefreshCw,
+  ShieldAlert,
+  ShieldCheck,
+} from "lucide-react";
 import { useToast } from "@/components/providers/ToastProvider";
 import { useVault } from "@/components/providers/VaultProvider";
 
 const MAX_ATTEMPTS = 3;
 
 export function VaultLockOverlay() {
-  const { user, unlockWithVaultKey, logout } = useVault();
+  const {
+    user,
+    serverLockSyncFailed,
+    unlockWithVaultKey,
+    retryServerLock,
+    logout,
+  } = useVault();
   const { showToast } = useToast();
   const [vaultKey, setVaultKey] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [retryingLock, setRetryingLock] = useState(false);
   const [shakeCount, setShakeCount] = useState(0);
   const [clock, setClock] = useState("");
   const [dateLabel, setDateLabel] = useState("");
@@ -106,6 +121,32 @@ export function VaultLockOverlay() {
             : ""}
           。请输入个人数据密钥解除锁定并在本地解密资料。
         </p>
+
+        {serverLockSyncFailed && (
+          <div className="mt-4 space-y-2 rounded-2xl bg-[#FF9500]/14 px-3.5 py-2.5 text-xs text-[#C46B00] dark:text-[#FF9F0A]">
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>
+                本地内存密钥已清除，但网络异常导致服务端锁定状态尚未确认。请点击下方重试同步或直接退出账号。
+              </span>
+            </div>
+            <button
+              type="button"
+              disabled={retryingLock}
+              onClick={async () => {
+                setRetryingLock(true);
+                await retryServerLock();
+                setRetryingLock(false);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#FF9500] px-3 py-1.5 text-[11px] font-semibold text-white transition hover:opacity-90 disabled:opacity-50"
+            >
+              <RefreshCw
+                className={`h-3 w-3 ${retryingLock ? "animate-spin" : ""}`}
+              />
+              {retryingLock ? "同步中..." : "重试服务端锁定"}
+            </button>
+          </div>
+        )}
 
         {failedAttempts > 0 && (
           <div className="mt-4 flex items-center justify-center gap-1.5 rounded-2xl bg-[#FF3B30]/12 px-3.5 py-2 text-xs font-medium text-[#FF3B30]">

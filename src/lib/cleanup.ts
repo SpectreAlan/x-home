@@ -1,4 +1,4 @@
-import { and, eq, lt, lte } from "drizzle-orm";
+import { and, asc, eq, gte, lt, lte, sql } from "drizzle-orm";
 import { getDb } from "@/db";
 import {
   bookmarks,
@@ -24,7 +24,8 @@ export interface CleanupStats {
   filesDeleted: number;
   abandonedChunksDeleted: number;
   pendingRetriesSucceeded: number;
-  pendingRetriesRemaining: number;
+  pendingRetriesDeferred: number;
+  pendingDeadLetterCount: number;
   otpsDeleted: number;
   sessionsDeleted: number;
   rateLimitsDeleted: number;
@@ -32,8 +33,9 @@ export interface CleanupStats {
 }
 
 /**
- * Physically purge expired records, abandoned upload chunks, retry failed GitHub deletions,
- * and clean expired sessions, OTPs, rate limits, and nonces.
+ * Physically purge expired records, atomically claim abandoned upload chunks
+ * (excluding finalizing uploads), retry non-terminal pending GitHub deletions
+ * without starvation, and clean expired sessions, OTPs, rate limits, and nonces.
  */
 export async function cleanupExpiredRecords(
   userId?: string
@@ -50,11 +52,15 @@ export async function cleanupExpiredRecords(
   const fileCond = userId
     ? and(eq(files.userId, userId), lt(files.expiresAt, now))
     : lt(files.expiresAt, now);
-  const uploadChunkCond = userId
-    ? and(eq(uploadChunks.userId, userId), lt(uploadChunks.expiresAt, now))
-    : lt(uploadChunks.expiresAt, now);
+  const abandonedChunkCond = userId
+    ? and(
+        eq(uploadChunks.userId, userId),
+        eq(uploadChunks.status, "uploading"),
+        lt(uploadChunks.expiresAt, now)
+      )
+    : and(eq(uploadChunks.status, "uploading"), lt(uploadChunks.expiresAt, now));
 
-  // 1. Delete expired files (validating path ownership & queueing failed GitHub deletes)
+  // 1. Delete expired files one by one: only remove DB row once GitHub deletion succeeds or is durably queued
   const expiredFiles = await db
     .select({
       id: files.id,
@@ -64,42 +70,90 @@ export async function cleanupExpiredRecords(
     .from(files)
     .where(fileCond);
 
+  let filesDeleted = 0;
   for (const f of expiredFiles) {
-    await deleteFileChunksWithRetryQueue(f.storageChunks, {
-      userId: f.userId,
-      fileId: f.id,
-    });
+    try {
+      await deleteFileChunksWithRetryQueue(f.storageChunks, {
+        userId: f.userId,
+        fileId: f.id,
+      });
+      await db.delete(files).where(eq(files.id, f.id));
+      filesDeleted++;
+    } catch (err) {
+      // Keep file index intact so next cleanup cycle retries
+      console.error(
+        `[cleanup] Deferred expired file ${f.id} deletion:`,
+        err instanceof Error ? err.name : "UnknownError"
+      );
+    }
   }
 
-  // 2. Delete abandoned upload staging chunks
-  const expiredUploadChunks = await db
-    .select()
-    .from(uploadChunks)
-    .where(uploadChunkCond);
+  // 2. Atomically claim expired 'uploading' chunks (excludes 'finalizing' chunks to eliminate race!)
+  const claimedAbandonedChunks = await db
+    .update(uploadChunks)
+    .set({ status: "cleaning" })
+    .where(abandonedChunkCond)
+    .returning();
 
-  for (const c of expiredUploadChunks) {
-    await deleteFileChunksWithRetryQueue(
-      [{ path: c.storagePath, sha: c.storageSha }],
-      { userId: c.userId, fileId: c.fileId }
-    );
+  let abandonedChunksDeleted = 0;
+  for (const c of claimedAbandonedChunks) {
+    try {
+      if (c.storageSha !== "pending") {
+        await deleteFileChunksWithRetryQueue(
+          [{ path: c.storagePath, sha: c.storageSha }],
+          { userId: c.userId, fileId: c.fileId }
+        );
+      }
+      await db.delete(uploadChunks).where(eq(uploadChunks.id, c.id));
+      abandonedChunksDeleted++;
+    } catch (err) {
+      // Revert back to 'uploading' so next cleanup retries
+      await db
+        .update(uploadChunks)
+        .set({ status: "uploading" })
+        .where(eq(uploadChunks.id, c.id))
+        .catch(() => {});
+      console.error(
+        `[cleanup] Deferred abandoned chunk ${c.id}:`,
+        err instanceof Error ? err.name : "UnknownError"
+      );
+    }
   }
 
-  // 3. Process pending storage deletion retry queue (global cleanup only)
+  // 3. Process active retry queue ONLY (exclude terminal dead-letter rows in SQL so they never starve live retries!)
   let pendingRetriesSucceeded = 0;
-  let pendingRetriesRemaining = 0;
+  let pendingRetriesDeferred = 0;
+  let pendingDeadLetterCount = 0;
 
   if (!userId) {
-    const dueRetries = await db
-      .select()
-      .from(pendingStorageDeletions)
-      .where(lte(pendingStorageDeletions.nextRetryAt, now))
-      .limit(30);
+    const [dueRetries, deadLetterRows] = await Promise.all([
+      db
+        .select()
+        .from(pendingStorageDeletions)
+        .where(
+          and(
+            lt(pendingStorageDeletions.attempts, MAX_DELETION_RETRY_ATTEMPTS),
+            lte(pendingStorageDeletions.nextRetryAt, now)
+          )
+        )
+        .orderBy(asc(pendingStorageDeletions.nextRetryAt))
+        .limit(30),
+      db
+        .select({ cnt: sql<number>`count(*)::int` })
+        .from(pendingStorageDeletions)
+        .where(
+          gte(pendingStorageDeletions.attempts, MAX_DELETION_RETRY_ATTEMPTS)
+        ),
+    ]);
+
+    pendingDeadLetterCount = deadLetterRows[0]?.cnt || 0;
+    if (pendingDeadLetterCount > 0) {
+      console.warn(
+        `[cleanup][ALERT] ${pendingDeadLetterCount} terminal GitHub deletion tasks require manual review`
+      );
+    }
 
     for (const item of dueRetries) {
-      if (item.attempts >= MAX_DELETION_RETRY_ATTEMPTS) {
-        pendingRetriesRemaining++;
-        continue;
-      }
       const res = await deleteChunkFromGitHub({
         path: item.storagePath,
         sha: item.storageSha,
@@ -120,7 +174,7 @@ export async function cleanupExpiredRecords(
             nextRetryAt: new Date(Date.now() + backoffMinutes * 60_000),
           })
           .where(eq(pendingStorageDeletions.id, item.id));
-        pendingRetriesRemaining++;
+        pendingRetriesDeferred++;
       }
     }
   }
@@ -128,8 +182,6 @@ export async function cleanupExpiredRecords(
   const [
     deletedNotes,
     deletedBookmarks,
-    deletedFiles,
-    deletedUploadChunks,
     deletedOtps,
     deletedSessions,
     deletedRateLimits,
@@ -137,11 +189,6 @@ export async function cleanupExpiredRecords(
   ] = await Promise.all([
     db.delete(notes).where(noteCond).returning({ id: notes.id }),
     db.delete(bookmarks).where(bookmarkCond).returning({ id: bookmarks.id }),
-    db.delete(files).where(fileCond).returning({ id: files.id }),
-    db
-      .delete(uploadChunks)
-      .where(uploadChunkCond)
-      .returning({ id: uploadChunks.id }),
     db
       .delete(otpChallenges)
       .where(lt(otpChallenges.expiresAt, now))
@@ -163,10 +210,11 @@ export async function cleanupExpiredRecords(
   return {
     notesDeleted: deletedNotes.length,
     bookmarksDeleted: deletedBookmarks.length,
-    filesDeleted: deletedFiles.length,
-    abandonedChunksDeleted: deletedUploadChunks.length,
+    filesDeleted,
+    abandonedChunksDeleted,
     pendingRetriesSucceeded,
-    pendingRetriesRemaining,
+    pendingRetriesDeferred,
+    pendingDeadLetterCount,
     otpsDeleted: deletedOtps.length,
     sessionsDeleted: deletedSessions.length,
     rateLimitsDeleted: deletedRateLimits.length,

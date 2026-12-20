@@ -1,14 +1,16 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   BellRing,
   CheckCircle2,
+  Clock,
   KeyRound,
   Lock,
   LogOut,
   Monitor,
   Moon,
+  ShieldAlert,
   ShieldCheck,
   Sun,
 } from "lucide-react";
@@ -16,21 +18,76 @@ import { AppShell } from "@/components/layout/AppShell";
 import { useTheme } from "@/components/providers/ThemeProvider";
 import { useToast } from "@/components/providers/ToastProvider";
 import { useVault } from "@/components/providers/VaultProvider";
+import { IosSwitch } from "@/components/ui/IosSwitch";
 import { securePost } from "@/lib/api-client";
 
+const LOCK_TIMEOUT_PRESETS = [1, 3, 5, 15, 30, 60];
+
 export default function SettingsPage() {
-  const { user, lockVault, logout } = useVault();
+  const { user, lockVault, updateAutoLock, logout } = useVault();
   const { theme, setTheme } = useTheme();
   const { showToast } = useToast();
 
+  // Auto-Lock (DB-backed) state
+  const [autoLockEnabled, setAutoLockEnabled] = useState(false);
+  const [timeoutMinutes, setTimeoutMinutes] = useState("5");
+  const [savingAutoLock, setSavingAutoLock] = useState(false);
+
+  // PushDeer state
   const [pushdeerKey, setPushdeerKey] = useState("");
   const [testingPush, setTestingPush] = useState(false);
   const [savingPush, setSavingPush] = useState(false);
 
+  // Password state
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [savingPwd, setSavingPwd] = useState(false);
+
+  useEffect(() => {
+    if (user) {
+      setAutoLockEnabled(user.autoLockEnabled);
+      setTimeoutMinutes(String(user.autoLockMinutes || 5));
+    }
+  }, [user]);
+
+  const handleToggleAutoLock = async (next: boolean) => {
+    setAutoLockEnabled(next);
+    const parsedMins = Math.max(1, Math.min(1440, Math.floor(Number(timeoutMinutes) || 5)));
+    setSavingAutoLock(true);
+    try {
+      await updateAutoLock(next, parsedMins);
+      showToast(
+        next
+          ? `已开启自动锁定（无操作 ${parsedMins} 分钟自动锁定）`
+          : "已关闭自动锁定",
+        "success"
+      );
+    } catch (err) {
+      setAutoLockEnabled(!next);
+      showToast(err instanceof Error ? err.message : "保存失败", "error");
+    } finally {
+      setSavingAutoLock(false);
+    }
+  };
+
+  const handleSaveAutoLockTime = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const mins = Math.floor(Number(timeoutMinutes));
+    if (!Number.isFinite(mins) || mins < 1 || mins > 1440) {
+      showToast("请输入 1 ~ 1440 分钟之间的有效时间", "error");
+      return;
+    }
+    setSavingAutoLock(true);
+    try {
+      await updateAutoLock(autoLockEnabled, mins);
+      showToast(`自动锁定时间已更新为 ${mins} 分钟并写入数据库`, "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "保存失败", "error");
+    } finally {
+      setSavingAutoLock(false);
+    }
+  };
 
   const handleTestPush = async () => {
     if (!pushdeerKey.trim()) {
@@ -111,6 +168,97 @@ export default function SettingsPage() {
             {user?.role === "admin" ? "超级管理员" : "普通用户"}
           </p>
         </header>
+
+        {/* Unified DB-Backed Auto-Lock Settings Card */}
+        <section className="ios-card rounded-[24px] p-5">
+          <div className="flex items-center justify-between gap-4">
+            <div>
+              <h2 className="flex items-center gap-2 text-sm font-bold">
+                <Lock className="h-4 w-4 text-[#007AFF]" />
+                自动锁定（数据库同步 · 统一个人密钥解锁）
+              </h2>
+              <p className="mt-0.5 text-xs text-[var(--ios-subtext)]">
+                {autoLockEnabled
+                  ? `已开启 · 无操作 ${user?.autoLockMinutes ?? timeoutMinutes} 分钟自动写入数据库并锁定`
+                  : "开启后，超过设定时间无操作将自动同步数据库并锁定页面"}
+              </p>
+            </div>
+            <IosSwitch
+              checked={autoLockEnabled}
+              onChange={handleToggleAutoLock}
+              disabled={savingAutoLock}
+            />
+          </div>
+
+          {autoLockEnabled && (
+            <form
+              onSubmit={handleSaveAutoLockTime}
+              className="mt-4 space-y-4 border-t border-[var(--ios-border)] pt-4"
+            >
+              <div className="space-y-2">
+                <label className="flex items-center gap-1.5 text-xs font-medium text-[var(--ios-subtext)]">
+                  <Clock className="h-3.5 w-3.5" />
+                  无操作自动锁定时间（分钟）
+                </label>
+                <div className="flex flex-wrap gap-1.5">
+                  {LOCK_TIMEOUT_PRESETS.map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => setTimeoutMinutes(String(m))}
+                      className={`rounded-full px-3 py-1 text-xs font-medium transition ${
+                        Number(timeoutMinutes) === m
+                          ? "bg-[var(--ios-tint)] text-white shadow-xs"
+                          : "bg-zinc-500/12 text-[var(--ios-text)] hover:bg-zinc-500/20"
+                      }`}
+                    >
+                      {m} 分钟
+                    </button>
+                  ))}
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="number"
+                    min={1}
+                    max={1440}
+                    value={timeoutMinutes}
+                    onChange={(e) => setTimeoutMinutes(e.target.value)}
+                    placeholder="自定义分钟数 (1~1440)"
+                    className="ios-input w-44 rounded-2xl px-3.5 py-2 text-sm tabular-nums"
+                  />
+                  <span className="text-xs text-[var(--ios-subtext)]">
+                    分钟无任何操作自动锁定
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex items-start gap-2 rounded-2xl bg-[#FF9500]/10 p-3 text-xs text-[#C46B00] dark:text-[#FF9F0A]">
+                <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>
+                  防篡改保护：锁定状态与输错次数实时持久化在数据库；刷新页面或修改浏览器缓存均无法绕过锁定。统一使用<strong>个人数据密钥（Vault Key）</strong>解锁，<strong>连续 3 次输错将由服务端直接销毁会话并退出登录</strong>。
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  type="submit"
+                  disabled={savingAutoLock}
+                  className="ios-btn-primary rounded-2xl px-5 py-2.5 text-xs font-semibold"
+                >
+                  {savingAutoLock ? "保存中..." : "保存锁定时间"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void lockVault("manual")}
+                  className="inline-flex items-center gap-1.5 rounded-2xl bg-zinc-500/12 px-4 py-2.5 text-xs font-semibold transition hover:bg-zinc-500/20"
+                >
+                  <Lock className="h-3.5 w-3.5" />
+                  立即锁定测试
+                </button>
+              </div>
+            </form>
+          )}
+        </section>
 
         {/* Appearance Card */}
         <section className="ios-card rounded-[24px] p-5">
@@ -243,7 +391,7 @@ export default function SettingsPage() {
           <div className="flex flex-col gap-2.5 pt-1 sm:flex-row">
             <button
               type="button"
-              onClick={lockVault}
+              onClick={() => void lockVault("manual")}
               className="flex flex-1 items-center justify-center gap-2 rounded-2xl bg-zinc-500/12 py-3 text-sm font-semibold transition hover:bg-zinc-500/20"
             >
               <Lock className="h-4 w-4" />

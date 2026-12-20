@@ -21,6 +21,11 @@ const schema = z.discriminatedUnion("action", [
     currentPassword: z.string().min(1, "请输入当前密码"),
     newPassword: z.string().min(8, "新密码至少 8 位").max(128),
   }),
+  z.object({
+    action: z.literal("update-auto-lock"),
+    autoLockEnabled: z.boolean(),
+    autoLockMinutes: z.number().int().min(1, "最少 1 分钟").max(1440, "最多 1440 分钟"),
+  }),
 ]);
 
 export const POST = withEncryptedApi(
@@ -48,6 +53,21 @@ export const POST = withEncryptedApi(
         .set({ pushdeerKeyEnc: encryptWithServerKey(parsed.data.pushdeerKey) })
         .where(eq(users.id, user.id));
       return { updated: true };
+    }
+
+    if (parsed.data.action === "update-auto-lock") {
+      await db
+        .update(users)
+        .set({
+          autoLockEnabled: parsed.data.autoLockEnabled,
+          autoLockMinutes: parsed.data.autoLockMinutes,
+        })
+        .where(eq(users.id, user.id));
+      return {
+        updated: true,
+        autoLockEnabled: parsed.data.autoLockEnabled,
+        autoLockMinutes: parsed.data.autoLockMinutes,
+      };
     }
 
     if (!verifyPassword(parsed.data.currentPassword, user.passwordHash)) {

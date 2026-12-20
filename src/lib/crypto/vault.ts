@@ -61,6 +61,22 @@ export async function importDEK(rawDek: Uint8Array): Promise<CryptoKey> {
 }
 
 /**
+ * Computes a one-way SHA-256 commitment to the raw DEK so the server can
+ * verify unlock requests without ever knowing the user's Vault Key or DEK.
+ */
+export async function computeDekProof(rawDek: Uint8Array): Promise<string> {
+  const prefix = utf8ToBytes("xhome-dek-proof-v1:");
+  const combined = new Uint8Array(prefix.byteLength + rawDek.byteLength);
+  combined.set(prefix, 0);
+  combined.set(rawDek, prefix.byteLength);
+  const digest = await globalThis.crypto.subtle.digest(
+    "SHA-256",
+    toArrayBuffer(combined)
+  );
+  return bytesToBase64(new Uint8Array(digest));
+}
+
+/**
  * Wrap raw DEK bytes with user's KEK -> "ivBase64.cipherBase64"
  */
 export async function wrapBytesWithKEK(

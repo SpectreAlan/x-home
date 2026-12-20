@@ -23,7 +23,7 @@ const schema = z.object({
 
 export const POST = withEncryptedApi(
   { requireAuth: false },
-  async ({ body, applyResponse }) => {
+  async ({ req, body, applyResponse }) => {
     const parsed = schema.safeParse(body);
     if (!parsed.success) {
       throw new ApiError(parsed.error.issues[0]?.message || "验证码格式错误", 400);
@@ -77,12 +77,16 @@ export const POST = withEncryptedApi(
       throw new ApiError("账号不可用", 403);
     }
 
-    // Consume OTP & update last login
+    // Consume OTP, reset lock state & update last login
     await Promise.all([
       db.delete(otpChallenges).where(eq(otpChallenges.id, challenge.id)),
       db
         .update(users)
-        .set({ lastLoginAt: new Date() })
+        .set({
+          lastLoginAt: new Date(),
+          isLocked: false,
+          lockFailedAttempts: 0,
+        })
         .where(eq(users.id, user.id)),
     ]);
 
@@ -92,11 +96,15 @@ export const POST = withEncryptedApi(
       role: user.role,
     });
 
+    const isHttps =
+      req.headers.get("x-forwarded-proto") === "https" ||
+      req.nextUrl.protocol === "https:";
+
     applyResponse((res) => {
       res.cookies.set(SESSION_COOKIE_NAME, token, {
         httpOnly: true,
-        secure: process.env.NODE_ENV === "production",
-        sameSite: "strict",
+        secure: isHttps,
+        sameSite: "lax",
         path: "/",
         maxAge: SESSION_MAX_AGE_SECONDS,
       });
@@ -111,6 +119,10 @@ export const POST = withEncryptedApi(
         dekWrappedUser: user.dekWrappedUser,
         adminPrivateKeyEnc: user.adminPrivateKeyEnc,
         hasPushKey: true,
+        autoLockEnabled: user.autoLockEnabled,
+        autoLockMinutes: user.autoLockMinutes,
+        isLocked: false,
+        lockFailedAttempts: 0,
         createdAt: user.createdAt.toISOString(),
         lastLoginAt: new Date().toISOString(),
       },

@@ -19,6 +19,7 @@ const registerSchema = z.object({
   vaultSalt: z.string().min(8),
   dekWrappedUser: z.string().min(20),
   dekWrappedAdmin: z.string().min(20),
+  dekProofHash: z.string().min(32).max(128).optional(),
   pushdeerKey: z.string().trim().min(6, "请绑定有效的 PushDeer Key").max(200),
 });
 
@@ -39,6 +40,7 @@ export const POST = withEncryptedApi({ requireAuth: false }, async ({ body }) =>
     vaultSalt,
     dekWrappedUser,
     dekWrappedAdmin,
+    dekProofHash,
     pushdeerKey,
   } = parsed.data;
 
@@ -62,6 +64,7 @@ export const POST = withEncryptedApi({ requireAuth: false }, async ({ body }) =>
       vaultSalt,
       dekWrappedUser,
       dekWrappedAdmin,
+      dekProofHash: dekProofHash || null,
       pushdeerKeyEnc: encryptWithServerKey(pushdeerKey),
       isActive: true,
     })

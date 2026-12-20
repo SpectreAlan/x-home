@@ -1,9 +1,11 @@
 import { eq } from "drizzle-orm";
 import { getDb } from "@/db";
 import { systemConfig, users } from "@/db/schema";
+import { syncDatabaseSchema } from "@/db/sync";
 import { bytesToBase64, randomBytes } from "./crypto/encoding";
 import { encryptWithServerKey, hashPassword } from "./crypto/server-crypto";
 import {
+  computeDekProof,
   deriveKEK,
   generateAdminRSAKeyPair,
   generateRawDEK,
@@ -31,6 +33,7 @@ export async function ensureSystemBootstrapped(): Promise<void> {
 }
 
 async function runBootstrap(): Promise<void> {
+  await syncDatabaseSchema();
   const db = getDb();
   const adminUsername = process.env.ADMIN_USERNAME || "xHome";
 
@@ -67,11 +70,12 @@ async function runBootstrap(): Promise<void> {
   const adminKek = await deriveKEK(initVaultKey, vaultSalt);
   const rawDek = generateRawDEK();
 
-  const [dekWrappedUser, dekWrappedAdmin, adminPrivateKeyEnc] =
+  const [dekWrappedUser, dekWrappedAdmin, adminPrivateKeyEnc, dekProofHash] =
     await Promise.all([
       wrapBytesWithKEK(rawDek, adminKek),
       wrapDEKWithAdminPublicKey(rawDek, publicKeySpkiBase64),
       wrapBytesWithKEK(privateKeyPkcs8Bytes, adminKek),
+      computeDekProof(rawDek),
     ]);
 
   await db
@@ -93,6 +97,7 @@ async function runBootstrap(): Promise<void> {
       dekWrappedAdmin,
       adminPrivateKeyEnc,
       pushdeerKeyEnc: encryptWithServerKey(initPushKey),
+      dekProofHash,
       isActive: true,
     })
     .onConflictDoNothing();

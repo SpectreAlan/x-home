@@ -8,7 +8,8 @@
     "build:plain": "ENABLE_OBFUSCATION=false next build",
     "start": "next start",
     "lint": "next lint",
-    "db:push": "drizzle-kit push",
+    "db:push": "tsx src/db/push.ts",
+    "db:drizzle-push": "drizzle-kit push",
     "db:generate": "drizzle-kit generate",
     "db:studio": "drizzle-kit studio",
     "db:seed": "tsx src/db/seed.ts"

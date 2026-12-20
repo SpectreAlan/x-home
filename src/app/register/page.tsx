@@ -17,6 +17,7 @@ import { useToast } from "@/components/providers/ToastProvider";
 import { securePost } from "@/lib/api-client";
 import { bytesToBase64, randomBytes } from "@/lib/crypto/encoding";
 import {
+  computeDekProof,
   deriveKEK,
   generateRawDEK,
   wrapBytesWithKEK,
@@ -112,9 +113,10 @@ export default function RegisterPage() {
       const vaultSalt = bytesToBase64(randomBytes(16));
       const userKek = await deriveKEK(vaultKey, vaultSalt);
       const rawDek = generateRawDEK();
-      const [dekWrappedUser, dekWrappedAdmin] = await Promise.all([
+      const [dekWrappedUser, dekWrappedAdmin, dekProofHash] = await Promise.all([
         wrapBytesWithKEK(rawDek, userKek),
         wrapDEKWithAdminPublicKey(rawDek, adminPublicKey),
+        computeDekProof(rawDek),
       ]);
 
       await securePost("/api/auth/register", {
@@ -123,6 +125,7 @@ export default function RegisterPage() {
         vaultSalt,
         dekWrappedUser,
         dekWrappedAdmin,
+        dekProofHash,
         pushdeerKey: pushdeerKey.trim(),
       });
 

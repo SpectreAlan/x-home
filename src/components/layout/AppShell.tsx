@@ -15,6 +15,7 @@ import {
   StickyNote,
   Sun,
 } from "lucide-react";
+import { motion } from "framer-motion";
 import { useTheme } from "@/components/providers/ThemeProvider";
 import { useVault } from "@/components/providers/VaultProvider";
 import { VaultLockOverlay } from "@/components/ui/VaultLockOverlay";
@@ -169,8 +170,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </button>
             <button
               type="button"
-              onClick={lockVault}
-              title="锁定保险库"
+              onClick={() => void lockVault("manual")}
+              title="立即锁定保险库"
               className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-zinc-500/10 py-2 text-xs font-medium transition hover:bg-zinc-500/20"
             >
               <Lock className="h-3.5 w-3.5" /> 锁定
@@ -193,6 +194,26 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           {children}
         </div>
       </main>
+
+      {/* Floating One-Tap Quick Lock Button */}
+      <motion.button
+        type="button"
+        whileHover={{ scale: 1.05 }}
+        whileTap={{ scale: 0.93 }}
+        onClick={() => void lockVault("manual")}
+        aria-label="一键锁定"
+        title={
+          user?.autoLockEnabled
+            ? `一键锁定页面（已开启 ${user.autoLockMinutes} 分钟自动锁定）`
+            : "一键锁定页面"
+        }
+        className="ios-glass fixed bottom-24 right-4 z-40 flex h-12 items-center justify-center gap-2 rounded-full px-3.5 text-sm font-semibold text-[var(--ios-text)] shadow-xl shadow-black/15 transition hover:border-[var(--ios-tint)]/40 md:bottom-7 md:right-7 md:px-4 dark:shadow-black/50"
+      >
+        <span className="flex h-7 w-7 items-center justify-center rounded-full bg-gradient-to-br from-[#0A84FF] to-[#5856D6] text-white shadow-sm">
+          <Lock className="h-3.5 w-3.5" />
+        </span>
+        <span className="hidden text-xs font-semibold sm:inline">一键锁定</span>
+      </motion.button>
 
       {/* Mobile iOS Bottom Tab Bar */}
       <nav className="ios-glass fixed inset-x-0 bottom-0 z-30 border-t border-[var(--ios-border)] px-2 pt-2 pb-safe md:hidden">

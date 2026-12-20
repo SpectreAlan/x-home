@@ -1,4 +1,9 @@
-import "dotenv/config";
+import dotenv from "dotenv";
+
+// Load .env.local first (Next.js convention), then fallback to .env
+dotenv.config({ path: ".env.local" });
+dotenv.config();
+
 import { ensureSystemBootstrapped } from "@/lib/bootstrap";
 
 async function main() {

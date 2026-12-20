@@ -2,7 +2,6 @@
 
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   ArrowLeft,
@@ -18,7 +17,6 @@ import { securePost } from "@/lib/api-client";
 import type { UserProfile } from "@/lib/types";
 
 export default function LoginPage() {
-  const router = useRouter();
   const { showToast } = useToast();
   const { unlockWithVaultKey } = useVault();
 
@@ -127,8 +125,13 @@ export default function LoginPage() {
       }
 
       showToast(`欢迎回来，${res.user.username}`, "success");
-      router.replace("/");
-      router.refresh();
+      const params = new URLSearchParams(window.location.search);
+      const rawRedirect = params.get("redirect");
+      const safeTarget =
+        rawRedirect && rawRedirect.startsWith("/") && !rawRedirect.startsWith("//")
+          ? rawRedirect
+          : "/";
+      window.location.replace(safeTarget);
     } catch (err) {
       showToast(err instanceof Error ? err.message : "登录验证失败", "error");
     } finally {

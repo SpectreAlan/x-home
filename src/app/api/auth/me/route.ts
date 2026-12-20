@@ -6,7 +6,7 @@ import { ApiError, withEncryptedApi } from "@/lib/api-wrapper";
 export const dynamic = "force-dynamic";
 
 export const POST = withEncryptedApi(
-  { requireAuth: true },
+  { requireAuth: true, allowWhenLocked: true },
   async ({ session }) => {
     const db = getDb();
     const [user] = await db
@@ -28,6 +28,10 @@ export const POST = withEncryptedApi(
         dekWrappedUser: user.dekWrappedUser,
         adminPrivateKeyEnc: user.adminPrivateKeyEnc,
         hasPushKey: Boolean(user.pushdeerKeyEnc),
+        autoLockEnabled: user.autoLockEnabled,
+        autoLockMinutes: user.autoLockMinutes,
+        isLocked: user.isLocked,
+        lockFailedAttempts: user.lockFailedAttempts,
         createdAt: user.createdAt.toISOString(),
         lastLoginAt: user.lastLoginAt?.toISOString() ?? null,
       },

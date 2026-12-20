@@ -79,6 +79,10 @@ export interface UserProfile {
   dekWrappedUser: string;
   adminPrivateKeyEnc: string | null;
   hasPushKey: boolean;
+  autoLockEnabled: boolean;
+  autoLockMinutes: number;
+  isLocked: boolean;
+  lockFailedAttempts: number;
   createdAt: string;
   lastLoginAt: string | null;
 }

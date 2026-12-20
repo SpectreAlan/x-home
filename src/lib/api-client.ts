@@ -79,6 +79,9 @@ export async function securePost<TResponse = unknown>(
     }>(rawJson as EncryptedResponseEnvelope, resKey, aad);
 
     if (!decrypted.ok || !response.ok) {
+      if (response.status === 423 && typeof window !== "undefined") {
+        window.dispatchEvent(new Event("xhome:server-locked"));
+      }
       throw new ClientApiError(
         decrypted.error || `请求失败 (HTTP ${response.status})`,
         response.status

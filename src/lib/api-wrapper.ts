@@ -1,4 +1,7 @@
+import { eq } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
+import { getDb } from "@/db";
+import { users } from "@/db/schema";
 import {
   decryptServerRequest,
   encryptServerResponse,
@@ -28,6 +31,7 @@ export interface EncryptedHandlerContext<TBody = Record<string, unknown>> {
 interface HandlerOptions {
   requireAuth?: boolean;
   requireAdmin?: boolean;
+  allowWhenLocked?: boolean;
 }
 
 /**
@@ -61,6 +65,21 @@ export function withEncryptedApi<TBody = Record<string, unknown>, TRes = unknown
       }
       if (options.requireAdmin && session?.role !== "admin") {
         throw new ApiError("无权限访问管理员功能", 403);
+      }
+
+      if (options.requireAuth && session && !options.allowWhenLocked) {
+        const db = getDb();
+        const [u] = await db
+          .select({ isLocked: users.isLocked, isActive: users.isActive })
+          .from(users)
+          .where(eq(users.id, session.uid))
+          .limit(1);
+        if (!u || !u.isActive) {
+          throw new ApiError("账号不可用，请重新登录", 401);
+        }
+        if (u.isLocked) {
+          throw new ApiError("账号当前处于锁定状态，请先解锁", 423);
+        }
       }
 
       const responseModifiers: Array<(res: NextResponse) => void> = [];

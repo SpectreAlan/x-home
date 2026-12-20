@@ -145,9 +145,12 @@ export default function LoginPage() {
       );
 
       try {
-        await unlockWithVaultKey(vaultKey, {
+        const unlocked = await unlockWithVaultKey(vaultKey, {
           profileOverride: res.user,
         });
+        if (!unlocked) {
+          return;
+        }
       } catch (vaultErr) {
         // Server OTP challenge has ALREADY been consumed! Clear stale challenge/code & revoke half-auth session
         setChallengeId("");

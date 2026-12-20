@@ -29,7 +29,8 @@ const NAV_ITEMS = [
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
-  const { user, loading, isUnlocked, lockVault, logout } = useVault();
+  const { user, loading, isUnlocked, redirectingToLogin, lockVault, logout } =
+    useVault();
   const { resolvedDark, setTheme } = useTheme();
 
   if (loading) {
@@ -45,8 +46,23 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     );
   }
 
+  // Keep the lock screen seamlessly visible while locked (including when redirecting to /login after 3 failed attempts)
   if (user && !isUnlocked) {
     return <VaultLockOverlay />;
+  }
+
+  // Never flash protected page content when unauthenticated or redirecting to /login
+  if (!user || redirectingToLogin) {
+    return (
+      <div className="flex min-h-dvh items-center justify-center bg-gradient-to-br from-[#DCE9FF] via-[#F2F2F7] to-[#EDE3FF] dark:from-[#040B1A] dark:via-[#000000] dark:to-[#130822]">
+        <div className="flex flex-col items-center gap-3">
+          <div className="h-9 w-9 animate-spin rounded-full border-[3px] border-[var(--ios-tint)] border-t-transparent" />
+          <span className="text-xs font-medium text-[var(--ios-subtext)]">
+            正在跳转登录页...
+          </span>
+        </div>
+      </div>
+    );
   }
 
   const isAdmin = user?.role === "admin";

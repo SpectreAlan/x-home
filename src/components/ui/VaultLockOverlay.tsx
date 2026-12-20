@@ -16,6 +16,7 @@ import { useVault } from "@/components/providers/VaultProvider";
 export function VaultLockOverlay() {
   const {
     user,
+    redirectingToLogin,
     serverLockSyncFailed,
     serverLogoutFailed,
     unlockWithVaultKey,
@@ -61,6 +62,7 @@ export function VaultLockOverlay() {
 
   const handleUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (redirectingToLogin) return;
     if (!inputSecret.trim()) {
       showToast(
         usingLockPassword ? "请输入锁屏密码" : "请输入个人数据密钥",
@@ -69,11 +71,15 @@ export function VaultLockOverlay() {
       return;
     }
     setSubmitting(true);
+    let redirected = false;
     try {
-      if (usingLockPassword) {
-        await unlockWithLockPassword(inputSecret);
-      } else {
-        await unlockWithVaultKey(inputSecret);
+      const unlocked = usingLockPassword
+        ? await unlockWithLockPassword(inputSecret)
+        : await unlockWithVaultKey(inputSecret);
+      if (!unlocked) {
+        redirected = true;
+        setInputSecret("");
+        return;
       }
       setInputSecret("");
       showToast("保险库已解锁", "success");
@@ -89,7 +95,9 @@ export function VaultLockOverlay() {
         "error"
       );
     } finally {
-      setSubmitting(false);
+      if (!redirected) {
+        setSubmitting(false);
+      }
     }
   };
 
@@ -192,6 +200,7 @@ export function VaultLockOverlay() {
             <input
               type="password"
               value={inputSecret}
+              disabled={submitting || redirectingToLogin}
               onChange={(e) => setInputSecret(e.target.value)}
               placeholder={
                 usingLockPassword
@@ -199,17 +208,21 @@ export function VaultLockOverlay() {
                   : "输入个人数据密钥 (Vault Key)"
               }
               autoFocus
-              className="ios-input w-full rounded-2xl py-3.5 pl-10 pr-4 text-sm"
+              className="ios-input w-full rounded-2xl py-3.5 pl-10 pr-4 text-sm disabled:opacity-60"
             />
           </div>
 
           <button
             type="submit"
-            disabled={submitting}
+            disabled={submitting || redirectingToLogin}
             className="ios-btn-primary flex w-full items-center justify-center gap-2 rounded-2xl py-3.5 text-sm font-semibold"
           >
             <ShieldCheck className="h-4 w-4" />
-            {submitting ? "正在解锁并恢复本地密钥..." : "解锁进入主页"}
+            {redirectingToLogin
+              ? "正在退出登录..."
+              : submitting
+                ? "正在解锁并恢复本地密钥..."
+                : "解锁进入主页"}
           </button>
         </form>
 

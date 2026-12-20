@@ -1,4 +1,3 @@
-import crypto from "node:crypto";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { getDb, getNeonSql } from "@/db";
@@ -7,9 +6,12 @@ import { ApiError, withEncryptedApi } from "@/lib/api-wrapper";
 import {
   decryptWithServerKey,
   encryptWithServerKey,
+  hashDekProofForStorage,
   hashPasswordAsync,
   verifyPasswordAsync,
+  verifyStoredDekProof,
 } from "@/lib/crypto/server-crypto";
+import { isValidStrictVaultSalt } from "@/lib/crypto/vault";
 import { sendPushDeerMessage } from "@/lib/pushdeer";
 import { consumeRateLimit } from "@/lib/rate-limit";
 import { normalizeUuid } from "@/lib/uuid";
@@ -44,18 +46,19 @@ const schema = z.discriminatedUnion("action", [
     action: z.literal("update-vault-key"),
     currentPassword: z.string().min(1, "请输入当前登录密码"),
     dekProof: z.string().min(40).max(128).regex(BASE64_REGEX),
-    vaultSalt: z.string().min(8).max(64),
+    newDekProof: z.string().min(40).max(128).regex(BASE64_REGEX),
+    vaultSalt: z
+      .string()
+      .min(20)
+      .max(96)
+      .refine(
+        (v) => isValidStrictVaultSalt(v),
+        "KDF 参数必须为标准 PBKDF2-SHA256 且 ≥600,000 次迭代与 16 字节随机盐"
+      ),
     dekWrappedUser: z.string().min(20).max(512),
     adminPrivateKeyEnc: z.string().min(20).max(4096).nullable().optional(),
   }),
 ]);
-
-function constantTimeMatch(a: string, b: string): boolean {
-  const bufA = Buffer.from(a, "utf8");
-  const bufB = Buffer.from(b, "utf8");
-  if (bufA.length !== bufB.length) return false;
-  return crypto.timingSafeEqual(bufA, bufB);
-}
 
 async function enforceReauthRateLimit(userId: string, sessionId: string) {
   const [sessLim, userLim] = await Promise.all([
@@ -112,7 +115,7 @@ export const POST = withEncryptedApi(
       }
       if (
         !user.dekProofHash ||
-        !constantTimeMatch(parsed.data.dekProof, user.dekProofHash)
+        !verifyStoredDekProof(parsed.data.dekProof, user.dekProofHash)
       ) {
         throw new ApiError("个人密钥校验未通过，无法更换 PushDeer 绑定", 403);
       }
@@ -143,18 +146,18 @@ export const POST = withEncryptedApi(
               AND user_id = ${uid}::uuid
               AND revoked_at IS NULL
               AND is_locked = false
-              AND credential_version = ${expectedVersion}
+              AND credential_version = ${expectedVersion}::int
               AND expires_at > now()
             FOR UPDATE
           ),
           updated_user AS (
             UPDATE users
-            SET pushdeer_key_enc = ${newPushKeyEnc},
-                credential_version = ${nextVersion}
+            SET pushdeer_key_enc = ${newPushKeyEnc}::text,
+                credential_version = ${nextVersion}::int
             WHERE id = ${uid}::uuid
               AND is_active = true
               AND deleting_at IS NULL
-              AND credential_version = ${expectedVersion}
+              AND credential_version = ${expectedVersion}::int
               AND EXISTS (SELECT 1 FROM locked_session)
             RETURNING id, credential_version
           ),
@@ -235,25 +238,25 @@ export const POST = withEncryptedApi(
               AND user_id = ${uid}::uuid
               AND revoked_at IS NULL
               AND is_locked = false
-              AND credential_version = ${expectedVersion}
+              AND credential_version = ${expectedVersion}::int
               AND expires_at > now()
             FOR UPDATE
           )
           UPDATE users
-          SET auto_lock_enabled = ${autoLockEnabled},
-              auto_lock_minutes = ${autoLockMinutes}
+          SET auto_lock_enabled = ${autoLockEnabled}::boolean,
+              auto_lock_minutes = ${autoLockMinutes}::int
           WHERE id = ${uid}::uuid
             AND is_active = true
             AND deleting_at IS NULL
-            AND credential_version = ${expectedVersion}
+            AND credential_version = ${expectedVersion}::int
             AND EXISTS (SELECT 1 FROM locked_session)
             AND (
-              ${passwordVerified} = true
+              ${passwordVerified}::boolean = true
               OR (
-                ${autoLockEnabled} = true
+                ${autoLockEnabled}::boolean = true
                 AND (
                   auto_lock_enabled = false
-                  OR ${autoLockMinutes} <= auto_lock_minutes
+                  OR ${autoLockMinutes}::int <= auto_lock_minutes
                 )
               )
             )
@@ -286,10 +289,14 @@ export const POST = withEncryptedApi(
       }
       if (
         !user.dekProofHash ||
-        !constantTimeMatch(parsed.data.dekProof, user.dekProofHash)
+        !verifyStoredDekProof(parsed.data.dekProof, user.dekProofHash)
       ) {
         throw new ApiError("密钥校验未通过，无法修改个人数据密钥", 403);
       }
+      if (parsed.data.newDekProof === parsed.data.dekProof) {
+        throw new ApiError("轮换个人密钥时必须生成新的盐值与解锁凭证", 400);
+      }
+      const rotatedStoredProof = hashDekProofForStorage(parsed.data.newDekProof);
       if (user.role === "admin" && !parsed.data.adminPrivateKeyEnc) {
         throw new ApiError("管理员修改个人密钥时必须同步重封装管理员私钥", 400);
       }
@@ -309,20 +316,21 @@ export const POST = withEncryptedApi(
               AND user_id = ${uid}::uuid
               AND revoked_at IS NULL
               AND is_locked = false
-              AND credential_version = ${expectedVersion}
+              AND credential_version = ${expectedVersion}::int
               AND expires_at > now()
             FOR UPDATE
           ),
           updated_user AS (
             UPDATE users
-            SET vault_salt = ${vaultSalt},
-                dek_wrapped_user = ${dekWrappedUser},
-                admin_private_key_enc = ${nextAdminPriv},
-                credential_version = ${nextVersion}
+            SET vault_salt = ${vaultSalt}::text,
+                dek_wrapped_user = ${dekWrappedUser}::text,
+                admin_private_key_enc = ${nextAdminPriv}::text,
+                dek_proof_hash = ${rotatedStoredProof}::text,
+                credential_version = ${nextVersion}::int
             WHERE id = ${uid}::uuid
               AND is_active = true
               AND deleting_at IS NULL
-              AND credential_version = ${expectedVersion}
+              AND credential_version = ${expectedVersion}::int
               AND EXISTS (SELECT 1 FROM locked_session)
             RETURNING id, credential_version
           ),
@@ -385,19 +393,19 @@ export const POST = withEncryptedApi(
             AND user_id = ${uid}::uuid
             AND revoked_at IS NULL
             AND is_locked = false
-            AND credential_version = ${expectedVersion}
+            AND credential_version = ${expectedVersion}::int
             AND expires_at > now()
           FOR UPDATE
         ),
         updated_user AS (
           UPDATE users
-          SET password_hash = ${newHash},
-              credential_version = ${nextVersion}
+          SET password_hash = ${newHash}::text,
+              credential_version = ${nextVersion}::int
           WHERE id = ${uid}::uuid
             AND is_active = true
             AND deleting_at IS NULL
-            AND credential_version = ${expectedVersion}
-            AND password_hash = ${oldPasswordHash}
+            AND credential_version = ${expectedVersion}::int
+            AND password_hash = ${oldPasswordHash}::text
             AND EXISTS (SELECT 1 FROM locked_session)
           RETURNING id, credential_version
         ),

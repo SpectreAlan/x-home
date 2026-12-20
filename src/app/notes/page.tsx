@@ -45,7 +45,7 @@ const ACCENT_BORDER: Record<string, string> = {
 
 function NotesContent() {
   const searchParams = useSearchParams();
-  const { dek, isUnlocked } = useVault();
+  const { user, dek, isUnlocked } = useVault();
   const { showToast } = useToast();
 
   const [notes, setNotes] = useState<DecryptedNote[]>([]);
@@ -68,14 +68,14 @@ function NotesContent() {
     if (!dek) return;
     setLoading(true);
     try {
-      const list = await fetchNotes(dek);
+      const list = await fetchNotes(dek, user?.id);
       setNotes(list);
     } catch (err) {
       showToast(err instanceof Error ? err.message : "加载便签失败", "error");
     } finally {
       setLoading(false);
     }
-  }, [dek, showToast]);
+  }, [dek, user?.id, showToast]);
 
   useEffect(() => {
     if (isUnlocked) loadNotes();
@@ -155,13 +155,18 @@ function NotesContent() {
         const updated = await updateNote(dek, editing.id, payload, {
           isPinned,
           expiresAt,
+          ownerUserId: user?.id,
         });
         setNotes((prev) =>
           prev.map((n) => (n.id === editing.id ? updated : n))
         );
         showToast("便签已加密更新", "success");
       } else {
-        const created = await createNote(dek, payload, { isPinned, expiresAt });
+        const created = await createNote(dek, payload, {
+          isPinned,
+          expiresAt,
+          ownerUserId: user?.id,
+        });
         setNotes((prev) => [created, ...prev]);
         showToast("便签已加密保存", "success");
       }
@@ -179,6 +184,7 @@ function NotesContent() {
       const updated = await updateNote(dek, note.id, note.data, {
         isPinned: !note.isPinned,
         expiresAt: note.expiresAt,
+        ownerUserId: user?.id,
       });
       setNotes((prev) => prev.map((n) => (n.id === note.id ? updated : n)));
       showToast(

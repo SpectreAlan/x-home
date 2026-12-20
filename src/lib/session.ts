@@ -18,11 +18,16 @@ export interface SessionPayload {
   exp: number; // Unix seconds
 }
 
+const MIN_PROD_SESSION_SECRET_LEN = 32;
+
 function getSessionSecret(): string {
-  const secret = process.env.SERVER_MASTER_KEY;
-  if (!secret || secret.length < 16) {
+  const secret =
+    process.env.SERVER_SESSION_SECRET || process.env.SERVER_MASTER_KEY;
+  if (!secret || secret.length < MIN_PROD_SESSION_SECRET_LEN) {
     if (process.env.NODE_ENV === "production") {
-      throw new Error("SERVER_MASTER_KEY must be configured in production.");
+      throw new Error(
+        `SERVER_SESSION_SECRET or SERVER_MASTER_KEY must be configured in production (min ${MIN_PROD_SESSION_SECRET_LEN} chars).`
+      );
     }
     return "dev-fallback-server-master-key-change-in-production-0123456789";
   }

@@ -13,6 +13,7 @@ import { normalizeUuid } from "@/lib/uuid";
 export const dynamic = "force-dynamic";
 
 const MAX_ENCRYPTED_METADATA_LEN = 65_536;
+const V2_IV_REGEX = /^v2:[A-Za-z0-9+/]{16}$/;
 
 const schema = z.discriminatedUnion("action", [
   z.object({
@@ -25,7 +26,7 @@ const schema = z.discriminatedUnion("action", [
     targetUserId: z.string().uuid().optional(),
     isPinned: z.boolean().optional(),
     encryptedPayload: z.string().min(1).max(MAX_ENCRYPTED_METADATA_LEN).optional(),
-    iv: z.string().min(12).max(32).optional(),
+    iv: z.string().regex(V2_IV_REGEX, "加密向量必须使用 v2 AAD 认证格式").optional(),
     expiresAt: z.string().datetime().nullable().optional(),
   }),
   z.object({
@@ -33,7 +34,12 @@ const schema = z.discriminatedUnion("action", [
     id: z.string().uuid(),
     targetUserId: z.string().uuid().optional(),
   }),
-]);
+]).refine(
+  (v) =>
+    v.action !== "update" ||
+    (v.encryptedPayload === undefined) === (v.iv === undefined),
+  { message: "更新密文内容时必须同时提供对应的加密向量" }
+);
 
 function resolveOwnerId(
   session: { uid: string; role: "admin" | "user" },

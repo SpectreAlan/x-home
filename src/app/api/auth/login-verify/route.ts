@@ -1,9 +1,9 @@
-import { and, eq, gt, lt, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, lt, sql } from "drizzle-orm";
 import { z } from "zod";
 import { getDb, getNeonSql } from "@/db";
 import { otpChallenges, users } from "@/db/schema";
 import { ApiError, withEncryptedApi } from "@/lib/api-wrapper";
-import { hashOtpCode } from "@/lib/crypto/server-crypto";
+import { getCandidateOtpHashes } from "@/lib/crypto/server-crypto";
 import {
   SESSION_COOKIE_NAME,
   SESSION_MAX_AGE_SECONDS,
@@ -43,14 +43,17 @@ export const POST = withEncryptedApi(
 
     const db = getDb();
     const now = new Date();
-    const expectedHash = hashOtpCode(parsed.data.code, parsed.data.challengeId);
+    const candidateHashes = getCandidateOtpHashes(
+      parsed.data.code,
+      parsed.data.challengeId
+    );
 
     const [consumed] = await db
       .delete(otpChallenges)
       .where(
         and(
           eq(otpChallenges.id, parsed.data.challengeId),
-          eq(otpChallenges.codeHash, expectedHash),
+          inArray(otpChallenges.codeHash, candidateHashes),
           lt(otpChallenges.attempts, MAX_OTP_ATTEMPTS),
           gt(otpChallenges.expiresAt, now)
         )
@@ -110,7 +113,7 @@ export const POST = withEncryptedApi(
         WHERE id = ${normUserId}::uuid
           AND is_active = true
           AND deleting_at IS NULL
-          AND credential_version = ${consumed.credentialVersion}
+          AND credential_version = ${consumed.credentialVersion}::int
         RETURNING id
       `,
       tx`
@@ -119,7 +122,7 @@ export const POST = withEncryptedApi(
         WHERE id = ${normUserId}::uuid
           AND is_active = true
           AND deleting_at IS NULL
-          AND credential_version = ${consumed.credentialVersion}
+          AND credential_version = ${consumed.credentialVersion}::int
       `,
     ]);
 
@@ -165,7 +168,6 @@ export const POST = withEncryptedApi(
         dekWrappedUser: user.dekWrappedUser,
         adminPrivateKeyEnc: user.adminPrivateKeyEnc,
         hasPushKey: true,
-        needsDekProofMigration: !user.dekProofHash,
         autoLockEnabled: user.autoLockEnabled,
         autoLockMinutes: user.autoLockMinutes,
         isLocked: true,

@@ -21,6 +21,10 @@ export interface FilePayload {
   note: string;
   tags: string[];
   encryptionMode: "aes256-zip";
+  /** Auto-generated 12-char alphanumeric ZIP password (stored ONLY inside DEK-encrypted payload) */
+  archivePassword?: string;
+  /** True when ZIP internal entry name is obfuscated as `payload.bin` */
+  opaqueEntryName?: boolean;
 }
 
 export interface DecryptedNote {
@@ -75,7 +79,6 @@ export interface UserProfile {
   dekWrappedUser: string;
   adminPrivateKeyEnc: string | null;
   hasPushKey: boolean;
-  needsDekProofMigration?: boolean;
   autoLockEnabled: boolean;
   autoLockMinutes: number;
   isLocked: boolean;

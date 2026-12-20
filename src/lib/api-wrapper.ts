@@ -381,9 +381,13 @@ export function withEncryptedApi<
       }
 
       const traceId = crypto.randomUUID().slice(0, 8);
+      const errCode =
+        err && typeof err === "object" && "code" in err && typeof (err as { code?: unknown }).code === "string"
+          ? ` code=${(err as { code: string }).code}`
+          : "";
       console.error(
         `[xHome API Error][trace=${traceId}][path=${req.nextUrl.pathname}]`,
-        err instanceof Error ? err.name : "UnknownError"
+        `${err instanceof Error ? err.name : "UnknownError"}${errCode}`
       );
 
       const safeMessage = `服务器内部错误（追踪号：${traceId}）`;

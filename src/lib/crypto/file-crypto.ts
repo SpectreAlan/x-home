@@ -9,17 +9,50 @@ import {
 // Avoid external web worker URL issues under Next.js + obfuscation
 configure({ useWebWorkers: false });
 
+export const ARCHIVE_PASSWORD_LENGTH = 12;
+export const MIN_ARCHIVE_PASSWORD_LENGTH = 12;
+export const OPAQUE_ZIP_ENTRY_NAME = "payload.bin";
+
+const ALPHANUMERIC_ALPHABET =
+  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+
+/**
+ * Generates an unbiased cryptographically random alphanumeric password (default: 12 chars, 62^12 keyspace)
+ * using rejection sampling over WebCrypto `getRandomValues`.
+ */
+export function generateArchivePassword(
+  length = ARCHIVE_PASSWORD_LENGTH
+): string {
+  const alphabetLen = ALPHANUMERIC_ALPHABET.length; // 62
+  const maxUnbiased = 256 - (256 % alphabetLen); // 248
+  const chars: string[] = [];
+  const buf = new Uint8Array(length * 2);
+
+  while (chars.length < length) {
+    globalThis.crypto.getRandomValues(buf);
+    for (let i = 0; i < buf.length && chars.length < length; i++) {
+      if (buf[i] < maxUnbiased) {
+        chars.push(ALPHANUMERIC_ALPHABET[buf[i] % alphabetLen]);
+      }
+    }
+  }
+  return chars.join("");
+}
+
 /**
  * Compress a File in browser into a standard WinZip AES-256 encrypted .zip Blob.
- * encryptionStrength: 3 => AES-256.
+ * - Requires strong password (>= 12 chars, auto-generated 12-char alphanumeric by default).
+ * - Uses opaque ZIP entry name (`payload.bin`) so the original filename is NOT leaked in plaintext ZIP headers!
  */
 export async function compressAndEncryptFile(
   file: File,
   password: string,
   onProgress?: (percent: number) => void
 ): Promise<Blob> {
-  if (!password || password.length < 4) {
-    throw new Error("压缩包加密密码至少需要 4 位字符");
+  if (!password || password.length < MIN_ARCHIVE_PASSWORD_LENGTH) {
+    throw new Error(
+      `压缩包加密密码至少需要 ${MIN_ARCHIVE_PASSWORD_LENGTH} 位字符`
+    );
   }
 
   const blobWriter = new BlobWriter("application/zip");
@@ -29,7 +62,7 @@ export async function compressAndEncryptFile(
     level: 6,
   });
 
-  await zipWriter.add(file.name, new BlobReader(file), {
+  await zipWriter.add(OPAQUE_ZIP_ENTRY_NAME, new BlobReader(file), {
     onprogress: async (progress, total) => {
       if (onProgress && total > 0) {
         onProgress(Math.min(99, Math.round((progress / total) * 100)));

@@ -54,7 +54,7 @@ function getDomainInitial(url: string, title: string): string {
 }
 
 export default function BookmarksPage() {
-  const { dek, isUnlocked } = useVault();
+  const { user, dek, isUnlocked } = useVault();
   const { showToast } = useToast();
 
   const [bookmarks, setBookmarks] = useState<DecryptedBookmark[]>([]);
@@ -81,14 +81,14 @@ export default function BookmarksPage() {
     if (!dek) return;
     setLoading(true);
     try {
-      const list = await fetchBookmarks(dek);
+      const list = await fetchBookmarks(dek, user?.id);
       setBookmarks(list);
     } catch (err) {
       showToast(err instanceof Error ? err.message : "加载网站失败", "error");
     } finally {
       setLoading(false);
     }
-  }, [dek, showToast]);
+  }, [dek, user?.id, showToast]);
 
   useEffect(() => {
     if (isUnlocked) loadBookmarks();
@@ -176,6 +176,7 @@ export default function BookmarksPage() {
         const updated = await updateBookmark(dek, editing.id, payload, {
           isPinned,
           expiresAt,
+          ownerUserId: user?.id,
         });
         setBookmarks((prev) =>
           prev.map((b) => (b.id === editing.id ? updated : b))
@@ -185,6 +186,7 @@ export default function BookmarksPage() {
         const created = await createBookmark(dek, payload, {
           isPinned,
           expiresAt,
+          ownerUserId: user?.id,
         });
         setBookmarks((prev) => [created, ...prev]);
         showToast("收藏网站已加密保存", "success");
@@ -203,6 +205,7 @@ export default function BookmarksPage() {
       const updated = await updateBookmark(dek, bm.id, bm.data, {
         isPinned: !bm.isPinned,
         expiresAt: bm.expiresAt,
+        ownerUserId: user?.id,
       });
       setBookmarks((prev) => prev.map((b) => (b.id === bm.id ? updated : b)));
       showToast(updated.isPinned ? "已置顶到首页常用区" : "已取消置顶", "info");

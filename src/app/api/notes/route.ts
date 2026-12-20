@@ -11,6 +11,7 @@ export const dynamic = "force-dynamic";
 
 const MAX_NOTE_CIPHERTEXT_LEN = 256 * 1024; // 256 KB
 const MAX_NOTES_PER_USER = 2000;
+const V2_IV_REGEX = /^v2:[A-Za-z0-9+/]{16}$/;
 
 const schema = z.discriminatedUnion("action", [
   z.object({
@@ -19,10 +20,11 @@ const schema = z.discriminatedUnion("action", [
   }),
   z.object({
     action: z.literal("create"),
+    id: z.string().uuid().optional(),
     targetUserId: z.string().uuid().optional(),
     isPinned: z.boolean().default(false),
     encryptedPayload: z.string().min(1).max(MAX_NOTE_CIPHERTEXT_LEN),
-    iv: z.string().min(12).max(32),
+    iv: z.string().regex(V2_IV_REGEX, "加密向量必须使用 v2 AAD 认证格式"),
     expiresAt: z.string().datetime().nullable().optional(),
   }),
   z.object({
@@ -31,7 +33,7 @@ const schema = z.discriminatedUnion("action", [
     targetUserId: z.string().uuid().optional(),
     isPinned: z.boolean().optional(),
     encryptedPayload: z.string().min(1).max(MAX_NOTE_CIPHERTEXT_LEN).optional(),
-    iv: z.string().min(12).max(32).optional(),
+    iv: z.string().regex(V2_IV_REGEX, "加密向量必须使用 v2 AAD 认证格式").optional(),
     expiresAt: z.string().datetime().nullable().optional(),
   }),
   z.object({
@@ -39,7 +41,12 @@ const schema = z.discriminatedUnion("action", [
     id: z.string().uuid(),
     targetUserId: z.string().uuid().optional(),
   }),
-]);
+]).refine(
+  (v) =>
+    v.action !== "update" ||
+    (v.encryptedPayload === undefined) === (v.iv === undefined),
+  { message: "更新密文内容时必须同时提供对应的加密向量" }
+);
 
 function resolveOwnerId(
   session: { uid: string; role: "admin" | "user" },
@@ -107,23 +114,39 @@ export const POST = withEncryptedApi(
       const expiresIso = data.expiresAt
         ? new Date(data.expiresAt).toISOString()
         : null;
+      const clientNoteId = data.id ? normalizeUuid(data.id) : null;
       const neonSql = getNeonSql();
       // Strict global lock order: `user-sec` -> `notes-quota` so concurrent account deletion serializes cleanly
       const txRes = await neonSql.transaction((tx) => [
         tx`SELECT pg_advisory_xact_lock(hashtext(${`user-sec:${ownerId}`}))`,
         tx`SELECT pg_advisory_xact_lock(hashtext(${`notes-quota:${ownerId}`}))`,
-        tx`SELECT is_active, deleting_at FROM users WHERE id = ${ownerId}::uuid LIMIT 1`,
         tx`
-          INSERT INTO notes (user_id, is_pinned, encrypted_payload, iv, expires_at)
-          SELECT ${ownerId}::uuid, ${data.isPinned}, ${data.encryptedPayload}, ${data.iv}, ${expiresIso}::timestamptz
+          SELECT
+            u.is_active,
+            u.deleting_at,
+            (
+              SELECT count(*)::int FROM notes
+              WHERE user_id = ${ownerId}::uuid AND (expires_at IS NULL OR expires_at > now())
+            ) AS active_count
+          FROM users u
+          WHERE u.id = ${ownerId}::uuid
+          LIMIT 1
+        `,
+        tx`
+          INSERT INTO notes (id, user_id, is_pinned, encrypted_payload, iv, expires_at)
+          SELECT COALESCE(${clientNoteId}::uuid, gen_random_uuid()), ${ownerId}::uuid, ${data.isPinned}::boolean, ${data.encryptedPayload}::text, ${data.iv}::text, ${expiresIso}::timestamptz
           WHERE EXISTS (
               SELECT 1 FROM users
               WHERE id = ${ownerId}::uuid AND is_active = true AND deleting_at IS NULL
             )
             AND (
+              ${clientNoteId}::uuid IS NULL
+              OR NOT EXISTS (SELECT 1 FROM notes WHERE id = ${clientNoteId}::uuid)
+            )
+            AND (
               SELECT count(*) FROM notes
               WHERE user_id = ${ownerId}::uuid AND (expires_at IS NULL OR expires_at > now())
-            ) < ${MAX_NOTES_PER_USER}
+            ) < ${MAX_NOTES_PER_USER}::int
           RETURNING id, is_pinned, encrypted_payload, iv, expires_at, created_at, updated_at
         `,
       ]);
@@ -131,6 +154,7 @@ export const POST = withEncryptedApi(
       const targetUserState = (txRes[2] as Array<{
         is_active: boolean;
         deleting_at: string | Date | null;
+        active_count: number;
       }>)[0];
       const inserted = txRes[3] as Array<{
         id: string;
@@ -149,10 +173,13 @@ export const POST = withEncryptedApi(
         ) {
           throw new ApiError("目标账号已停用或正在删除中，无法创建便签", 403);
         }
-        throw new ApiError(
-          `已达到单用户便签数量上限（${MAX_NOTES_PER_USER} 条）`,
-          403
-        );
+        if ((targetUserState.active_count ?? 0) >= MAX_NOTES_PER_USER) {
+          throw new ApiError(
+            `已达到单用户便签数量上限（${MAX_NOTES_PER_USER} 条）`,
+            403
+          );
+        }
+        throw new ApiError("便签创建冲突，请刷新后重试", 409);
       }
       const created = inserted[0];
 

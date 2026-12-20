@@ -13,13 +13,14 @@ const MAX_SINGLE_FILE_BYTES = 25 * 1024 * 1024;
 const MAX_USER_FILE_COUNT = 500;
 const MAX_ENCRYPTED_METADATA_LEN = 65_536;
 const FINALIZE_LEASE_MS = 2 * 60_000;
+const V2_IV_REGEX = /^v2:[A-Za-z0-9+/]{16}$/;
 
 const schema = z.object({
   fileId: z.string().uuid(),
   targetUserId: z.string().uuid().optional(),
   isPinned: z.boolean().default(false),
   encryptedPayload: z.string().min(1).max(MAX_ENCRYPTED_METADATA_LEN),
-  iv: z.string().min(12).max(32),
+  iv: z.string().regex(V2_IV_REGEX, "加密向量必须使用 v2 AAD 认证格式"),
   expiresAt: z.string().datetime().nullable().optional(),
 });
 
@@ -177,9 +178,9 @@ export const POST = withEncryptedApi(
               encrypted_payload, iv, expires_at
             )
             SELECT
-              ${fileId}::uuid, ${ownerId}::uuid, ${data.isPinned},
-              ${chunksJson}::jsonb, ${totalActualBytes},
-              ${data.encryptedPayload}, ${data.iv}, ${expiresIso}::timestamptz
+              ${fileId}::uuid, ${ownerId}::uuid, ${data.isPinned}::boolean,
+              ${chunksJson}::jsonb, ${totalActualBytes}::bigint,
+              ${data.encryptedPayload}::text, ${data.iv}::text, ${expiresIso}::timestamptz
             WHERE EXISTS (
                 SELECT 1 FROM users
                 WHERE id = ${ownerId}::uuid
@@ -187,13 +188,13 @@ export const POST = withEncryptedApi(
                   AND deleting_at IS NULL
               )
               AND (${expiresIso}::timestamptz IS NULL OR ${expiresIso}::timestamptz > now())
-              AND (SELECT count(*) FROM locked_chunks) = ${expectedTotal}
+              AND (SELECT count(*) FROM locked_chunks) = ${expectedTotal}::int
               AND (
                 SELECT count(*) FROM files
                 WHERE user_id = ${ownerId}::uuid
                   AND deleting_at IS NULL
                   AND (expires_at IS NULL OR expires_at > now())
-              ) < ${MAX_USER_FILE_COUNT}
+              ) < ${MAX_USER_FILE_COUNT}::int
             RETURNING id, is_pinned, file_size, encrypted_payload, iv, expires_at, created_at, updated_at
           ),
           deleted_chunks AS (

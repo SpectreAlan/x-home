@@ -100,8 +100,8 @@ export const POST = withEncryptedApi(
       tx`
         SELECT
           coalesce(sum(chunk_size), 0)::bigint AS same_file_bytes,
-          bool_or(chunk_index = ${data.chunkIndex}) AS has_dup_idx,
-          bool_or(total_chunks != ${data.totalChunks}) AS has_mismatch_total
+          bool_or(chunk_index = ${data.chunkIndex}::int) AS has_dup_idx,
+          bool_or(total_chunks != ${data.totalChunks}::int) AS has_mismatch_total
         FROM upload_chunks
         WHERE user_id = ${ownerId}::uuid AND file_id = ${fileId}::uuid
       `,
@@ -111,8 +111,8 @@ export const POST = withEncryptedApi(
           storage_path, storage_sha, chunk_size, status, expires_at
         )
         SELECT
-          ${fileId}::uuid, ${ownerId}::uuid, ${data.chunkIndex}, ${data.totalChunks},
-          ${storagePath}, 'pending', ${actualSize}, 'uploading', ${expiresAt}::timestamptz
+          ${fileId}::uuid, ${ownerId}::uuid, ${data.chunkIndex}::int, ${data.totalChunks}::int,
+          ${storagePath}::text, 'pending', ${actualSize}::int, 'uploading', ${expiresAt}::timestamptz
         WHERE EXISTS (
             SELECT 1 FROM users
             WHERE id = ${ownerId}::uuid
@@ -123,7 +123,7 @@ export const POST = withEncryptedApi(
           AND NOT EXISTS (
             SELECT 1 FROM upload_chunks
             WHERE user_id = ${ownerId}::uuid AND file_id = ${fileId}::uuid
-              AND (chunk_index = ${data.chunkIndex} OR total_chunks != ${data.totalChunks})
+              AND (chunk_index = ${data.chunkIndex}::int OR total_chunks != ${data.totalChunks}::int)
           )
           AND (
             (SELECT count(*) FROM files WHERE user_id = ${ownerId}::uuid AND deleting_at IS NULL AND (expires_at IS NULL OR expires_at > now()))
@@ -134,16 +134,16 @@ export const POST = withEncryptedApi(
                 AND status IN ('uploading', 'finalizing', 'pending_reconcile')
                 AND expires_at > now()
             )
-          ) < ${MAX_USER_FILE_COUNT}
+          ) < ${MAX_USER_FILE_COUNT}::int
           AND (
-            (SELECT coalesce(sum(chunk_size), 0) FROM upload_chunks WHERE user_id = ${ownerId}::uuid AND file_id = ${fileId}::uuid)
-            + ${actualSize}
-          ) <= ${MAX_SINGLE_FILE_BYTES}
+            (SELECT coalesce(sum(chunk_size), 0)::bigint FROM upload_chunks WHERE user_id = ${ownerId}::uuid AND file_id = ${fileId}::uuid)
+            + ${actualSize}::bigint
+          ) <= ${MAX_SINGLE_FILE_BYTES}::bigint
           AND (
-            (SELECT coalesce(sum(file_size), 0) FROM files WHERE user_id = ${ownerId}::uuid AND deleting_at IS NULL AND (expires_at IS NULL OR expires_at > now()))
-            + (SELECT coalesce(sum(chunk_size), 0) FROM upload_chunks WHERE user_id = ${ownerId}::uuid AND status IN ('uploading', 'finalizing', 'pending_reconcile') AND expires_at > now())
-            + ${actualSize}
-          ) <= ${MAX_USER_QUOTA_BYTES}
+            (SELECT coalesce(sum(file_size), 0)::bigint FROM files WHERE user_id = ${ownerId}::uuid AND deleting_at IS NULL AND (expires_at IS NULL OR expires_at > now()))
+            + (SELECT coalesce(sum(chunk_size), 0)::bigint FROM upload_chunks WHERE user_id = ${ownerId}::uuid AND status IN ('uploading', 'finalizing', 'pending_reconcile') AND expires_at > now())
+            + ${actualSize}::bigint
+          ) <= ${MAX_USER_QUOTA_BYTES}::bigint
         RETURNING id
       `,
     ]);

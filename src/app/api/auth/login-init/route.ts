@@ -146,13 +146,13 @@ export const POST = withEncryptedApi(
     const neonSql = getNeonSql();
     const inserted = (await neonSql`
       INSERT INTO otp_challenges (id, user_id, code_hash, credential_version, attempts, expires_at)
-      SELECT ${challengeId}::uuid, ${user.id}::uuid, ${codeHash}, ${expectedCredVersion}, 0, ${expiresAtIso}::timestamptz
+      SELECT ${challengeId}::uuid, ${user.id}::uuid, ${codeHash}::text, ${expectedCredVersion}::int, 0, ${expiresAtIso}::timestamptz
       WHERE EXISTS (
         SELECT 1 FROM users
         WHERE id = ${user.id}::uuid
           AND is_active = true
           AND deleting_at IS NULL
-          AND credential_version = ${expectedCredVersion}
+          AND credential_version = ${expectedCredVersion}::int
       )
       RETURNING id
     `) as Array<{ id: string }>;

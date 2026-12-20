@@ -1,9 +1,12 @@
-import crypto from "node:crypto";
 import { and, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
 import { getDb, getNeonSql } from "@/db";
 import { sessions, users } from "@/db/schema";
 import { ApiError, withEncryptedApi } from "@/lib/api-wrapper";
+import {
+  isCurrentStoredDekProofFormat,
+  verifyStoredDekProof,
+} from "@/lib/crypto/server-crypto";
 import {
   SESSION_COOKIE_NAME,
   getSessionCookieOptions,
@@ -24,13 +27,6 @@ const schema = z.discriminatedUnion("action", [
   }),
   z.object({ action: z.literal("unlock-failed") }),
 ]);
-
-function constantTimeMatch(a: string, b: string): boolean {
-  const bufA = Buffer.from(a, "utf8");
-  const bufB = Buffer.from(b, "utf8");
-  if (bufA.length !== bufB.length) return false;
-  return crypto.timingSafeEqual(bufA, bufB);
-}
 
 export const POST = withEncryptedApi(
   { requireAuth: true, allowWhenLocked: true },
@@ -119,7 +115,7 @@ export const POST = withEncryptedApi(
           SET is_locked = true,
               lock_failed_attempts = lock_failed_attempts + 1,
               revoked_at = CASE
-                WHEN lock_failed_attempts + 1 >= ${MAX_LOCK_ATTEMPTS} THEN COALESCE(revoked_at, now())
+                WHEN lock_failed_attempts + 1 >= ${MAX_LOCK_ATTEMPTS}::int THEN COALESCE(revoked_at, now())
                 ELSE revoked_at
               END
           WHERE id = ${sid}::uuid AND user_id = ${uid}::uuid AND revoked_at IS NULL
@@ -152,15 +148,13 @@ export const POST = withEncryptedApi(
       return recordFailure();
     }
 
-    // action === "unlock": NEVER allow unverified client self-registration of dek_proof_hash.
-    if (!user.dekProofHash) {
-      throw new ApiError(
-        "该历史账号尚未完成离线持钥摘要迁移，请管理员运行 pnpm db:migrate-proof 后再解锁",
-        403
-      );
+    // action === "unlock": strictly require current `v2s:` stored proof format;
+    // reject malformed/corrupted stored proof cleanly without leaking internal details.
+    if (!isCurrentStoredDekProofFormat(user.dekProofHash)) {
+      throw new ApiError("账号安全凭证异常，请重新登录或联系管理员处理", 403);
     }
 
-    if (!constantTimeMatch(parsed.data.dekProof, user.dekProofHash)) {
+    if (!verifyStoredDekProof(parsed.data.dekProof, user.dekProofHash)) {
       return recordFailure();
     }
 

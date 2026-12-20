@@ -8,6 +8,7 @@ import {
   AlertTriangle,
   BellRing,
   CheckCircle2,
+  Dices,
   KeyRound,
   Lock,
   ShieldAlert,
@@ -15,11 +16,13 @@ import {
 } from "lucide-react";
 import { useToast } from "@/components/providers/ToastProvider";
 import { securePost } from "@/lib/api-client";
-import { bytesToBase64, randomBytes } from "@/lib/crypto/encoding";
+import { generateArchivePassword } from "@/lib/crypto/file-crypto";
 import {
   computeDekProof,
   deriveKEK,
   generateRawDEK,
+  generateVersionedVaultSalt,
+  verifyRotatedVaultMaterial,
   wrapBytesWithKEK,
   wrapDEKWithAdminPublicKey,
 } from "@/lib/crypto/vault";
@@ -90,8 +93,12 @@ export default function RegisterPage() {
       showToast("两次输入的登录密码不一致", "error");
       return;
     }
-    if (vaultKey.length < 6) {
-      showToast("个人数据密钥至少 6 位", "error");
+    if (vaultKey.length < 10) {
+      showToast("个人数据密钥至少 10 位，建议使用随机大小写字母与数字组合", "error");
+      return;
+    }
+    if (vaultKey === password) {
+      showToast("个人数据密钥不得与登录密码相同", "error");
       return;
     }
     if (vaultKey !== confirmVaultKey) {
@@ -109,15 +116,31 @@ export default function RegisterPage() {
 
     setSubmitting(true);
     try {
-      // Client-side Dual-Key Envelope Key Generation (Personal Vault Key never leaves browser!)
-      const vaultSalt = bytesToBase64(randomBytes(16));
+      // Client-side Dual-Key Envelope Key Generation with OWASP v2 PBKDF2-SHA256 600,000 iterations
+      const vaultSalt = generateVersionedVaultSalt();
       const userKek = await deriveKEK(vaultKey, vaultSalt);
       const rawDek = generateRawDEK();
-      const [dekWrappedUser, dekWrappedAdmin, dekProofHash] = await Promise.all([
-        wrapBytesWithKEK(rawDek, userKek),
-        wrapDEKWithAdminPublicKey(rawDek, adminPublicKey),
-        computeDekProof(rawDek),
-      ]);
+      let dekWrappedUser: string;
+      let dekWrappedAdmin: string;
+      let dekProofHash: string;
+      try {
+        [dekWrappedUser, dekWrappedAdmin, dekProofHash] = await Promise.all([
+          wrapBytesWithKEK(rawDek, userKek),
+          wrapDEKWithAdminPublicKey(rawDek, adminPublicKey),
+          computeDekProof(rawDek, vaultSalt),
+        ]);
+
+        // Pre-submit local cryptographic self-verification before sending registration payload
+        await verifyRotatedVaultMaterial({
+          newVaultKey: vaultKey,
+          newVaultSalt: vaultSalt,
+          expectedRawDek: rawDek,
+          newDekWrappedUser: dekWrappedUser,
+          newDekProof: dekProofHash,
+        });
+      } finally {
+        rawDek.fill(0);
+      }
 
       await securePost("/api/auth/register", {
         username: username.trim(),
@@ -241,11 +264,35 @@ export default function RegisterPage() {
             </div>
 
             <div className="rounded-2xl bg-[#FF9500]/10 p-3 text-xs text-[#C46B00] dark:text-[#FF9F0A]">
-              <div className="flex items-start gap-2">
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-                <span>
-                  <strong>个人数据密钥（Vault Key）</strong>用于加密你在数据库中的所有便签、网址密码和文件信息，请务必牢记且建议与登录密码不同！
-                </span>
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>
+                    <strong>个人数据密钥（Vault Key）</strong>用于派生加密密钥保护所有便签、网址与文件。请勿使用生日或常用词，强烈建议使用随机密钥并妥善存入密码管理器！
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const randKey = generateArchivePassword(16);
+                    setVaultKey(randKey);
+                    setConfirmVaultKey(randKey);
+                    await navigator.clipboard
+                      .writeText(randKey)
+                      .then(() =>
+                        showToast(
+                          "已生成 16 位随机个人密钥并复制到剪贴板，请立即妥善保存",
+                          "success"
+                        )
+                      )
+                      .catch(() =>
+                        showToast("已生成 16 位随机个人密钥，请妥善记录", "info")
+                      );
+                  }}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-[#FF9500]/18 px-2.5 py-1.5 text-[11px] font-semibold text-[#A85600] transition hover:bg-[#FF9500]/28 dark:text-[#FFB340]"
+                >
+                  <Dices className="h-3.5 w-3.5" /> 随机生成
+                </button>
               </div>
             </div>
 
@@ -255,7 +302,7 @@ export default function RegisterPage() {
                   htmlFor="reg-vault-key"
                   className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]"
                 >
-                  个人数据密钥（≥6位）
+                  个人数据密钥（≥10位，建议 12 位+随机）
                 </label>
                 <div className="relative">
                   <KeyRound className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ios-subtext)]" />

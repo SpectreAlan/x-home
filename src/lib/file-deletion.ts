@@ -112,7 +112,7 @@ export async function claimAndDeleteExpiredFilesWithOutbox(
             AND expires_at IS NOT NULL
             AND expires_at <= now()
           ORDER BY expires_at ASC
-          LIMIT ${batchLimit}
+          LIMIT ${batchLimit}::int
           FOR UPDATE SKIP LOCKED
         ),
         deleted AS (
@@ -157,7 +157,7 @@ export async function claimAndDeleteExpiredFilesWithOutbox(
             AND expires_at IS NOT NULL
             AND expires_at <= now()
           ORDER BY expires_at ASC
-          LIMIT ${batchLimit}
+          LIMIT ${batchLimit}::int
           FOR UPDATE SKIP LOCKED
         ),
         deleted AS (

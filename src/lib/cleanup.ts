@@ -115,7 +115,7 @@ export async function cleanupExpiredRecords(
         DELETE FROM upload_chunks
         WHERE id = ${chunk.id}::uuid
           AND status = 'finalizing'
-          AND claim_token IS NOT DISTINCT FROM ${chunk.claimToken}
+          AND claim_token IS NOT DISTINCT FROM ${chunk.claimToken}::text
           AND lease_expires_at < now()
           AND EXISTS (SELECT 1 FROM files WHERE id = ${normFileId}::uuid)
         RETURNING id
@@ -128,7 +128,7 @@ export async function cleanupExpiredRecords(
             lease_expires_at = ${nextLeaseIso}::timestamptz
         WHERE id = ${chunk.id}::uuid
           AND status = ${chunk.status}
-          AND claim_token IS NOT DISTINCT FROM ${chunk.claimToken}
+          AND claim_token IS NOT DISTINCT FROM ${chunk.claimToken}::text
           AND lease_expires_at < now()
           AND NOT EXISTS (SELECT 1 FROM files WHERE id = ${normFileId}::uuid)
         RETURNING id
@@ -361,7 +361,7 @@ export async function cleanupExpiredRecords(
             last_checked_at = now()
         WHERE id IN (
           SELECT id FROM pending_storage_deletions
-          WHERE attempts < ${MAX_DELETION_RETRY_ATTEMPTS}
+          WHERE attempts < ${MAX_DELETION_RETRY_ATTEMPTS}::int
             AND next_retry_at <= now()
             AND (lease_expires_at IS NULL OR lease_expires_at < now())
           ORDER BY next_retry_at ASC

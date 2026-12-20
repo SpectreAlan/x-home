@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { getNeonSql } from "@/db";
 import { ApiError, withEncryptedApi } from "@/lib/api-wrapper";
 import { getSystemPublicConfig } from "@/lib/bootstrap";
 import { sha256Hex } from "@/lib/crypto/server-crypto";
@@ -30,7 +31,29 @@ export const POST = withEncryptedApi(
     const keyHash = sha256Hex(parsed.data.pushdeerKey);
 
     if (session) {
-      // Authenticated user updating PushDeer binding in settings
+      // Never allow a locked or auto-lock-expired session to bypass the lock gate via test-pushdeer!
+      if (session.isLocked) {
+        throw new ApiError("当前会话处于锁定状态，请先输入个人密钥解锁", 423);
+      }
+      if (session.autoLockEnabled) {
+        const idleMs = Date.now() - session.lastSeenAt.getTime();
+        if (idleMs > Math.max(1, session.autoLockMinutes) * 60_000) {
+          const neonSql = getNeonSql();
+          await neonSql.transaction((tx) => [
+            tx`SELECT pg_advisory_xact_lock(hashtext(${`user-sec:${session.uid}`}))`,
+            tx`
+              UPDATE sessions
+              SET is_locked = true
+              WHERE id = ${session.sid}::uuid
+                AND user_id = ${session.uid}::uuid
+                AND revoked_at IS NULL
+            `,
+          ]);
+          throw new ApiError("长时间无操作，当前会话已自动锁定", 423);
+        }
+      }
+
+      // Authenticated unlocked user updating PushDeer binding in settings
       const userLimit = await consumeRateLimit({
         key: `test-push-user:${session.uid}`,
         maxRequests: 5,

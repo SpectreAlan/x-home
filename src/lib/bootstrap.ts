@@ -2,18 +2,23 @@ import { eq } from "drizzle-orm";
 import { getDb, getNeonSql } from "@/db";
 import { systemConfig, users } from "@/db/schema";
 import { syncDatabaseSchema } from "@/db/sync";
-import { bytesToBase64, randomBytes } from "./crypto/encoding";
-import { encryptWithServerKey, hashPasswordAsync } from "./crypto/server-crypto";
+import {
+  encryptWithServerKey,
+  hashDekProofForStorage,
+  hashPasswordAsync,
+} from "./crypto/server-crypto";
 import {
   computeDekProof,
   deriveKEK,
   generateAdminRSAKeyPair,
   generateRawDEK,
+  generateVersionedVaultSalt,
   wrapBytesWithKEK,
   wrapDEKWithAdminPublicKey,
 } from "./crypto/vault";
 
 let initializedPromise: Promise<void> | null = null;
+let warnedResidualInitSecrets = false;
 
 export const CONFIG_KEY_REG_ENABLED = "registration_enabled";
 export const CONFIG_KEY_ADMIN_PUBKEY = "admin_public_key";
@@ -126,6 +131,19 @@ async function runBootstrap(): Promise<void> {
     if (!existingPubKey[0]?.value) {
       throw new Error("初始化校验失败：缺少管理员加密公钥配置");
     }
+    if (!warnedResidualInitSecrets) {
+      const residualVars = [
+        "ADMIN_INIT_PASSWORD",
+        "ADMIN_INIT_VAULT_KEY",
+        "ADMIN_INIT_PUSHKEY",
+      ].filter((name) => Boolean(process.env[name]?.trim()));
+      if (residualVars.length > 0) {
+        warnedResidualInitSecrets = true;
+        console.warn(
+          `[xhome-security] 管理员账号已完成初始化，但运行环境中仍留存初始秘密变量 (${residualVars.join(", ")})。请先离线备份凭证，然后从运行环境移除上述变量以降低泄露风险。`
+        );
+      }
+    }
     return;
   }
 
@@ -141,23 +159,35 @@ async function runBootstrap(): Promise<void> {
   const { publicKeySpkiBase64, privateKeyPkcs8Bytes } =
     await generateAdminRSAKeyPair();
 
-  const vaultSalt = bytesToBase64(randomBytes(16));
+  const vaultSalt = generateVersionedVaultSalt();
   const adminKek = await deriveKEK(creds.vaultKey, vaultSalt);
   const rawDek = generateRawDEK();
 
-  const [
-    dekWrappedUser,
-    dekWrappedAdmin,
-    adminPrivateKeyEnc,
-    dekProofHash,
-    passwordHash,
-  ] = await Promise.all([
-    wrapBytesWithKEK(rawDek, adminKek),
-    wrapDEKWithAdminPublicKey(rawDek, publicKeySpkiBase64),
-    wrapBytesWithKEK(privateKeyPkcs8Bytes, adminKek),
-    computeDekProof(rawDek),
-    hashPasswordAsync(creds.password),
-  ]);
+  let dekWrappedUser: string;
+  let dekWrappedAdmin: string;
+  let adminPrivateKeyEnc: string;
+  let rawDekProof: string;
+  let passwordHash: string;
+
+  try {
+    [
+      dekWrappedUser,
+      dekWrappedAdmin,
+      adminPrivateKeyEnc,
+      rawDekProof,
+      passwordHash,
+    ] = await Promise.all([
+      wrapBytesWithKEK(rawDek, adminKek),
+      wrapDEKWithAdminPublicKey(rawDek, publicKeySpkiBase64),
+      wrapBytesWithKEK(privateKeyPkcs8Bytes, adminKek),
+      computeDekProof(rawDek, vaultSalt),
+      hashPasswordAsync(creds.password),
+    ]);
+  } finally {
+    rawDek.fill(0);
+    privateKeyPkcs8Bytes.fill(0);
+  }
+  const dekProofHash = hashDekProofForStorage(rawDekProof);
 
   const pushdeerKeyEnc = encryptWithServerKey(creds.pushKey);
 

@@ -58,6 +58,7 @@ export function AntiDebugGuard() {
           interval: 800,
           ondevtoolopen: () => {
             try {
+              window.dispatchEvent(new Event("xhome:anti-debug-lock"));
               sessionStorage.clear();
             } catch {
               // ignore

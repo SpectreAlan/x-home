@@ -205,31 +205,31 @@ export async function consumeSharedIngressLimit(params: {
     tx`
       WITH g AS (
         SELECT count, window_ends_at FROM rate_limits
-        WHERE key = ${globalKey} AND window_ends_at > now()
+        WHERE key = ${globalKey}::text AND window_ends_at > now()
       ),
       p AS (
         SELECT count, window_ends_at FROM rate_limits
-        WHERE key = ${params.ipKey} AND window_ends_at > now()
+        WHERE key = ${params.ipKey}::text AND window_ends_at > now()
       ),
       decision AS (
         SELECT
-          coalesce((SELECT count FROM p), 0) AS ip_cnt,
+          coalesce((SELECT count FROM p), 0)::int AS ip_cnt,
           (SELECT window_ends_at FROM p) AS ip_ends,
-          coalesce((SELECT count FROM g), 0) AS gl_cnt,
+          coalesce((SELECT count FROM g), 0)::int AS gl_cnt,
           (SELECT window_ends_at FROM g) AS gl_ends,
           CASE
-            WHEN coalesce((SELECT count FROM g), 0) >= ${elevatedGlobalThreshold}
-              THEN ${tightenedPerIp}
-            ELSE ${params.maxPerIp}
+            WHEN coalesce((SELECT count FROM g), 0)::int >= ${elevatedGlobalThreshold}::int
+              THEN ${tightenedPerIp}::int
+            ELSE ${params.maxPerIp}::int
           END AS eff_max_ip
       ),
       allow_flag AS (
-        SELECT (ip_cnt < eff_max_ip AND gl_cnt < ${params.maxGlobal}) AS ok
+        SELECT (ip_cnt < eff_max_ip AND gl_cnt < ${params.maxGlobal}::int) AS ok
         FROM decision
       ),
       up_ip AS (
         INSERT INTO rate_limits (key, count, window_ends_at)
-        SELECT ${params.ipKey}, 1, now() + (${params.windowSeconds} * interval '1 second')
+        SELECT ${params.ipKey}::text, 1, now() + (${params.windowSeconds}::int * interval '1 second')
         FROM allow_flag WHERE ok
         ON CONFLICT (key) DO UPDATE SET
           count = CASE
@@ -237,14 +237,14 @@ export async function consumeSharedIngressLimit(params: {
             ELSE rate_limits.count + 1
           END,
           window_ends_at = CASE
-            WHEN rate_limits.window_ends_at <= now() THEN now() + (${params.windowSeconds} * interval '1 second')
+            WHEN rate_limits.window_ends_at <= now() THEN now() + (${params.windowSeconds}::int * interval '1 second')
             ELSE rate_limits.window_ends_at
           END
         RETURNING count, window_ends_at
       ),
       up_gl AS (
         INSERT INTO rate_limits (key, count, window_ends_at)
-        SELECT ${globalKey}, 1, now() + (${params.windowSeconds} * interval '1 second')
+        SELECT ${globalKey}::text, 1, now() + (${params.windowSeconds}::int * interval '1 second')
         FROM allow_flag WHERE ok
         ON CONFLICT (key) DO UPDATE SET
           count = CASE
@@ -252,7 +252,7 @@ export async function consumeSharedIngressLimit(params: {
             ELSE rate_limits.count + 1
           END,
           window_ends_at = CASE
-            WHEN rate_limits.window_ends_at <= now() THEN now() + (${params.windowSeconds} * interval '1 second')
+            WHEN rate_limits.window_ends_at <= now() THEN now() + (${params.windowSeconds}::int * interval '1 second')
             ELSE rate_limits.window_ends_at
           END
         RETURNING count, window_ends_at

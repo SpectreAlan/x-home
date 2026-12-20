@@ -272,11 +272,11 @@ export const POST = withEncryptedApi(
           SELECT
             ${targetId}::uuid,
             c.storage_path,
-            CASE WHEN c.storage_sha = 'pending' THEN ${RECONCILE_SHA_SENTINEL} ELSE c.storage_sha END,
+            CASE WHEN c.storage_sha = 'pending' THEN ${RECONCILE_SHA_SENTINEL}::text ELSE c.storage_sha END,
             0,
-            CASE WHEN c.storage_sha = 'pending' THEN NULL ELSE ${claimToken} END,
-            CASE WHEN c.storage_sha = 'pending' THEN NULL ELSE now() + interval '2 minutes' END,
-            CASE WHEN c.storage_sha = 'pending' THEN 'Pending remote reconciliation during account deletion' ELSE NULL END,
+            CASE WHEN c.storage_sha = 'pending' THEN NULL::text ELSE ${claimToken}::text END,
+            CASE WHEN c.storage_sha = 'pending' THEN NULL::timestamptz ELSE now() + interval '2 minutes' END,
+            CASE WHEN c.storage_sha = 'pending' THEN 'Pending remote reconciliation during account deletion'::text ELSE NULL::text END,
             CASE WHEN c.storage_sha = 'pending' THEN now() + interval '2 minutes' ELSE now() END
           FROM upload_chunks c
           WHERE c.user_id = ${targetId}::uuid

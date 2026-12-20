@@ -1,5 +1,10 @@
 import { neon } from "@neondatabase/serverless";
 
+/**
+ * Creates the complete current xHome PostgreSQL schema idempotently on a fresh empty database.
+ * Historical column-migration ALTER statements are intentionally omitted — always initialize
+ * on an empty database using the current schema.
+ */
 export async function syncDatabaseSchema(): Promise<void> {
   const url = process.env.DATABASE_URL || process.env.POSTGRES_URL;
   if (!url) {
@@ -26,25 +31,16 @@ export async function syncDatabaseSchema(): Promise<void> {
       dek_wrapped_admin text NOT NULL,
       admin_private_key_enc text,
       pushdeer_key_enc text NOT NULL,
-      dek_proof_hash text,
+      dek_proof_hash text NOT NULL,
+      credential_version integer DEFAULT 1 NOT NULL,
       auto_lock_enabled boolean DEFAULT false NOT NULL,
       auto_lock_minutes integer DEFAULT 5 NOT NULL,
-      is_locked boolean DEFAULT false NOT NULL,
-      lock_failed_attempts integer DEFAULT 0 NOT NULL,
       is_active boolean DEFAULT true NOT NULL,
       deleting_at timestamptz,
       created_at timestamptz DEFAULT now() NOT NULL,
       last_login_at timestamptz
     )
   `;
-
-  await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS dek_proof_hash text`;
-  await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS credential_version integer DEFAULT 1 NOT NULL`;
-  await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS auto_lock_enabled boolean DEFAULT false NOT NULL`;
-  await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS auto_lock_minutes integer DEFAULT 5 NOT NULL`;
-  await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS is_locked boolean DEFAULT false NOT NULL`;
-  await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS lock_failed_attempts integer DEFAULT 0 NOT NULL`;
-  await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS deleting_at timestamptz`;
 
   await sql`
     CREATE TABLE IF NOT EXISTS sessions (
@@ -59,7 +55,6 @@ export async function syncDatabaseSchema(): Promise<void> {
       last_seen_at timestamptz DEFAULT now() NOT NULL
     )
   `;
-  await sql`ALTER TABLE sessions ADD COLUMN IF NOT EXISTS credential_version integer DEFAULT 1 NOT NULL`;
   await sql`CREATE INDEX IF NOT EXISTS sessions_user_idx ON sessions (user_id)`;
   await sql`CREATE INDEX IF NOT EXISTS sessions_expires_idx ON sessions (expires_at)`;
 
@@ -74,7 +69,6 @@ export async function syncDatabaseSchema(): Promise<void> {
       created_at timestamptz DEFAULT now() NOT NULL
     )
   `;
-  await sql`ALTER TABLE otp_challenges ADD COLUMN IF NOT EXISTS credential_version integer DEFAULT 1 NOT NULL`;
   await sql`CREATE INDEX IF NOT EXISTS otp_challenges_user_idx ON otp_challenges (user_id)`;
   await sql`CREATE INDEX IF NOT EXISTS otp_challenges_expires_idx ON otp_challenges (expires_at)`;
 
@@ -142,9 +136,6 @@ export async function syncDatabaseSchema(): Promise<void> {
       updated_at timestamptz DEFAULT now() NOT NULL
     )
   `;
-  await sql`ALTER TABLE files ADD COLUMN IF NOT EXISTS deleting_at timestamptz`;
-  await sql`ALTER TABLE files ADD COLUMN IF NOT EXISTS delete_claim_token text`;
-  await sql`ALTER TABLE files ADD COLUMN IF NOT EXISTS delete_lease_expires_at timestamptz`;
   await sql`CREATE INDEX IF NOT EXISTS files_user_idx ON files (user_id)`;
   await sql`CREATE INDEX IF NOT EXISTS files_expires_idx ON files (expires_at)`;
 
@@ -166,10 +157,6 @@ export async function syncDatabaseSchema(): Promise<void> {
       created_at timestamptz DEFAULT now() NOT NULL
     )
   `;
-  await sql`ALTER TABLE upload_chunks ADD COLUMN IF NOT EXISTS status text DEFAULT 'uploading' NOT NULL`;
-  await sql`ALTER TABLE upload_chunks ADD COLUMN IF NOT EXISTS claim_token text`;
-  await sql`ALTER TABLE upload_chunks ADD COLUMN IF NOT EXISTS lease_expires_at timestamptz`;
-  await sql`ALTER TABLE upload_chunks ADD COLUMN IF NOT EXISTS reconcile_checks integer DEFAULT 0 NOT NULL`;
   await sql`CREATE UNIQUE INDEX IF NOT EXISTS upload_chunks_file_idx_uniq ON upload_chunks (user_id, file_id, chunk_index)`;
   await sql`CREATE INDEX IF NOT EXISTS upload_chunks_expires_idx ON upload_chunks (expires_at)`;
 
@@ -189,11 +176,6 @@ export async function syncDatabaseSchema(): Promise<void> {
       created_at timestamptz DEFAULT now() NOT NULL
     )
   `;
-  await sql`ALTER TABLE pending_storage_deletions ADD COLUMN IF NOT EXISTS owner_user_id uuid`;
-  await sql`ALTER TABLE pending_storage_deletions ADD COLUMN IF NOT EXISTS not_found_checks integer DEFAULT 0 NOT NULL`;
-  await sql`ALTER TABLE pending_storage_deletions ADD COLUMN IF NOT EXISTS claim_token text`;
-  await sql`ALTER TABLE pending_storage_deletions ADD COLUMN IF NOT EXISTS lease_expires_at timestamptz`;
-  await sql`ALTER TABLE pending_storage_deletions ADD COLUMN IF NOT EXISTS last_checked_at timestamptz`;
   await sql`CREATE INDEX IF NOT EXISTS pending_deletions_retry_idx ON pending_storage_deletions (next_retry_at)`;
   await sql`CREATE INDEX IF NOT EXISTS pending_deletions_owner_idx ON pending_storage_deletions (owner_user_id)`;
 }

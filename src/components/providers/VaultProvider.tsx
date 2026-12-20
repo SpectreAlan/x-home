@@ -11,23 +11,18 @@ import React, {
 import { usePathname } from "next/navigation";
 import { useToast } from "@/components/providers/ToastProvider";
 import { ClientApiError, securePost } from "@/lib/api-client";
-import { bytesToBase64, randomBytes } from "@/lib/crypto/encoding";
 import {
   computeDekProof,
   deriveKEK,
+  generateVersionedVaultSalt,
   importAdminPrivateKey,
   importDEK,
   unwrapBytesWithKEK,
   unwrapDEKWithAdminPrivateKey,
+  verifyRotatedVaultMaterial,
   wrapBytesWithKEK,
 } from "@/lib/crypto/vault";
 import type { UserProfile } from "@/lib/types";
-
-const LEGACY_STORAGE_KEYS = [
-  "xhome_v1_dek",
-  "xhome_v1_admin_priv",
-  "xhome_v1_uid",
-];
 
 const HEARTBEAT_MIN_INTERVAL_MS = 60_000;
 
@@ -73,17 +68,6 @@ const VaultContext = createContext<VaultContextValue | null>(null);
 
 const PUBLIC_PATHS = ["/login", "/register"];
 
-function purgeLegacyBrowserStorage() {
-  try {
-    for (const key of LEGACY_STORAGE_KEYS) {
-      sessionStorage.removeItem(key);
-      localStorage.removeItem(key);
-    }
-  } catch {
-    // ignore
-  }
-}
-
 export function VaultProvider({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const { showToast } = useToast();
@@ -113,11 +97,6 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
     dekRef.current = null;
     setDek(null);
     setAdminPrivateKey(null);
-    purgeLegacyBrowserStorage();
-  }, []);
-
-  useEffect(() => {
-    purgeLegacyBrowserStorage();
   }, []);
 
   const refreshProfile = useCallback(async (): Promise<UserProfile | null> => {
@@ -183,11 +162,18 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
         window.location.replace("/login");
       }
     };
+    const onAntiDebugLock = () => {
+      clearMemoryVault();
+      setUser((prev) => (prev ? { ...prev, isLocked: true } : prev));
+      securePost("/api/auth/lock-state", { action: "lock" }).catch(() => {});
+    };
     window.addEventListener("xhome:server-locked", onServerLocked);
     window.addEventListener("xhome:session-revoked", onSessionRevoked);
+    window.addEventListener("xhome:anti-debug-lock", onAntiDebugLock);
     return () => {
       window.removeEventListener("xhome:server-locked", onServerLocked);
       window.removeEventListener("xhome:session-revoked", onSessionRevoked);
+      window.removeEventListener("xhome:anti-debug-lock", onAntiDebugLock);
     };
   }, [clearMemoryVault, refreshProfile, showToast]);
 
@@ -383,7 +369,7 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
           }
         }
 
-        const dekProof = await computeDekProof(rawDek);
+        const dekProof = await computeDekProof(rawDek, profile.vaultSalt);
         const unlockRes = await securePost<{
           unlocked: boolean;
           loggedOut?: boolean;
@@ -402,7 +388,24 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
             window.location.replace("/login");
             return;
           }
-          throw new Error("服务端解锁校验未通过，请重试");
+          if (typeof unlockRes.failedAttempts === "number") {
+            setUser((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    isLocked: true,
+                    lockFailedAttempts: unlockRes.failedAttempts!,
+                  }
+                : prev
+            );
+          }
+          const remainingText =
+            typeof unlockRes.remaining === "number"
+              ? `（剩余 ${unlockRes.remaining} 次机会）`
+              : "";
+          throw new Error(
+            `服务端解锁校验未通过${remainingText}，请重试、重新登录或联系管理员处理`
+          );
         }
 
         const unlockedProfile: UserProfile = {
@@ -469,7 +472,7 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
         } catch {
           throw new Error("当前个人数据密钥不正确");
         }
-        const dekProof = await computeDekProof(rawDek);
+        const dekProof = await computeDekProof(rawDek, user.vaultSalt);
         await securePost("/api/auth/update-settings", {
           action: "update-pushdeer",
           currentPassword: params.currentPassword,
@@ -492,8 +495,16 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
       if (!user) {
         throw new Error("未获取到当前账号信息");
       }
-      if (params.newVaultKey.length < 6) {
-        throw new Error("新的个人数据密钥至少需要 6 位");
+      const minLen = user.role === "admin" ? 12 : 10;
+      if (params.newVaultKey.length < minLen) {
+        throw new Error(
+          user.role === "admin"
+            ? "管理员个人数据密钥至少需要 12 位"
+            : "新的个人数据密钥至少需要 10 位"
+        );
+      }
+      if (params.newVaultKey === params.currentPassword) {
+        throw new Error("个人数据密钥不得与登录密码相同");
       }
 
       const oldKek = await deriveKEK(params.currentVaultKey, user.vaultSalt);
@@ -518,16 +529,30 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
           }
         }
 
-        const newVaultSalt = bytesToBase64(randomBytes(16));
+        // Upgrade KDF to versioned OWASP PBKDF2-SHA256 600,000 iterations AND rotate unlock proof!
+        const newVaultSalt = generateVersionedVaultSalt();
         const newKek = await deriveKEK(params.newVaultKey, newVaultSalt);
-        const [newDekWrappedUser, newAdminPrivateKeyEnc, dekProof] =
+        const [newDekWrappedUser, newAdminPrivateKeyEnc, dekProof, newDekProof] =
           await Promise.all([
             wrapBytesWithKEK(rawDek, newKek),
             adminPrivBytes
               ? wrapBytesWithKEK(adminPrivBytes, newKek)
               : Promise.resolve(null),
-            computeDekProof(rawDek),
+            computeDekProof(rawDek, user.vaultSalt),
+            computeDekProof(rawDek, newVaultSalt),
           ]);
+
+        // Pre-submit local cryptographic self-verification: re-derive KEK from newVaultKey + newVaultSalt,
+        // unwrap new DEK (+ admin RSA private key), verify exact byte equality & recomputed proof BEFORE touching DB!
+        await verifyRotatedVaultMaterial({
+          newVaultKey: params.newVaultKey,
+          newVaultSalt,
+          expectedRawDek: rawDek,
+          newDekWrappedUser,
+          newDekProof,
+          expectedAdminPrivBytes: adminPrivBytes,
+          newAdminPrivateKeyEnc,
+        });
 
         const res = await securePost<{
           vaultSalt: string;
@@ -537,6 +562,7 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
           action: "update-vault-key",
           currentPassword: params.currentPassword,
           dekProof,
+          newDekProof,
           vaultSalt: newVaultSalt,
           dekWrappedUser: newDekWrappedUser,
           adminPrivateKeyEnc: newAdminPrivateKeyEnc,

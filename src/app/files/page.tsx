@@ -4,13 +4,17 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { motion } from "framer-motion";
 import {
   Archive,
+  Copy,
   Download,
+  Eye,
+  EyeOff,
   FileLock2,
   FolderArchive,
   KeyRound,
   Pencil,
   Pin,
   Plus,
+  RefreshCw,
   Search,
   Trash2,
   UploadCloud,
@@ -21,6 +25,11 @@ import { useVault } from "@/components/providers/VaultProvider";
 import { IosModal } from "@/components/ui/IosModal";
 import { IosSwitch } from "@/components/ui/IosSwitch";
 import { TtlBadge, TtlSelector } from "@/components/ui/TtlSelector";
+import {
+  ARCHIVE_PASSWORD_LENGTH,
+  OPAQUE_ZIP_ENTRY_NAME,
+  generateArchivePassword,
+} from "@/lib/crypto/file-crypto";
 import { computeExpiresAt, type TtlPreset } from "@/lib/ttl";
 import type { DecryptedFile } from "@/lib/types";
 import {
@@ -36,7 +45,7 @@ import {
 } from "@/lib/vault-service";
 
 export default function FilesPage() {
-  const { dek, isUnlocked } = useVault();
+  const { user, dek, isUnlocked } = useVault();
   const { showToast } = useToast();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -48,7 +57,7 @@ export default function FilesPage() {
   const [uploadOpen, setUploadOpen] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [archivePassword, setArchivePassword] = useState("");
-  const [confirmArchivePassword, setConfirmArchivePassword] = useState("");
+  const [showUploadPwd, setShowUploadPwd] = useState(false);
   const [note, setNote] = useState("");
   const [tagsText, setTagsText] = useState("");
   const [isPinned, setIsPinned] = useState(false);
@@ -72,6 +81,7 @@ export default function FilesPage() {
     null
   );
   const [downloadPwd, setDownloadPwd] = useState("");
+  const [showDownloadPwd, setShowDownloadPwd] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [dlStage, setDlStage] = useState("");
   const [dlPct, setDlPct] = useState(0);
@@ -80,14 +90,14 @@ export default function FilesPage() {
     if (!dek) return;
     setLoading(true);
     try {
-      const list = await fetchFiles(dek);
+      const list = await fetchFiles(dek, user?.id);
       setFiles(list);
     } catch (err) {
       showToast(err instanceof Error ? err.message : "加载文件失败", "error");
     } finally {
       setLoading(false);
     }
-  }, [dek, showToast]);
+  }, [dek, user?.id, showToast]);
 
   useEffect(() => {
     if (isUnlocked) loadFiles();
@@ -95,8 +105,8 @@ export default function FilesPage() {
 
   const openUploadModal = () => {
     setSelectedFile(null);
-    setArchivePassword("");
-    setConfirmArchivePassword("");
+    setArchivePassword(generateArchivePassword(ARCHIVE_PASSWORD_LENGTH));
+    setShowUploadPwd(false);
     setNote("");
     setTagsText("");
     setIsPinned(false);
@@ -105,6 +115,15 @@ export default function FilesPage() {
     setProgressText("");
     setProgressPct(0);
     setUploadOpen(true);
+  };
+
+  const copyArchivePassword = async (pwd: string) => {
+    try {
+      await navigator.clipboard.writeText(pwd);
+      showToast("已复制 12 位随机压缩包密码", "success");
+    } catch {
+      showToast("复制失败，请手动复制", "error");
+    }
   };
 
   const handleUpload = async (e: React.FormEvent) => {
@@ -118,14 +137,10 @@ export default function FilesPage() {
       showToast("单个文件不能超过 25 MB", "error");
       return;
     }
-    if (archivePassword.length < 4) {
-      showToast("压缩包密码至少 4 位字符", "error");
-      return;
-    }
-    if (archivePassword !== confirmArchivePassword) {
-      showToast("两次输入的压缩包密码不一致", "error");
-      return;
-    }
+    const effectivePwd =
+      archivePassword.length >= ARCHIVE_PASSWORD_LENGTH
+        ? archivePassword
+        : generateArchivePassword(ARCHIVE_PASSWORD_LENGTH);
 
     const expiresAt = computeExpiresAt(
       ttlPreset,
@@ -144,7 +159,7 @@ export default function FilesPage() {
       const created = await uploadEncryptedFile({
         dek,
         file: selectedFile,
-        archivePassword,
+        archivePassword: effectivePwd,
         note: note.trim(),
         tags: tagsText
           .split(/[,，\s]+/)
@@ -152,13 +167,14 @@ export default function FilesPage() {
           .filter(Boolean),
         isPinned,
         expiresAt,
+        ownerUserId: user?.id,
         onStage: (stage, pct) => {
           setProgressText(stage);
           setProgressPct(pct);
         },
       });
       setFiles((prev) => [created, ...prev]);
-      showToast("文件已压缩加密并备份至 GitHub 仓库", "success");
+      showToast("文件已使用 12 位随机密码加密并备份至 GitHub 仓库", "success");
       setUploadOpen(false);
     } catch (err) {
       showToast(err instanceof Error ? err.message : "上传失败", "error");
@@ -214,7 +230,7 @@ export default function FilesPage() {
             .map((t) => t.trim())
             .filter(Boolean),
         },
-        { isPinned: editPinned, expiresAt }
+        { isPinned: editPinned, expiresAt, ownerUserId: user?.id }
       );
       setFiles((prev) => prev.map((x) => (x.id === editing.id ? updated : x)));
       showToast("文件信息已更新", "success");
@@ -232,6 +248,7 @@ export default function FilesPage() {
       const updated = await updateFileMetadata(dek, f.id, f.data, {
         isPinned: !f.isPinned,
         expiresAt: f.expiresAt,
+        ownerUserId: user?.id,
       });
       setFiles((prev) => prev.map((x) => (x.id === f.id ? updated : x)));
       showToast(updated.isPinned ? "已置顶到首页常用区" : "已取消置顶", "info");
@@ -260,7 +277,8 @@ export default function FilesPage() {
   const handleDecryptDownload = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!downloadingFile) return;
-    if (!downloadPwd) {
+    const pwdToUse = downloadingFile.data.archivePassword || downloadPwd;
+    if (!pwdToUse) {
       showToast("请输入该文件的压缩包密码", "error");
       return;
     }
@@ -269,16 +287,21 @@ export default function FilesPage() {
       const res = await downloadAndDecryptFile({
         fileId: downloadingFile.id,
         chunkCount: downloadingFile.chunkCount,
-        archivePassword: downloadPwd,
+        archivePassword: pwdToUse,
         onProgress: (stage, pct) => {
           setDlStage(stage);
           setDlPct(pct);
         },
       });
-      triggerBrowserDownload(res.blob, res.filename || downloadingFile.data.originalName);
+      const outFilename =
+        res.filename && res.filename !== OPAQUE_ZIP_ENTRY_NAME
+          ? res.filename
+          : downloadingFile.data.originalName;
+      triggerBrowserDownload(res.blob, outFilename);
       showToast("解密成功，已开始保存文件", "success");
       setDownloadingFile(null);
       setDownloadPwd("");
+      setShowDownloadPwd(false);
     } catch (err) {
       showToast(err instanceof Error ? err.message : "解密下载失败", "error");
     } finally {
@@ -347,6 +370,7 @@ export default function FilesPage() {
           <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ios-subtext)]" />
           <input
             type="search"
+            aria-label="搜索加密文件"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="搜索文件名、备注或标签..."
@@ -364,13 +388,30 @@ export default function FilesPage() {
             ))}
           </div>
         ) : filtered.length === 0 ? (
-          <div className="ios-card flex flex-col items-center justify-center rounded-[24px] py-14 text-center">
-            <FolderArchive className="mb-3 h-10 w-10 text-[#34C759]/60" />
-            <p className="text-sm font-semibold">暂无加密备份文件</p>
-            <p className="mt-1 text-xs text-[var(--ios-subtext)]">
-              上传前会在本地打成 AES-256 加密压缩包，服务器与 GitHub 仓库均无法看到明文
-            </p>
-          </div>
+          files.length === 0 ? (
+            <div className="ios-card flex flex-col items-center justify-center rounded-[24px] py-14 text-center">
+              <FolderArchive className="mb-3 h-10 w-10 text-[#34C759]/60" />
+              <p className="text-sm font-semibold">暂无加密备份文件</p>
+              <p className="mt-1 text-xs text-[var(--ios-subtext)]">
+                上传前会自动生成 12 位随机密码并打成 AES-256 加密压缩包，服务器与 GitHub 仓库均无法看到明文和原文件名
+              </p>
+            </div>
+          ) : (
+            <div className="ios-card flex flex-col items-center justify-center rounded-[24px] py-14 text-center">
+              <Search className="mb-3 h-10 w-10 text-[#34C759]/60" />
+              <p className="text-sm font-semibold">未找到匹配的文件</p>
+              <p className="mt-1 text-xs text-[var(--ios-subtext)]">
+                当前搜索条件下没有符合的文件记录
+              </p>
+              <button
+                type="button"
+                onClick={() => setQuery("")}
+                className="mt-4 rounded-full bg-zinc-500/12 px-4 py-2 text-xs font-semibold text-[var(--ios-text)] transition hover:bg-zinc-500/20"
+              >
+                清除搜索
+              </button>
+            </div>
+          )
         ) : (
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {filtered.map((f) => (
@@ -402,6 +443,12 @@ export default function FilesPage() {
                     <button
                       type="button"
                       onClick={() => handleTogglePin(f)}
+                      title={f.isPinned ? "取消常用置顶" : "置顶到首页常用区"}
+                      aria-label={
+                        f.isPinned
+                          ? `取消置顶 ${f.data.originalName}`
+                          : `置顶 ${f.data.originalName}`
+                      }
                       className={`shrink-0 rounded-full p-1.5 transition ${
                         f.isPinned
                           ? "bg-[#FF9500]/15 text-[#FF9500]"
@@ -439,7 +486,8 @@ export default function FilesPage() {
                     type="button"
                     onClick={() => {
                       setDownloadingFile(f);
-                      setDownloadPwd("");
+                      setDownloadPwd(f.data.archivePassword || "");
+                      setShowDownloadPwd(false);
                       setDlStage("");
                       setDlPct(0);
                     }}
@@ -451,6 +499,8 @@ export default function FilesPage() {
                     <button
                       type="button"
                       onClick={() => openEditModal(f)}
+                      title="编辑文件备注与时效"
+                      aria-label={`编辑 ${f.data.originalName}`}
                       className="rounded-lg p-1.5 text-[var(--ios-subtext)] hover:bg-zinc-500/12 hover:text-[var(--ios-tint)]"
                     >
                       <Pencil className="h-3.5 w-3.5" />
@@ -458,6 +508,8 @@ export default function FilesPage() {
                     <button
                       type="button"
                       onClick={() => handleDelete(f)}
+                      title="删除文件"
+                      aria-label={`删除 ${f.data.originalName}`}
                       className="rounded-lg p-1.5 text-[var(--ios-subtext)] hover:bg-[#FF3B30]/12 hover:text-[#FF3B30]"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
@@ -506,34 +558,61 @@ export default function FilesPage() {
             />
           </div>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div>
-              <label className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]">
-                压缩包加密密码 * (≥4位)
+          <div className="space-y-2 rounded-2xl bg-[#34C759]/8 p-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="file-archive-password"
+                className="flex items-center gap-1.5 text-xs font-semibold text-[#248A3D] dark:text-[#30D158]"
+              >
+                <KeyRound className="h-3.5 w-3.5" />
+                压缩包随机强密码（12 位大小写字母+数字）
               </label>
-              <div className="relative">
-                <KeyRound className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ios-subtext)]" />
-                <input
-                  type="password"
-                  value={archivePassword}
-                  onChange={(e) => setArchivePassword(e.target.value)}
-                  placeholder="输入 ZIP 解压密码"
-                  className="ios-input w-full rounded-2xl py-2.5 pl-9 pr-3 text-sm"
-                />
-              </div>
+              <button
+                type="button"
+                disabled={uploading}
+                onClick={() =>
+                  setArchivePassword(
+                    generateArchivePassword(ARCHIVE_PASSWORD_LENGTH)
+                  )
+                }
+                className="inline-flex items-center gap-1 text-xs font-medium text-[var(--ios-tint)] hover:underline disabled:opacity-50"
+              >
+                <RefreshCw className="h-3 w-3" /> 重新生成
+              </button>
             </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]">
-                确认压缩包密码 *
-              </label>
+            <div className="flex items-center gap-2">
               <input
-                type="password"
-                value={confirmArchivePassword}
-                onChange={(e) => setConfirmArchivePassword(e.target.value)}
-                placeholder="再次输入密码"
-                className="ios-input w-full rounded-2xl px-3.5 py-2.5 text-sm"
+                id="file-archive-password"
+                name="archivePassword"
+                type={showUploadPwd ? "text" : "password"}
+                readOnly
+                value={archivePassword}
+                className="ios-input flex-1 rounded-xl px-3.5 py-2 font-mono text-sm tracking-wider"
               />
+              <button
+                type="button"
+                aria-label={showUploadPwd ? "隐藏压缩包密码" : "显示压缩包密码"}
+                onClick={() => setShowUploadPwd((s) => !s)}
+                className="rounded-xl bg-zinc-500/12 p-2 text-[var(--ios-subtext)] transition hover:bg-zinc-500/20"
+              >
+                {showUploadPwd ? (
+                  <EyeOff className="h-4 w-4" />
+                ) : (
+                  <Eye className="h-4 w-4" />
+                )}
+              </button>
+              <button
+                type="button"
+                aria-label="复制压缩包密码"
+                onClick={() => void copyArchivePassword(archivePassword)}
+                className="rounded-xl bg-zinc-500/12 p-2 text-[var(--ios-subtext)] transition hover:bg-zinc-500/20"
+              >
+                <Copy className="h-4 w-4" />
+              </button>
             </div>
+            <p className="text-[11px] leading-relaxed text-[var(--ios-subtext)]">
+              每次上传自动生成独立 12 位随机密码并随文件索引端到端加密存入个人保险库；ZIP 内部文件名已匿名化为 <code className="font-mono">payload.bin</code>，GitHub 侧无法看到原文件名。
+            </p>
           </div>
 
           <div>
@@ -676,19 +755,68 @@ export default function FilesPage() {
         subtitle={downloadingFile?.data.originalName}
       >
         <form onSubmit={handleDecryptDownload} className="space-y-4">
-          <div>
-            <label className="mb-1.5 block text-xs font-medium text-[var(--ios-subtext)]">
-              请输入上传时设置的压缩包密码
-            </label>
-            <input
-              type="password"
-              value={downloadPwd}
-              onChange={(e) => setDownloadPwd(e.target.value)}
-              placeholder="输入 AES-256 ZIP 解压密码"
-              autoFocus
-              className="ios-input w-full rounded-2xl px-4 py-3 text-sm"
-            />
-          </div>
+          {downloadingFile?.data.archivePassword ? (
+            <div className="space-y-2 rounded-2xl bg-zinc-500/8 p-3.5">
+              <label
+                htmlFor="file-stored-password"
+                className="block text-xs font-medium text-[var(--ios-subtext)]"
+              >
+                该文件已使用 12 位随机强密码加密（已从你的保险库自动解密读取）
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  id="file-stored-password"
+                  type={showDownloadPwd ? "text" : "password"}
+                  readOnly
+                  value={downloadingFile.data.archivePassword}
+                  className="ios-input flex-1 rounded-xl px-3.5 py-2 font-mono text-sm tracking-wider"
+                />
+                <button
+                  type="button"
+                  aria-label={showDownloadPwd ? "隐藏密码" : "显示密码"}
+                  onClick={() => setShowDownloadPwd((s) => !s)}
+                  className="rounded-xl bg-zinc-500/12 p-2 text-[var(--ios-subtext)] hover:bg-zinc-500/20"
+                >
+                  {showDownloadPwd ? (
+                    <EyeOff className="h-4 w-4" />
+                  ) : (
+                    <Eye className="h-4 w-4" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  aria-label="复制 12 位解压密码"
+                  onClick={() =>
+                    void copyArchivePassword(
+                      downloadingFile.data.archivePassword!
+                    )
+                  }
+                  className="rounded-xl bg-zinc-500/12 p-2 text-[var(--ios-subtext)] hover:bg-zinc-500/20"
+                >
+                  <Copy className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div>
+              <label
+                htmlFor="file-download-password"
+                className="mb-1.5 block text-xs font-medium text-[var(--ios-subtext)]"
+              >
+                请输入上传时设置的压缩包密码（历史文件）
+              </label>
+              <input
+                id="file-download-password"
+                name="downloadPassword"
+                type="password"
+                value={downloadPwd}
+                onChange={(e) => setDownloadPwd(e.target.value)}
+                placeholder="输入 AES-256 ZIP 解压密码"
+                autoFocus
+                className="ios-input w-full rounded-2xl px-4 py-3 text-sm"
+              />
+            </div>
+          )}
 
           {downloading && (
             <div className="space-y-1.5 rounded-2xl bg-[#34C759]/10 p-3.5">

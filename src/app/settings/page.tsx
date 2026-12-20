@@ -5,6 +5,7 @@ import {
   BellRing,
   CheckCircle2,
   Clock,
+  Dices,
   KeyRound,
   Lock,
   LogOut,
@@ -20,6 +21,7 @@ import { useToast } from "@/components/providers/ToastProvider";
 import { useVault } from "@/components/providers/VaultProvider";
 import { IosSwitch } from "@/components/ui/IosSwitch";
 import { securePost } from "@/lib/api-client";
+import { generateArchivePassword } from "@/lib/crypto/file-crypto";
 
 const LOCK_TIMEOUT_PRESETS = [1, 3, 5, 15, 30, 60];
 
@@ -224,8 +226,18 @@ export default function SettingsPage() {
       showToast("请输入当前的个人数据密钥", "error");
       return;
     }
-    if (newVaultKey.length < 6) {
-      showToast("新的个人数据密钥至少需要 6 位", "error");
+    const minVaultKeyLen = user?.role === "admin" ? 12 : 10;
+    if (newVaultKey.length < minVaultKeyLen) {
+      showToast(
+        user?.role === "admin"
+          ? "管理员个人数据密钥至少需要 12 位"
+          : "新的个人数据密钥至少需要 10 位",
+        "error"
+      );
+      return;
+    }
+    if (newVaultKey === vkLoginPassword) {
+      showToast("个人数据密钥不得与登录密码相同", "error");
       return;
     }
     if (newVaultKey !== confirmNewVaultKey) {
@@ -666,19 +678,47 @@ export default function SettingsPage() {
             </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div>
-                <label
-                  htmlFor="settings-vk-new"
-                  className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]"
-                >
-                  新个人数据密钥（至少 6 位）
-                </label>
+                <div className="mb-1 flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="settings-vk-new"
+                    className="block text-xs font-medium text-[var(--ios-subtext)]"
+                  >
+                    新个人数据密钥（{user?.role === "admin" ? "≥12 位" : "≥10 位"}，60 万次 PBKDF2）
+                  </label>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const randKey = generateArchivePassword(16);
+                      setNewVaultKey(randKey);
+                      setConfirmNewVaultKey(randKey);
+                      await navigator.clipboard
+                        .writeText(randKey)
+                        .then(() =>
+                          showToast(
+                            "已生成 16 位随机强密钥并复制到剪贴板，请务必保存",
+                            "success"
+                          )
+                        )
+                        .catch(() =>
+                          showToast("已生成 16 位随机强密钥，请务必保存", "info")
+                        );
+                    }}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--ios-tint)] hover:underline"
+                  >
+                    <Dices className="h-3 w-3" /> 生成随机强密钥
+                  </button>
+                </div>
                 <input
                   id="settings-vk-new"
                   name="vaultKeyNew"
                   type="password"
                   value={newVaultKey}
                   onChange={(e) => setNewVaultKey(e.target.value)}
-                  placeholder="新个人数据密钥（至少 6 位）"
+                  placeholder={
+                    user?.role === "admin"
+                      ? "新个人数据密钥（至少 12 位）"
+                      : "新个人数据密钥（至少 10 位）"
+                  }
                   className="ios-input w-full rounded-2xl px-4 py-2.5 text-sm"
                 />
               </div>

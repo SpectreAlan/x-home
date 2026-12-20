@@ -48,9 +48,9 @@ export default function HomePage() {
     setLoading(true);
     try {
       const [n, b, f] = await Promise.all([
-        fetchNotes(dek),
-        fetchBookmarks(dek),
-        fetchFiles(dek),
+        fetchNotes(dek, user?.id),
+        fetchBookmarks(dek, user?.id),
+        fetchFiles(dek, user?.id),
       ]);
       setNotes(n);
       setBookmarks(b);
@@ -60,7 +60,7 @@ export default function HomePage() {
     } finally {
       setLoading(false);
     }
-  }, [dek, showToast]);
+  }, [dek, user?.id, showToast]);
 
   useEffect(() => {
     if (isUnlocked) {

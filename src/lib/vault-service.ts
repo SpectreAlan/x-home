@@ -3,10 +3,15 @@
 import { securePost } from "./api-client";
 import { base64ToBytes, bytesToBase64 } from "./crypto/encoding";
 import {
+  OPAQUE_ZIP_ENTRY_NAME,
   compressAndEncryptFile,
   decryptAndExtractFile,
 } from "./crypto/file-crypto";
-import { decryptPayload, encryptPayload } from "./crypto/vault";
+import {
+  decryptPayload,
+  encryptPayload,
+  type RecordAadContext,
+} from "./crypto/vault";
 import type {
   BookmarkPayload,
   DecryptedBookmark,
@@ -22,9 +27,21 @@ import type {
 const CHUNK_SIZE_BYTES = 2.2 * 1024 * 1024;
 export const MAX_UPLOAD_SIZE_BYTES = 25 * 1024 * 1024; // 25 MB
 
+function requireAad(
+  recordType: RecordAadContext["recordType"],
+  userId: string | undefined,
+  recordId: string
+): RecordAadContext {
+  if (!userId) {
+    throw new Error("缺少记录所属用户标识，无法完成 AAD 校验");
+  }
+  return { recordType, userId, recordId };
+}
+
 export async function decryptNotesList(
   rows: EncryptedRecordDto[],
-  dek: CryptoKey
+  dek: CryptoKey,
+  ownerUserId?: string
 ): Promise<DecryptedNote[]> {
   const results = await Promise.all(
     rows.map(async (r) => {
@@ -32,7 +49,8 @@ export async function decryptNotesList(
         const data = await decryptPayload<NotePayload>(
           dek,
           r.encryptedPayload,
-          r.iv
+          r.iv,
+          requireAad("note", ownerUserId, r.id)
         );
         return {
           id: r.id,
@@ -59,7 +77,8 @@ export async function decryptNotesList(
 
 export async function decryptBookmarksList(
   rows: EncryptedRecordDto[],
-  dek: CryptoKey
+  dek: CryptoKey,
+  ownerUserId?: string
 ): Promise<DecryptedBookmark[]> {
   return Promise.all(
     rows.map(async (r) => {
@@ -67,7 +86,8 @@ export async function decryptBookmarksList(
         const data = await decryptPayload<BookmarkPayload>(
           dek,
           r.encryptedPayload,
-          r.iv
+          r.iv,
+          requireAad("bookmark", ownerUserId, r.id)
         );
         return {
           id: r.id,
@@ -100,7 +120,8 @@ export async function decryptBookmarksList(
 
 export async function decryptFilesList(
   rows: EncryptedFileDto[],
-  dek: CryptoKey
+  dek: CryptoKey,
+  ownerUserId?: string
 ): Promise<DecryptedFile[]> {
   return Promise.all(
     rows.map(async (r) => {
@@ -108,7 +129,8 @@ export async function decryptFilesList(
         const data = await decryptPayload<FilePayload>(
           dek,
           r.encryptedPayload,
-          r.iv
+          r.iv,
+          requireAad("file", ownerUserId, r.id)
         );
         return {
           id: r.id,
@@ -147,23 +169,36 @@ export async function decryptFilesList(
 
 export async function fetchNotes(
   dek: CryptoKey,
+  ownerUserId?: string,
   targetUserId?: string
 ): Promise<DecryptedNote[]> {
   const res = await securePost<{ items: EncryptedRecordDto[] }>("/api/notes", {
     action: "list",
     targetUserId,
   });
-  return decryptNotesList(res.items, dek);
+  return decryptNotesList(res.items, dek, targetUserId || ownerUserId);
 }
 
 export async function createNote(
   dek: CryptoKey,
   payload: NotePayload,
-  opts: { isPinned: boolean; expiresAt: string | null; targetUserId?: string }
+  opts: {
+    isPinned: boolean;
+    expiresAt: string | null;
+    ownerUserId?: string;
+    targetUserId?: string;
+  }
 ): Promise<DecryptedNote> {
-  const enc = await encryptPayload(dek, payload);
+  const id = globalThis.crypto.randomUUID();
+  const aadUserId = opts.targetUserId || opts.ownerUserId;
+  const enc = await encryptPayload(
+    dek,
+    payload,
+    requireAad("note", aadUserId, id)
+  );
   const res = await securePost<{ item: EncryptedRecordDto }>("/api/notes", {
     action: "create",
+    id,
     targetUserId: opts.targetUserId,
     isPinned: opts.isPinned,
     encryptedPayload: enc.ciphertext,
@@ -184,9 +219,19 @@ export async function updateNote(
   dek: CryptoKey,
   id: string,
   payload: NotePayload,
-  opts: { isPinned: boolean; expiresAt: string | null; targetUserId?: string }
+  opts: {
+    isPinned: boolean;
+    expiresAt: string | null;
+    ownerUserId?: string;
+    targetUserId?: string;
+  }
 ): Promise<DecryptedNote> {
-  const enc = await encryptPayload(dek, payload);
+  const aadUserId = opts.targetUserId || opts.ownerUserId;
+  const enc = await encryptPayload(
+    dek,
+    payload,
+    requireAad("note", aadUserId, id)
+  );
   const res = await securePost<{ item: EncryptedRecordDto }>("/api/notes", {
     action: "update",
     id,
@@ -214,23 +259,36 @@ export async function deleteNote(id: string, targetUserId?: string) {
 
 export async function fetchBookmarks(
   dek: CryptoKey,
+  ownerUserId?: string,
   targetUserId?: string
 ): Promise<DecryptedBookmark[]> {
   const res = await securePost<{ items: EncryptedRecordDto[] }>(
     "/api/bookmarks",
     { action: "list", targetUserId }
   );
-  return decryptBookmarksList(res.items, dek);
+  return decryptBookmarksList(res.items, dek, targetUserId || ownerUserId);
 }
 
 export async function createBookmark(
   dek: CryptoKey,
   payload: BookmarkPayload,
-  opts: { isPinned: boolean; expiresAt: string | null; targetUserId?: string }
+  opts: {
+    isPinned: boolean;
+    expiresAt: string | null;
+    ownerUserId?: string;
+    targetUserId?: string;
+  }
 ): Promise<DecryptedBookmark> {
-  const enc = await encryptPayload(dek, payload);
+  const id = globalThis.crypto.randomUUID();
+  const aadUserId = opts.targetUserId || opts.ownerUserId;
+  const enc = await encryptPayload(
+    dek,
+    payload,
+    requireAad("bookmark", aadUserId, id)
+  );
   const res = await securePost<{ item: EncryptedRecordDto }>("/api/bookmarks", {
     action: "create",
+    id,
     targetUserId: opts.targetUserId,
     isPinned: opts.isPinned,
     encryptedPayload: enc.ciphertext,
@@ -251,9 +309,19 @@ export async function updateBookmark(
   dek: CryptoKey,
   id: string,
   payload: BookmarkPayload,
-  opts: { isPinned: boolean; expiresAt: string | null; targetUserId?: string }
+  opts: {
+    isPinned: boolean;
+    expiresAt: string | null;
+    ownerUserId?: string;
+    targetUserId?: string;
+  }
 ): Promise<DecryptedBookmark> {
-  const enc = await encryptPayload(dek, payload);
+  const aadUserId = opts.targetUserId || opts.ownerUserId;
+  const enc = await encryptPayload(
+    dek,
+    payload,
+    requireAad("bookmark", aadUserId, id)
+  );
   const res = await securePost<{ item: EncryptedRecordDto }>("/api/bookmarks", {
     action: "update",
     id,
@@ -281,13 +349,14 @@ export async function deleteBookmark(id: string, targetUserId?: string) {
 
 export async function fetchFiles(
   dek: CryptoKey,
+  ownerUserId?: string,
   targetUserId?: string
 ): Promise<DecryptedFile[]> {
   const res = await securePost<{ items: EncryptedFileDto[] }>("/api/files", {
     action: "list",
     targetUserId,
   });
-  return decryptFilesList(res.items, dek);
+  return decryptFilesList(res.items, dek, targetUserId || ownerUserId);
 }
 
 export async function uploadEncryptedFile(params: {
@@ -298,6 +367,7 @@ export async function uploadEncryptedFile(params: {
   tags: string[];
   isPinned: boolean;
   expiresAt: string | null;
+  ownerUserId?: string;
   targetUserId?: string;
   onStage?: (stage: string, percent: number) => void;
 }): Promise<DecryptedFile> {
@@ -348,8 +418,15 @@ export async function uploadEncryptedFile(params: {
     note: params.note,
     tags: params.tags,
     encryptionMode: "aes256-zip",
+    archivePassword: params.archivePassword,
+    opaqueEntryName: true,
   };
-  const enc = await encryptPayload(params.dek, payload);
+  const aadUserId = params.targetUserId || params.ownerUserId;
+  const enc = await encryptPayload(
+    params.dek,
+    payload,
+    requireAad("file", aadUserId, fileId)
+  );
 
   const finalized = await securePost<{ item: EncryptedFileDto }>(
     "/api/files/finalize",
@@ -380,9 +457,19 @@ export async function updateFileMetadata(
   dek: CryptoKey,
   id: string,
   payload: FilePayload,
-  opts: { isPinned: boolean; expiresAt: string | null; targetUserId?: string }
+  opts: {
+    isPinned: boolean;
+    expiresAt: string | null;
+    ownerUserId?: string;
+    targetUserId?: string;
+  }
 ): Promise<DecryptedFile> {
-  const enc = await encryptPayload(dek, payload);
+  const aadUserId = opts.targetUserId || opts.ownerUserId;
+  const enc = await encryptPayload(
+    dek,
+    payload,
+    requireAad("file", aadUserId, id)
+  );
   const res = await securePost<{ item: EncryptedFileDto }>("/api/files", {
     action: "update",
     id,
@@ -403,6 +490,8 @@ export async function updateFileMetadata(
     data: payload,
   };
 }
+
+export { OPAQUE_ZIP_ENTRY_NAME };
 
 export async function deleteFileRecord(id: string, targetUserId?: string) {
   await securePost("/api/files", { action: "delete", id, targetUserId });

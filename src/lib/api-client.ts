@@ -46,13 +46,20 @@ function normalizePathname(url: string): string {
   }
 }
 
+export function invalidateServerPublicKeyCache() {
+  cachedServerPubKey = null;
+}
+
 /**
  * Sends an end-to-end application-layer encrypted API call using ephemeral ECDH + AES-256-GCM,
  * binding HTTP method and pathname into AES-GCM AAD.
+ * Automatically refreshes the handshake public key and retries ONCE if the server rotated
+ * `SERVER_TRANSPORT_SECRET` while the tab was open.
  */
 export async function securePost<TResponse = unknown>(
   url: string,
-  payload: unknown = {}
+  payload: unknown = {},
+  _retriedHandshake = false
 ): Promise<TResponse> {
   const serverPk = await getServerPublicKey();
   const pathname = normalizePathname(url);
@@ -108,6 +115,18 @@ export async function securePost<TResponse = unknown>(
       );
     }
     return decrypted.data as TResponse;
+  }
+
+  // Plaintext HTTP 400 envelope failure -> server transport key may have rotated; refresh handshake once!
+  if (
+    !_retriedHandshake &&
+    response.status === 400 &&
+    "error" in rawJson &&
+    typeof rawJson.error === "string" &&
+    rawJson.error.includes("加密请求校验失败")
+  ) {
+    invalidateServerPublicKeyCache();
+    return securePost<TResponse>(url, payload, true);
   }
 
   if (typeof window !== "undefined") {

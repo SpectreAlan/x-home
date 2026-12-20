@@ -152,9 +152,9 @@ export default function AdminPage() {
 
       const targetDek = await unwrapTargetUserDek(res.user.dekWrappedAdmin);
       const [n, b, f] = await Promise.all([
-        decryptNotesList(res.notes, targetDek),
-        decryptBookmarksList(res.bookmarks, targetDek),
-        decryptFilesList(res.files, targetDek),
+        decryptNotesList(res.notes, targetDek, target.id),
+        decryptBookmarksList(res.bookmarks, targetDek, target.id),
+        decryptFilesList(res.files, targetDek, target.id),
       ]);
       setTargetNotes(n);
       setTargetBookmarks(b);

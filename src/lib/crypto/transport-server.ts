@@ -32,12 +32,15 @@ const envelopeSchema = z.object({
   data: z.string().min(20).regex(BASE64_REGEX),
 });
 
-function getMasterSecret(): string {
-  const secret = process.env.SERVER_MASTER_KEY;
-  if (!secret || secret.length < 16) {
+const MIN_PROD_TRANSPORT_SECRET_LEN = 32;
+
+function getTransportSecret(): string {
+  const secret =
+    process.env.SERVER_TRANSPORT_SECRET || process.env.SERVER_MASTER_KEY;
+  if (!secret || secret.length < MIN_PROD_TRANSPORT_SECRET_LEN) {
     if (process.env.NODE_ENV === "production") {
       throw new Error(
-        "SERVER_MASTER_KEY must be set in production (min 16 chars)."
+        `SERVER_TRANSPORT_SECRET or SERVER_MASTER_KEY must be set in production (min ${MIN_PROD_TRANSPORT_SECRET_LEN} chars).`
       );
     }
     return "dev-fallback-server-master-key-change-in-production-0123456789";
@@ -48,7 +51,7 @@ function getMasterSecret(): string {
 function getServerECDH() {
   const hash = crypto
     .createHash("sha256")
-    .update(`xhome-ecdh-p256-v1:${getMasterSecret()}`)
+    .update(`xhome-ecdh-p256-v1:${getTransportSecret()}`)
     .digest();
   hash[0] = hash[0] & 0x7f;
   if (hash.every((b) => b === 0)) {

@@ -13,7 +13,7 @@
     "db:generate": "drizzle-kit generate",
     "db:studio": "drizzle-kit studio",
     "db:seed": "tsx src/db/seed.ts",
-    "db:migrate-proof": "tsx src/db/migrate-proof.ts",
+    "db:rotate-server-key": "tsx src/db/rotate-server-key.ts",
     "test:security": "tsx tests/security.test.ts",
     "test:concurrency": "tsx tests/concurrency-pg.test.ts"
   },

@@ -38,13 +38,10 @@ export const users = pgTable("users", {
   dekWrappedAdmin: text("dek_wrapped_admin").notNull(),
   adminPrivateKeyEnc: text("admin_private_key_enc"),
   pushdeerKeyEnc: text("pushdeer_key_enc").notNull(),
-  dekProofHash: text("dek_proof_hash"),
+  dekProofHash: text("dek_proof_hash").notNull(),
   credentialVersion: integer("credential_version").default(1).notNull(),
   autoLockEnabled: boolean("auto_lock_enabled").default(false).notNull(),
   autoLockMinutes: integer("auto_lock_minutes").default(5).notNull(),
-  // Legacy account-level columns kept for backward compatibility; active locking is per-session
-  isLocked: boolean("is_locked").default(false).notNull(),
-  lockFailedAttempts: integer("lock_failed_attempts").default(0).notNull(),
   isActive: boolean("is_active").default(true).notNull(),
   deletingAt: timestamp("deleting_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true })

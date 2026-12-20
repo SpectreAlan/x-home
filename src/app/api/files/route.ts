@@ -5,9 +5,11 @@ import { getDb } from "@/db";
 import { files } from "@/db/schema";
 import { ApiError, withEncryptedApi } from "@/lib/api-wrapper";
 import { cleanupExpiredRecords } from "@/lib/cleanup";
-import { deleteFileChunksFromGitHub } from "@/lib/github-storage";
+import { deleteFileChunksWithRetryQueue } from "@/lib/github-storage";
 
 export const dynamic = "force-dynamic";
+
+const MAX_ENCRYPTED_METADATA_LEN = 65_536;
 
 const schema = z.discriminatedUnion("action", [
   z.object({
@@ -19,8 +21,8 @@ const schema = z.discriminatedUnion("action", [
     id: z.string().uuid(),
     targetUserId: z.string().uuid().optional(),
     isPinned: z.boolean().optional(),
-    encryptedPayload: z.string().min(1).optional(),
-    iv: z.string().min(1).optional(),
+    encryptedPayload: z.string().min(1).max(MAX_ENCRYPTED_METADATA_LEN).optional(),
+    iv: z.string().min(12).max(32).optional(),
     expiresAt: z.string().datetime().nullable().optional(),
   }),
   z.object({
@@ -59,7 +61,7 @@ export const POST = withEncryptedApi(
       const now = new Date();
       after(() => {
         cleanupExpiredRecords(ownerId).catch((e) =>
-          console.error("[files cleanup]", e)
+          console.error("[files cleanup]", e instanceof Error ? e.name : e)
         );
       });
 
@@ -80,7 +82,6 @@ export const POST = withEncryptedApi(
           isPinned: r.isPinned,
           fileSize: r.fileSize,
           chunkCount: r.storageChunks.length,
-          storageChunks: r.storageChunks,
           encryptedPayload: r.encryptedPayload,
           iv: r.iv,
           expiresAt: r.expiresAt ? r.expiresAt.toISOString() : null,
@@ -91,8 +92,13 @@ export const POST = withEncryptedApi(
     }
 
     if (data.action === "update") {
+      const now = new Date();
+      if (data.expiresAt && new Date(data.expiresAt).getTime() <= now.getTime()) {
+        throw new ApiError("过期时间必须晚于当前时间", 400);
+      }
+
       const patch: Partial<typeof files.$inferInsert> = {
-        updatedAt: new Date(),
+        updatedAt: now,
       };
       if (data.isPinned !== undefined) patch.isPinned = data.isPinned;
       if (data.encryptedPayload !== undefined)
@@ -102,10 +108,17 @@ export const POST = withEncryptedApi(
         patch.expiresAt = data.expiresAt ? new Date(data.expiresAt) : null;
       }
 
+      // Reject reviving already-expired records
       const [updated] = await db
         .update(files)
         .set(patch)
-        .where(and(eq(files.id, data.id), eq(files.userId, ownerId)))
+        .where(
+          and(
+            eq(files.id, data.id),
+            eq(files.userId, ownerId),
+            or(isNull(files.expiresAt), gt(files.expiresAt, now))
+          )
+        )
         .returning();
 
       if (!updated) {
@@ -118,7 +131,6 @@ export const POST = withEncryptedApi(
           isPinned: updated.isPinned,
           fileSize: updated.fileSize,
           chunkCount: updated.storageChunks.length,
-          storageChunks: updated.storageChunks,
           encryptedPayload: updated.encryptedPayload,
           iv: updated.iv,
           expiresAt: updated.expiresAt ? updated.expiresAt.toISOString() : null,
@@ -138,7 +150,10 @@ export const POST = withEncryptedApi(
       throw new ApiError("文件不存在或已被删除", 404);
     }
 
-    await deleteFileChunksFromGitHub(existing.storageChunks);
+    await deleteFileChunksWithRetryQueue(existing.storageChunks, {
+      userId: ownerId,
+      fileId: existing.id,
+    });
     await db
       .delete(files)
       .where(and(eq(files.id, existing.id), eq(files.userId, ownerId)));

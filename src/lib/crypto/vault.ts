@@ -136,20 +136,32 @@ export async function wrapDEKWithAdminPublicKey(
 }
 
 /**
- * Unwrap user's DEK using Admin xHome's RSA-OAEP-2048 Private Key (PKCS8 raw bytes).
+ * Import Admin xHome's RSA-OAEP-2048 Private Key as a non-extractable CryptoKey.
  */
-export async function unwrapDEKWithAdminPrivateKey(
-  wrappedBase64: string,
+export async function importAdminPrivateKey(
   adminPrivateKeyPkcs8: Uint8Array
-): Promise<Uint8Array> {
-  const subtle = globalThis.crypto.subtle;
-  const privKey = await subtle.importKey(
+): Promise<CryptoKey> {
+  return globalThis.crypto.subtle.importKey(
     "pkcs8",
     toArrayBuffer(adminPrivateKeyPkcs8),
     { name: "RSA-OAEP", hash: "SHA-256" },
     false,
     ["decrypt"]
   );
+}
+
+/**
+ * Unwrap user's DEK using Admin xHome's non-extractable RSA-OAEP-2048 Private Key (or raw PKCS8 bytes).
+ */
+export async function unwrapDEKWithAdminPrivateKey(
+  wrappedBase64: string,
+  adminPrivateKey: CryptoKey | Uint8Array
+): Promise<Uint8Array> {
+  const subtle = globalThis.crypto.subtle;
+  const privKey =
+    adminPrivateKey instanceof Uint8Array
+      ? await importAdminPrivateKey(adminPrivateKey)
+      : adminPrivateKey;
   const plain = await subtle.decrypt(
     { name: "RSA-OAEP" },
     privKey,

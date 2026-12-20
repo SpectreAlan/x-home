@@ -1,10 +1,18 @@
 import { and, desc, eq, gt, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { getDb } from "@/db";
-import { bookmarks, files, notes, systemConfig, users } from "@/db/schema";
+import {
+  bookmarks,
+  files,
+  notes,
+  sessions,
+  systemConfig,
+  uploadChunks,
+  users,
+} from "@/db/schema";
 import { ApiError, withEncryptedApi } from "@/lib/api-wrapper";
 import { CONFIG_KEY_REG_ENABLED, getSystemPublicConfig } from "@/lib/bootstrap";
-import { deleteFileChunksFromGitHub } from "@/lib/github-storage";
+import { deleteFileChunksWithRetryQueue } from "@/lib/github-storage";
 
 export const dynamic = "force-dynamic";
 
@@ -137,6 +145,16 @@ export const POST = withEncryptedApi(
         .set({ isActive: data.isActive })
         .where(eq(users.id, target.id));
 
+      // Immediately revoke all sessions when disabling a user
+      if (!data.isActive) {
+        await db
+          .update(sessions)
+          .set({ revokedAt: new Date() })
+          .where(
+            and(eq(sessions.userId, target.id), isNull(sessions.revokedAt))
+          );
+      }
+
       return { userId: target.id, isActive: data.isActive };
     }
 
@@ -154,17 +172,36 @@ export const POST = withEncryptedApi(
         throw new ApiError("不能删除超级管理员账号", 400);
       }
 
-      // 1. Delete all user's encrypted files from GitHub repository
-      const userFiles = await db
-        .select({ storageChunks: files.storageChunks })
-        .from(files)
-        .where(eq(files.userId, target.id));
+      // 1. Delete all finalized files & pending upload chunks from GitHub (with retry queue)
+      const [userFiles, userStagedChunks] = await Promise.all([
+        db
+          .select({ id: files.id, storageChunks: files.storageChunks })
+          .from(files)
+          .where(eq(files.userId, target.id)),
+        db
+          .select({
+            fileId: uploadChunks.fileId,
+            storagePath: uploadChunks.storagePath,
+            storageSha: uploadChunks.storageSha,
+          })
+          .from(uploadChunks)
+          .where(eq(uploadChunks.userId, target.id)),
+      ]);
 
       for (const f of userFiles) {
-        await deleteFileChunksFromGitHub(f.storageChunks);
+        await deleteFileChunksWithRetryQueue(f.storageChunks, {
+          userId: target.id,
+          fileId: f.id,
+        });
+      }
+      for (const c of userStagedChunks) {
+        await deleteFileChunksWithRetryQueue(
+          [{ path: c.storagePath, sha: c.storageSha }],
+          { userId: target.id, fileId: c.fileId }
+        );
       }
 
-      // 2. Delete user row -> Postgres ON DELETE CASCADE purges notes, bookmarks, files, otp_challenges
+      // 2. Delete user row -> Postgres ON DELETE CASCADE purges sessions, notes, bookmarks, files, upload_chunks, otp_challenges
       await db.delete(users).where(eq(users.id, target.id));
 
       return { deletedUserId: target.id, purgedFiles: userFiles.length };
@@ -246,7 +283,6 @@ export const POST = withEncryptedApi(
         isPinned: r.isPinned,
         fileSize: r.fileSize,
         chunkCount: r.storageChunks.length,
-        storageChunks: r.storageChunks,
         encryptedPayload: r.encryptedPayload,
         iv: r.iv,
         expiresAt: r.expiresAt ? r.expiresAt.toISOString() : null,

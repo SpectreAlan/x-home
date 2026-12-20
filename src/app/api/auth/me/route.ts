@@ -30,8 +30,9 @@ export const POST = withEncryptedApi(
         hasPushKey: Boolean(user.pushdeerKeyEnc),
         autoLockEnabled: user.autoLockEnabled,
         autoLockMinutes: user.autoLockMinutes,
-        isLocked: user.isLocked,
-        lockFailedAttempts: user.lockFailedAttempts,
+        // Per-session lock status from authoritative sessions table
+        isLocked: session!.isLocked,
+        lockFailedAttempts: session!.lockFailedAttempts,
         createdAt: user.createdAt.toISOString(),
         lastLoginAt: user.lastLoginAt?.toISOString() ?? null,
       },

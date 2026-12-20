@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, isNull, or } from "drizzle-orm";
+import { and, desc, eq, gt, isNull, or, sql } from "drizzle-orm";
 import { after } from "next/server";
 import { z } from "zod";
 import { getDb } from "@/db";
@@ -7,6 +7,9 @@ import { ApiError, withEncryptedApi } from "@/lib/api-wrapper";
 import { cleanupExpiredRecords } from "@/lib/cleanup";
 
 export const dynamic = "force-dynamic";
+
+const MAX_BOOKMARK_CIPHERTEXT_LEN = 32 * 1024; // 32 KB
+const MAX_BOOKMARKS_PER_USER = 2000;
 
 const schema = z.discriminatedUnion("action", [
   z.object({
@@ -17,8 +20,8 @@ const schema = z.discriminatedUnion("action", [
     action: z.literal("create"),
     targetUserId: z.string().uuid().optional(),
     isPinned: z.boolean().default(false),
-    encryptedPayload: z.string().min(1),
-    iv: z.string().min(1),
+    encryptedPayload: z.string().min(1).max(MAX_BOOKMARK_CIPHERTEXT_LEN),
+    iv: z.string().min(12).max(32),
     expiresAt: z.string().datetime().nullable().optional(),
   }),
   z.object({
@@ -26,8 +29,12 @@ const schema = z.discriminatedUnion("action", [
     id: z.string().uuid(),
     targetUserId: z.string().uuid().optional(),
     isPinned: z.boolean().optional(),
-    encryptedPayload: z.string().min(1).optional(),
-    iv: z.string().min(1).optional(),
+    encryptedPayload: z
+      .string()
+      .min(1)
+      .max(MAX_BOOKMARK_CIPHERTEXT_LEN)
+      .optional(),
+    iv: z.string().min(12).max(32).optional(),
     expiresAt: z.string().datetime().nullable().optional(),
   }),
   z.object({
@@ -66,7 +73,7 @@ export const POST = withEncryptedApi(
       const now = new Date();
       after(() => {
         cleanupExpiredRecords(ownerId).catch((e) =>
-          console.error("[bookmarks cleanup]", e)
+          console.error("[bookmarks cleanup]", e instanceof Error ? e.name : e)
         );
       });
 
@@ -95,6 +102,27 @@ export const POST = withEncryptedApi(
     }
 
     if (data.action === "create") {
+      const now = new Date();
+      if (data.expiresAt && new Date(data.expiresAt).getTime() <= now.getTime()) {
+        throw new ApiError("过期时间必须晚于当前时间", 400);
+      }
+
+      const [countRow] = await db
+        .select({ cnt: sql<number>`count(*)::int` })
+        .from(bookmarks)
+        .where(
+          and(
+            eq(bookmarks.userId, ownerId),
+            or(isNull(bookmarks.expiresAt), gt(bookmarks.expiresAt, now))
+          )
+        );
+      if ((countRow?.cnt || 0) >= MAX_BOOKMARKS_PER_USER) {
+        throw new ApiError(
+          `已达到单用户收藏网站数量上限（${MAX_BOOKMARKS_PER_USER} 条）`,
+          403
+        );
+      }
+
       const [created] = await db
         .insert(bookmarks)
         .values({
@@ -120,8 +148,13 @@ export const POST = withEncryptedApi(
     }
 
     if (data.action === "update") {
+      const now = new Date();
+      if (data.expiresAt && new Date(data.expiresAt).getTime() <= now.getTime()) {
+        throw new ApiError("过期时间必须晚于当前时间", 400);
+      }
+
       const patch: Partial<typeof bookmarks.$inferInsert> = {
-        updatedAt: new Date(),
+        updatedAt: now,
       };
       if (data.isPinned !== undefined) patch.isPinned = data.isPinned;
       if (data.encryptedPayload !== undefined)
@@ -134,11 +167,17 @@ export const POST = withEncryptedApi(
       const [updated] = await db
         .update(bookmarks)
         .set(patch)
-        .where(and(eq(bookmarks.id, data.id), eq(bookmarks.userId, ownerId)))
+        .where(
+          and(
+            eq(bookmarks.id, data.id),
+            eq(bookmarks.userId, ownerId),
+            or(isNull(bookmarks.expiresAt), gt(bookmarks.expiresAt, now))
+          )
+        )
         .returning();
 
       if (!updated) {
-        throw new ApiError("收藏网站不存在或已被删除", 404);
+        throw new ApiError("收藏网站不存在或已过期", 404);
       }
 
       return {

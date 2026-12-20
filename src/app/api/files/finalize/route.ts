@@ -1,25 +1,22 @@
+import { and, asc, eq } from "drizzle-orm";
 import { z } from "zod";
 import { getDb } from "@/db";
-import { files } from "@/db/schema";
+import { files, uploadChunks, type StorageChunkRef } from "@/db/schema";
 import { ApiError, withEncryptedApi } from "@/lib/api-wrapper";
+import { assertSafeStoragePath, isValidGitSha } from "@/lib/github-storage";
 
 export const dynamic = "force-dynamic";
 
-const chunkSchema = z.object({
-  path: z.string().min(1),
-  sha: z.string().min(1),
-  size: z.number().int().positive(),
-  index: z.number().int().min(0),
-});
+const MAX_SINGLE_FILE_BYTES = 25 * 1024 * 1024;
+const MAX_ENCRYPTED_METADATA_LEN = 65_536;
 
+// Client NEVER controls storage paths or GitHub SHAs — server reads exclusively from `upload_chunks`
 const schema = z.object({
   fileId: z.string().uuid(),
   targetUserId: z.string().uuid().optional(),
   isPinned: z.boolean().default(false),
-  fileSize: z.number().int().positive(),
-  storageChunks: z.array(chunkSchema).min(1),
-  encryptedPayload: z.string().min(1),
-  iv: z.string().min(1),
+  encryptedPayload: z.string().min(1).max(MAX_ENCRYPTED_METADATA_LEN),
+  iv: z.string().min(12).max(32),
   expiresAt: z.string().datetime().nullable().optional(),
 });
 
@@ -40,10 +37,60 @@ export const POST = withEncryptedApi(
       ownerId = data.targetUserId;
     }
 
+    if (data.expiresAt && new Date(data.expiresAt).getTime() <= Date.now()) {
+      throw new ApiError("过期时间必须晚于当前时间", 400);
+    }
+
     const db = getDb();
-    const sortedChunks = [...data.storageChunks].sort(
-      (a, b) => a.index - b.index
-    );
+
+    // Load server-recorded chunks strictly owned by (ownerId, fileId)
+    const staged = await db
+      .select()
+      .from(uploadChunks)
+      .where(
+        and(
+          eq(uploadChunks.userId, ownerId),
+          eq(uploadChunks.fileId, data.fileId)
+        )
+      )
+      .orderBy(asc(uploadChunks.chunkIndex));
+
+    if (staged.length === 0) {
+      throw new ApiError("未找到已上传的分片记录，请重新上传", 400);
+    }
+
+    const expectedTotal = staged[0].totalChunks;
+    if (staged.length !== expectedTotal) {
+      throw new ApiError(
+        `分片不完整（已上传 ${staged.length}/${expectedTotal}）`,
+        400
+      );
+    }
+
+    let totalActualBytes = 0;
+    const verifiedChunks: StorageChunkRef[] = [];
+
+    for (let i = 0; i < staged.length; i++) {
+      const c = staged[i];
+      if (c.chunkIndex !== i || c.totalChunks !== expectedTotal) {
+        throw new ApiError("分片索引不连续或不一致", 400);
+      }
+      assertSafeStoragePath(c.storagePath, ownerId, data.fileId);
+      if (!isValidGitSha(c.storageSha)) {
+        throw new ApiError("分片校验摘要异常", 400);
+      }
+      totalActualBytes += c.chunkSize;
+      verifiedChunks.push({
+        path: c.storagePath,
+        sha: c.storageSha,
+        size: c.chunkSize,
+        index: c.chunkIndex,
+      });
+    }
+
+    if (totalActualBytes <= 0 || totalActualBytes > MAX_SINGLE_FILE_BYTES) {
+      throw new ApiError("文件总大小超出 25 MB 限制", 413);
+    }
 
     const [created] = await db
       .insert(files)
@@ -51,13 +98,23 @@ export const POST = withEncryptedApi(
         id: data.fileId,
         userId: ownerId,
         isPinned: data.isPinned,
-        storageChunks: sortedChunks,
-        fileSize: data.fileSize,
+        storageChunks: verifiedChunks,
+        fileSize: totalActualBytes,
         encryptedPayload: data.encryptedPayload,
         iv: data.iv,
         expiresAt: data.expiresAt ? new Date(data.expiresAt) : null,
       })
       .returning();
+
+    // Consume staging rows
+    await db
+      .delete(uploadChunks)
+      .where(
+        and(
+          eq(uploadChunks.userId, ownerId),
+          eq(uploadChunks.fileId, data.fileId)
+        )
+      );
 
     return {
       item: {
@@ -65,7 +122,6 @@ export const POST = withEncryptedApi(
         isPinned: created.isPinned,
         fileSize: created.fileSize,
         chunkCount: created.storageChunks.length,
-        storageChunks: created.storageChunks,
         encryptedPayload: created.encryptedPayload,
         iv: created.iv,
         expiresAt: created.expiresAt ? created.expiresAt.toISOString() : null,

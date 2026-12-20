@@ -38,18 +38,28 @@ export class ClientApiError extends Error {
   }
 }
 
+function normalizePathname(url: string): string {
+  try {
+    return new URL(url, "http://localhost").pathname;
+  } catch {
+    return url.split("?")[0];
+  }
+}
+
 /**
- * Sends an end-to-end application-layer encrypted API call using ephemeral ECDH + AES-256-GCM.
- * Both request body and response body are opaque ciphertexts on the wire.
+ * Sends an end-to-end application-layer encrypted API call using ephemeral ECDH + AES-256-GCM,
+ * binding HTTP method and pathname into AES-GCM AAD.
  */
 export async function securePost<TResponse = unknown>(
   url: string,
   payload: unknown = {}
 ): Promise<TResponse> {
   const serverPk = await getServerPublicKey();
+  const pathname = normalizePathname(url);
   const { envelope, resKey, aad } = await encryptClientRequest(
     serverPk,
-    payload
+    payload,
+    { method: "POST", pathname }
   );
 
   const response = await fetch(url, {
@@ -68,7 +78,10 @@ export async function securePost<TResponse = unknown>(
     | null;
 
   if (!rawJson) {
-    throw new ClientApiError(`请求失败 (HTTP ${response.status})`, response.status);
+    throw new ClientApiError(
+      `请求失败 (HTTP ${response.status})`,
+      response.status
+    );
   }
 
   if ("v" in rawJson && rawJson.v === 1 && rawJson.iv && rawJson.data) {
@@ -88,6 +101,10 @@ export async function securePost<TResponse = unknown>(
       );
     }
     return decrypted.data as TResponse;
+  }
+
+  if (response.status === 423 && typeof window !== "undefined") {
+    window.dispatchEvent(new Event("xhome:server-locked"));
   }
 
   const fallbackErr =

@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { cleanupExpiredRecords } from "@/lib/cleanup";
 
@@ -8,8 +9,12 @@ function isAuthorized(req: NextRequest): boolean {
   if (!secret) {
     return process.env.NODE_ENV !== "production";
   }
-  const auth = req.headers.get("authorization");
-  return auth === `Bearer ${secret}`;
+  const auth = req.headers.get("authorization") || "";
+  const expected = `Bearer ${secret}`;
+  const a = Buffer.from(auth, "utf8");
+  const b = Buffer.from(expected, "utf8");
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
 }
 
 async function handleCleanup(req: NextRequest) {
@@ -18,11 +23,19 @@ async function handleCleanup(req: NextRequest) {
   }
   try {
     const stats = await cleanupExpiredRecords();
-    return NextResponse.json({ ok: true, stats, timestamp: new Date().toISOString() });
+    return NextResponse.json({
+      ok: true,
+      stats,
+      timestamp: new Date().toISOString(),
+    });
   } catch (err) {
-    console.error("[cron/cleanup]", err);
+    const traceId = crypto.randomUUID().slice(0, 8);
+    console.error(
+      `[cron/cleanup][trace=${traceId}]`,
+      err instanceof Error ? err.name : "UnknownError"
+    );
     return NextResponse.json(
-      { ok: false, error: err instanceof Error ? err.message : "Cleanup failed" },
+      { ok: false, error: `Cleanup failed (trace=${traceId})`, traceId },
       { status: 500 }
     );
   }

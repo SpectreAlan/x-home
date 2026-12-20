@@ -7,7 +7,6 @@ import {
   decryptAndExtractFile,
 } from "./crypto/file-crypto";
 import { decryptPayload, encryptPayload } from "./crypto/vault";
-import type { StorageChunkRef } from "@/db/schema";
 import type {
   BookmarkPayload,
   DecryptedBookmark,
@@ -116,7 +115,6 @@ export async function decryptFilesList(
           isPinned: r.isPinned,
           fileSize: r.fileSize,
           chunkCount: r.chunkCount,
-          storageChunks: r.storageChunks,
           expiresAt: r.expiresAt,
           createdAt: r.createdAt,
           updatedAt: r.updatedAt,
@@ -128,7 +126,6 @@ export async function decryptFilesList(
           isPinned: r.isPinned,
           fileSize: r.fileSize,
           chunkCount: r.chunkCount,
-          storageChunks: r.storageChunks,
           expiresAt: r.expiresAt,
           createdAt: r.createdAt,
           updatedAt: r.updatedAt,
@@ -320,7 +317,6 @@ export async function uploadEncryptedFile(params: {
   const zipBytes = new Uint8Array(await zipBlob.arrayBuffer());
   const totalChunks = Math.max(1, Math.ceil(zipBytes.byteLength / CHUNK_SIZE_BYTES));
   const fileId = globalThis.crypto.randomUUID();
-  const uploadedChunks: StorageChunkRef[] = [];
 
   for (let i = 0; i < totalChunks; i++) {
     const start = i * CHUNK_SIZE_BYTES;
@@ -335,18 +331,13 @@ export async function uploadEncryptedFile(params: {
       basePct
     );
 
-    const res = await securePost<{ chunk: StorageChunkRef }>(
-      "/api/files/upload-chunk",
-      {
-        fileId,
-        chunkIndex: i,
-        totalChunks,
-        contentBase64: bytesToBase64(slice),
-        chunkSize: slice.byteLength,
-        targetUserId: params.targetUserId,
-      }
-    );
-    uploadedChunks.push(res.chunk);
+    await securePost("/api/files/upload-chunk", {
+      fileId,
+      chunkIndex: i,
+      totalChunks,
+      contentBase64: bytesToBase64(slice),
+      targetUserId: params.targetUserId,
+    });
   }
 
   params.onStage?.("正在加密保存文件索引...", 95);
@@ -366,8 +357,6 @@ export async function uploadEncryptedFile(params: {
       fileId,
       targetUserId: params.targetUserId,
       isPinned: params.isPinned,
-      fileSize: zipBytes.byteLength,
-      storageChunks: uploadedChunks,
       encryptedPayload: enc.ciphertext,
       iv: enc.iv,
       expiresAt: params.expiresAt,
@@ -380,7 +369,6 @@ export async function uploadEncryptedFile(params: {
     isPinned: finalized.item.isPinned,
     fileSize: finalized.item.fileSize,
     chunkCount: finalized.item.chunkCount,
-    storageChunks: finalized.item.storageChunks,
     expiresAt: finalized.item.expiresAt,
     createdAt: finalized.item.createdAt,
     updatedAt: finalized.item.updatedAt,
@@ -409,7 +397,6 @@ export async function updateFileMetadata(
     isPinned: res.item.isPinned,
     fileSize: res.item.fileSize,
     chunkCount: res.item.chunkCount,
-    storageChunks: res.item.storageChunks,
     expiresAt: res.item.expiresAt,
     createdAt: res.item.createdAt,
     updatedAt: res.item.updatedAt,

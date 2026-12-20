@@ -2,3 +2,6 @@ allowBuilds:
   esbuild: true
   "@tailwindcss/oxide": true
   sharp: true
+
+overrides:
+  esbuild@<0.25.0: ">=0.25.0"

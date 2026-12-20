@@ -1,10 +1,13 @@
 import crypto from "node:crypto";
-import { eq } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import { getDb } from "@/db";
-import { users } from "@/db/schema";
+import { sessions, users } from "@/db/schema";
 import { ApiError, withEncryptedApi } from "@/lib/api-wrapper";
-import { SESSION_COOKIE_NAME } from "@/lib/session";
+import {
+  SESSION_COOKIE_NAME,
+  getSessionCookieOptions,
+} from "@/lib/session";
 
 export const dynamic = "force-dynamic";
 
@@ -46,38 +49,49 @@ export const POST = withEncryptedApi(
     }
 
     const clearSessionCookie = () => {
-      const isHttps =
-        req.headers.get("x-forwarded-proto") === "https" ||
-        req.nextUrl.protocol === "https:";
       applyResponse((res) => {
-        res.cookies.set(SESSION_COOKIE_NAME, "", {
-          httpOnly: true,
-          secure: isHttps,
-          sameSite: "lax",
-          path: "/",
-          maxAge: 0,
-        });
+        res.cookies.set(
+          SESSION_COOKIE_NAME,
+          "",
+          getSessionCookieOptions(req, 0)
+        );
       });
     };
 
     if (parsed.data.action === "lock") {
       await db
-        .update(users)
+        .update(sessions)
         .set({ isLocked: true })
-        .where(eq(users.id, user.id));
+        .where(
+          and(eq(sessions.id, session!.sid), isNull(sessions.revokedAt))
+        );
       return {
         isLocked: true,
-        failedAttempts: user.lockFailedAttempts,
+        failedAttempts: session!.lockFailedAttempts,
       };
     }
 
     const recordFailure = async () => {
-      const nextFailed = user.lockFailedAttempts + 1;
+      // Atomic increment of per-session failure counter
+      const [updated] = await db
+        .update(sessions)
+        .set({
+          isLocked: true,
+          lockFailedAttempts: sql`${sessions.lockFailedAttempts} + 1`,
+        })
+        .where(
+          and(eq(sessions.id, session!.sid), isNull(sessions.revokedAt))
+        )
+        .returning({ lockFailedAttempts: sessions.lockFailedAttempts });
+
+      const nextFailed = updated?.lockFailedAttempts ?? MAX_LOCK_ATTEMPTS;
+
       if (nextFailed >= MAX_LOCK_ATTEMPTS) {
+        // Permanently revoke this session on threshold breach (never unlock!)
         await db
-          .update(users)
-          .set({ isLocked: false, lockFailedAttempts: 0 })
-          .where(eq(users.id, user.id));
+          .update(sessions)
+          .set({ revokedAt: new Date(), isLocked: true })
+          .where(eq(sessions.id, session!.sid));
         clearSessionCookie();
         return {
           unlocked: false,
@@ -87,16 +101,11 @@ export const POST = withEncryptedApi(
         };
       }
 
-      await db
-        .update(users)
-        .set({ isLocked: true, lockFailedAttempts: nextFailed })
-        .where(eq(users.id, user.id));
-
       return {
         unlocked: false,
         loggedOut: false,
         failedAttempts: nextFailed,
-        remaining: MAX_LOCK_ATTEMPTS - nextFailed,
+        remaining: Math.max(0, MAX_LOCK_ATTEMPTS - nextFailed),
       };
     };
 
@@ -112,19 +121,24 @@ export const POST = withEncryptedApi(
         return recordFailure();
       }
       await db
-        .update(users)
-        .set({ isLocked: false, lockFailedAttempts: 0 })
-        .where(eq(users.id, user.id));
+        .update(sessions)
+        .set({ isLocked: false, lockFailedAttempts: 0, lastSeenAt: new Date() })
+        .where(
+          and(eq(sessions.id, session!.sid), isNull(sessions.revokedAt))
+        );
     } else {
-      // Backfill dekProofHash for accounts created prior to this column
-      await db
-        .update(users)
-        .set({
-          dekProofHash: submittedProof,
-          isLocked: false,
-          lockFailedAttempts: 0,
-        })
-        .where(eq(users.id, user.id));
+      await Promise.all([
+        db
+          .update(users)
+          .set({ dekProofHash: submittedProof })
+          .where(eq(users.id, user.id)),
+        db
+          .update(sessions)
+          .set({ isLocked: false, lockFailedAttempts: 0, lastSeenAt: new Date() })
+          .where(
+            and(eq(sessions.id, session!.sid), isNull(sessions.revokedAt))
+          ),
+      ]);
     }
 
     return {

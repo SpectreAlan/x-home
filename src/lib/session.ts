@@ -1,3 +1,4 @@
+import type { NextRequest } from "next/server";
 import {
   base64ToBytes,
   bytesToBase64,
@@ -10,6 +11,7 @@ export const SESSION_COOKIE_NAME = "xhome_session";
 export const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 7; // 7 days
 
 export interface SessionPayload {
+  sid: string; // Server-side session row UUID (revokable)
   uid: string;
   username: string;
   role: "admin" | "user";
@@ -43,11 +45,33 @@ function fromBase64Url(str: string): Uint8Array {
 async function getHmacKey(): Promise<CryptoKey> {
   return globalThis.crypto.subtle.importKey(
     "raw",
-    toArrayBuffer(utf8ToBytes(`xhome-session-v1:${getSessionSecret()}`)),
+    toArrayBuffer(utf8ToBytes(`xhome-session-v2:${getSessionSecret()}`)),
     { name: "HMAC", hash: "SHA-256" },
     false,
     ["sign", "verify"]
   );
+}
+
+export function getSessionCookieOptions(
+  req: NextRequest,
+  maxAge = SESSION_MAX_AGE_SECONDS
+) {
+  const isProd = process.env.NODE_ENV === "production";
+  const allowInsecureLocal =
+    process.env.ALLOW_INSECURE_LOCAL_COOKIE === "true" &&
+    (req.nextUrl.hostname === "localhost" || req.nextUrl.hostname === "127.0.0.1");
+
+  const secure = isProd
+    ? !allowInsecureLocal
+    : req.nextUrl.protocol === "https:";
+
+  return {
+    httpOnly: true,
+    secure,
+    sameSite: "lax" as const,
+    path: "/",
+    maxAge,
+  };
 }
 
 export async function signSessionToken(
@@ -89,7 +113,9 @@ export async function verifySessionToken(
     const payload = JSON.parse(
       bytesToUtf8(fromBase64Url(body))
     ) as SessionPayload;
-    if (!payload.uid || !payload.username || !payload.exp) return null;
+    if (!payload.sid || !payload.uid || !payload.username || !payload.exp) {
+      return null;
+    }
     if (payload.exp < Math.floor(Date.now() / 1000)) return null;
     return payload;
   } catch {

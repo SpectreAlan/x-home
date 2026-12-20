@@ -1,13 +1,13 @@
 import crypto from "node:crypto";
-import { eq } from "drizzle-orm";
+import { and, eq, isNull, ne } from "drizzle-orm";
 import { z } from "zod";
 import { getDb } from "@/db";
-import { users } from "@/db/schema";
+import { sessions, users } from "@/db/schema";
 import { ApiError, withEncryptedApi } from "@/lib/api-wrapper";
 import {
   encryptWithServerKey,
-  hashPassword,
-  verifyPassword,
+  hashPasswordAsync,
+  verifyPasswordAsync,
 } from "@/lib/crypto/server-crypto";
 
 export const dynamic = "force-dynamic";
@@ -25,15 +25,19 @@ const schema = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("update-auto-lock"),
     autoLockEnabled: z.boolean(),
-    autoLockMinutes: z.number().int().min(1, "最少 1 分钟").max(1440, "最多 1440 分钟"),
+    autoLockMinutes: z
+      .number()
+      .int()
+      .min(1, "最少 1 分钟")
+      .max(1440, "最多 1440 分钟"),
   }),
   z.object({
     action: z.literal("update-vault-key"),
     currentPassword: z.string().min(1, "请输入当前登录密码"),
     dekProof: z.string().min(32).max(128),
-    vaultSalt: z.string().min(8),
-    dekWrappedUser: z.string().min(20),
-    adminPrivateKeyEnc: z.string().min(20).nullable().optional(),
+    vaultSalt: z.string().min(8).max(64),
+    dekWrappedUser: z.string().min(20).max(512),
+    adminPrivateKeyEnc: z.string().min(20).max(4096).nullable().optional(),
   }),
 ]);
 
@@ -87,7 +91,11 @@ export const POST = withEncryptedApi(
     }
 
     if (parsed.data.action === "update-vault-key") {
-      if (!verifyPassword(parsed.data.currentPassword, user.passwordHash)) {
+      const pwdOk = await verifyPasswordAsync(
+        parsed.data.currentPassword,
+        user.passwordHash
+      );
+      if (!pwdOk) {
         throw new ApiError("当前登录密码不正确", 400);
       }
       if (
@@ -100,17 +108,30 @@ export const POST = withEncryptedApi(
         throw new ApiError("管理员修改个人密钥时必须同步重封装管理员私钥", 400);
       }
 
-      await db
-        .update(users)
-        .set({
-          vaultSalt: parsed.data.vaultSalt,
-          dekWrappedUser: parsed.data.dekWrappedUser,
-          dekProofHash: user.dekProofHash || parsed.data.dekProof,
-          ...(user.role === "admin"
-            ? { adminPrivateKeyEnc: parsed.data.adminPrivateKeyEnc }
-            : {}),
-        })
-        .where(eq(users.id, user.id));
+      await Promise.all([
+        db
+          .update(users)
+          .set({
+            vaultSalt: parsed.data.vaultSalt,
+            dekWrappedUser: parsed.data.dekWrappedUser,
+            dekProofHash: user.dekProofHash || parsed.data.dekProof,
+            ...(user.role === "admin"
+              ? { adminPrivateKeyEnc: parsed.data.adminPrivateKeyEnc }
+              : {}),
+          })
+          .where(eq(users.id, user.id)),
+        // Revoke all other active sessions on vault key rotation
+        db
+          .update(sessions)
+          .set({ revokedAt: new Date() })
+          .where(
+            and(
+              eq(sessions.userId, user.id),
+              ne(sessions.id, session!.sid),
+              isNull(sessions.revokedAt)
+            )
+          ),
+      ]);
 
       return {
         updated: true,
@@ -123,14 +144,32 @@ export const POST = withEncryptedApi(
       };
     }
 
-    if (!verifyPassword(parsed.data.currentPassword, user.passwordHash)) {
+    const pwdOk = await verifyPasswordAsync(
+      parsed.data.currentPassword,
+      user.passwordHash
+    );
+    if (!pwdOk) {
       throw new ApiError("当前登录密码不正确", 400);
     }
 
-    await db
-      .update(users)
-      .set({ passwordHash: hashPassword(parsed.data.newPassword) })
-      .where(eq(users.id, user.id));
+    const newHash = await hashPasswordAsync(parsed.data.newPassword);
+    await Promise.all([
+      db
+        .update(users)
+        .set({ passwordHash: newHash })
+        .where(eq(users.id, user.id)),
+      // Revoke all other active sessions when password changes
+      db
+        .update(sessions)
+        .set({ revokedAt: new Date() })
+        .where(
+          and(
+            eq(sessions.userId, user.id),
+            ne(sessions.id, session!.sid),
+            isNull(sessions.revokedAt)
+          )
+        ),
+    ]);
 
     return { updated: true };
   }

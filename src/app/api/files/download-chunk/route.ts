@@ -4,13 +4,16 @@ import { getDb } from "@/db";
 import { files } from "@/db/schema";
 import { ApiError, withEncryptedApi } from "@/lib/api-wrapper";
 import { bytesToBase64 } from "@/lib/crypto/encoding";
-import { downloadChunkFromGitHub } from "@/lib/github-storage";
+import {
+  assertSafeStoragePath,
+  downloadChunkFromGitHub,
+} from "@/lib/github-storage";
 
 export const dynamic = "force-dynamic";
 
 const schema = z.object({
   fileId: z.string().uuid(),
-  chunkIndex: z.number().int().min(0),
+  chunkIndex: z.number().int().min(0).max(50),
   targetUserId: z.string().uuid().optional(),
 });
 
@@ -53,7 +56,17 @@ export const POST = withEncryptedApi(
       throw new ApiError("文件分片不存在", 404);
     }
 
-    const rawBytes = await downloadChunkFromGitHub(chunk.path);
+    // Re-verify canonical storage path ownership before hitting GitHub
+    try {
+      assertSafeStoragePath(chunk.path, ownerId, fileRow.id);
+    } catch {
+      throw new ApiError("文件路径归属校验失败，已拒绝下载", 403);
+    }
+
+    const rawBytes = await downloadChunkFromGitHub(chunk.path, {
+      userId: ownerId,
+      fileId: fileRow.id,
+    });
     return {
       chunkIndex: data.chunkIndex,
       totalChunks: fileRow.storageChunks.length,

@@ -1,4 +1,5 @@
 const DEFAULT_PUSHDEER_ENDPOINT = "https://api2.pushdeer.com/message/push";
+const PUSHDEER_TIMEOUT_MS = 8_000;
 
 export interface PushDeerResult {
   ok: boolean;
@@ -34,6 +35,7 @@ export async function sendPushDeerMessage(
       },
       body: form.toString(),
       cache: "no-store",
+      signal: AbortSignal.timeout(PUSHDEER_TIMEOUT_MS),
     });
 
     const data = (await response.json().catch(() => null)) as {
@@ -51,9 +53,12 @@ export async function sendPushDeerMessage(
 
     return { ok: true };
   } catch (err) {
+    if (err instanceof Error && err.name === "TimeoutError") {
+      return { ok: false, error: "PushDeer 推送超时，请稍后重试" };
+    }
     return {
       ok: false,
-      error: err instanceof Error ? err.message : "PushDeer 网络请求失败",
+      error: "PushDeer 服务暂时不可用，请稍后重试",
     };
   }
 }

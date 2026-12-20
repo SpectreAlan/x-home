@@ -10,7 +10,7 @@ import {
 export interface EncryptedRequestEnvelope {
   v: 1;
   cpk: string; // Client ephemeral ECDH P-256 raw public key (base64, 65 bytes)
-  ts: number; // Unix timestamp ms
+  ts: number; // Unix timestamp ms (finite integer)
   nonce: string; // 16-byte random base64
   iv: string; // 12-byte AES-GCM IV base64
   data: string; // Encrypted JSON payload base64
@@ -20,6 +20,15 @@ export interface EncryptedResponseEnvelope {
   v: 1;
   iv: string;
   data: string;
+}
+
+export function buildTransportAad(
+  method: string,
+  pathname: string,
+  ts: number,
+  nonce: string
+): Uint8Array {
+  return utf8ToBytes(`${method.toUpperCase()}|${pathname}|${ts}|${nonce}`);
 }
 
 export async function deriveTransportKeys(
@@ -42,7 +51,7 @@ export async function deriveTransportKeys(
         name: "HKDF",
         hash: "SHA-256",
         salt,
-        info: toArrayBuffer(utf8ToBytes("xhome-transport-req-v1")),
+        info: toArrayBuffer(utf8ToBytes("xhome-transport-req-v2")),
       },
       hkdfKey,
       { name: "AES-GCM", length: 256 },
@@ -54,7 +63,7 @@ export async function deriveTransportKeys(
         name: "HKDF",
         hash: "SHA-256",
         salt,
-        info: toArrayBuffer(utf8ToBytes("xhome-transport-res-v1")),
+        info: toArrayBuffer(utf8ToBytes("xhome-transport-res-v2")),
       },
       hkdfKey,
       { name: "AES-GCM", length: 256 },
@@ -67,13 +76,18 @@ export async function deriveTransportKeys(
 }
 
 /**
- * Browser-side: encrypt request body with ephemeral ECDH P-256 + server public key.
- * Returns envelope to send + resKey to decrypt the encrypted response.
+ * Browser-side: encrypt request body with ephemeral ECDH P-256 + server public key,
+ * binding HTTP method and pathname into AES-GCM AAD.
  */
 export async function encryptClientRequest(
   serverPublicKeyRawBase64: string,
-  payload: unknown
-): Promise<{ envelope: EncryptedRequestEnvelope; resKey: CryptoKey; aad: Uint8Array }> {
+  payload: unknown,
+  context: { method?: string; pathname: string }
+): Promise<{
+  envelope: EncryptedRequestEnvelope;
+  resKey: CryptoKey;
+  aad: Uint8Array;
+}> {
   const subtle = globalThis.crypto.subtle;
 
   const clientPair = await subtle.generateKey(
@@ -100,7 +114,12 @@ export async function encryptClientRequest(
   const ts = Date.now();
   const nonce = bytesToBase64(randomBytes(16));
   const iv = randomBytes(12);
-  const aad = utf8ToBytes(`${ts}|${nonce}`);
+  const aad = buildTransportAad(
+    context.method || "POST",
+    context.pathname,
+    ts,
+    nonce
+  );
 
   const { reqKey, resKey } = await deriveTransportKeys(
     new Uint8Array(sharedBits),

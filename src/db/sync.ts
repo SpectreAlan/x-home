@@ -7,7 +7,6 @@ export async function syncDatabaseSchema(): Promise<void> {
   }
   const sql = neon(url);
 
-  // Idempotent DDL for all tables and incremental columns (PostgreSQL 17 safe)
   await sql`
     CREATE TABLE IF NOT EXISTS system_config (
       key text PRIMARY KEY NOT NULL,
@@ -38,12 +37,26 @@ export async function syncDatabaseSchema(): Promise<void> {
     )
   `;
 
-  // Incremental columns for existing installations
   await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS dek_proof_hash text`;
   await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS auto_lock_enabled boolean DEFAULT false NOT NULL`;
   await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS auto_lock_minutes integer DEFAULT 5 NOT NULL`;
   await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS is_locked boolean DEFAULT false NOT NULL`;
   await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS lock_failed_attempts integer DEFAULT 0 NOT NULL`;
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS sessions (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+      user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      is_locked boolean DEFAULT false NOT NULL,
+      lock_failed_attempts integer DEFAULT 0 NOT NULL,
+      revoked_at timestamptz,
+      expires_at timestamptz NOT NULL,
+      created_at timestamptz DEFAULT now() NOT NULL,
+      last_seen_at timestamptz DEFAULT now() NOT NULL
+    )
+  `;
+  await sql`CREATE INDEX IF NOT EXISTS sessions_user_idx ON sessions (user_id)`;
+  await sql`CREATE INDEX IF NOT EXISTS sessions_expires_idx ON sessions (expires_at)`;
 
   await sql`
     CREATE TABLE IF NOT EXISTS otp_challenges (
@@ -57,6 +70,23 @@ export async function syncDatabaseSchema(): Promise<void> {
   `;
   await sql`CREATE INDEX IF NOT EXISTS otp_challenges_user_idx ON otp_challenges (user_id)`;
   await sql`CREATE INDEX IF NOT EXISTS otp_challenges_expires_idx ON otp_challenges (expires_at)`;
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS rate_limits (
+      key text PRIMARY KEY NOT NULL,
+      count integer DEFAULT 1 NOT NULL,
+      window_ends_at timestamptz NOT NULL
+    )
+  `;
+  await sql`CREATE INDEX IF NOT EXISTS rate_limits_window_idx ON rate_limits (window_ends_at)`;
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS used_nonces (
+      nonce text PRIMARY KEY NOT NULL,
+      expires_at timestamptz NOT NULL
+    )
+  `;
+  await sql`CREATE INDEX IF NOT EXISTS used_nonces_expires_idx ON used_nonces (expires_at)`;
 
   await sql`
     CREATE TABLE IF NOT EXISTS notes (
@@ -104,4 +134,34 @@ export async function syncDatabaseSchema(): Promise<void> {
   `;
   await sql`CREATE INDEX IF NOT EXISTS files_user_idx ON files (user_id)`;
   await sql`CREATE INDEX IF NOT EXISTS files_expires_idx ON files (expires_at)`;
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS upload_chunks (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+      file_id uuid NOT NULL,
+      user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      chunk_index integer NOT NULL,
+      total_chunks integer NOT NULL,
+      storage_path text NOT NULL,
+      storage_sha text NOT NULL,
+      chunk_size integer NOT NULL,
+      expires_at timestamptz NOT NULL,
+      created_at timestamptz DEFAULT now() NOT NULL
+    )
+  `;
+  await sql`CREATE UNIQUE INDEX IF NOT EXISTS upload_chunks_file_idx_uniq ON upload_chunks (user_id, file_id, chunk_index)`;
+  await sql`CREATE INDEX IF NOT EXISTS upload_chunks_expires_idx ON upload_chunks (expires_at)`;
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS pending_storage_deletions (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+      storage_path text NOT NULL,
+      storage_sha text NOT NULL,
+      attempts integer DEFAULT 0 NOT NULL,
+      last_error text,
+      next_retry_at timestamptz DEFAULT now() NOT NULL,
+      created_at timestamptz DEFAULT now() NOT NULL
+    )
+  `;
+  await sql`CREATE INDEX IF NOT EXISTS pending_deletions_retry_idx ON pending_storage_deletions (next_retry_at)`;
 }

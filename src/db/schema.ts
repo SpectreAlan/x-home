@@ -8,6 +8,7 @@ import {
   bigint,
   jsonb,
   index,
+  uniqueIndex,
 } from "drizzle-orm/pg-core";
 
 export interface StorageChunkRef {
@@ -40,6 +41,7 @@ export const users = pgTable("users", {
   dekProofHash: text("dek_proof_hash"),
   autoLockEnabled: boolean("auto_lock_enabled").default(false).notNull(),
   autoLockMinutes: integer("auto_lock_minutes").default(5).notNull(),
+  // Legacy account-level columns kept for backward compatibility; active locking is per-session
   isLocked: boolean("is_locked").default(false).notNull(),
   lockFailedAttempts: integer("lock_failed_attempts").default(0).notNull(),
   isActive: boolean("is_active").default(true).notNull(),
@@ -48,6 +50,30 @@ export const users = pgTable("users", {
     .notNull(),
   lastLoginAt: timestamp("last_login_at", { withTimezone: true }),
 });
+
+export const sessions = pgTable(
+  "sessions",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    isLocked: boolean("is_locked").default(false).notNull(),
+    lockFailedAttempts: integer("lock_failed_attempts").default(0).notNull(),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    lastSeenAt: timestamp("last_seen_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("sessions_user_idx").on(table.userId),
+    index("sessions_expires_idx").on(table.expiresAt),
+  ]
+);
 
 export const otpChallenges = pgTable(
   "otp_challenges",
@@ -67,6 +93,25 @@ export const otpChallenges = pgTable(
     index("otp_challenges_user_idx").on(table.userId),
     index("otp_challenges_expires_idx").on(table.expiresAt),
   ]
+);
+
+export const rateLimits = pgTable(
+  "rate_limits",
+  {
+    key: text("key").primaryKey(),
+    count: integer("count").default(1).notNull(),
+    windowEndsAt: timestamp("window_ends_at", { withTimezone: true }).notNull(),
+  },
+  (table) => [index("rate_limits_window_idx").on(table.windowEndsAt)]
+);
+
+export const usedNonces = pgTable(
+  "used_nonces",
+  {
+    nonce: text("nonce").primaryKey(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  },
+  (table) => [index("used_nonces_expires_idx").on(table.expiresAt)]
 );
 
 export const notes = pgTable(
@@ -145,7 +190,54 @@ export const files = pgTable(
   ]
 );
 
+export const uploadChunks = pgTable(
+  "upload_chunks",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    fileId: uuid("file_id").notNull(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    chunkIndex: integer("chunk_index").notNull(),
+    totalChunks: integer("total_chunks").notNull(),
+    storagePath: text("storage_path").notNull(),
+    storageSha: text("storage_sha").notNull(),
+    chunkSize: integer("chunk_size").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("upload_chunks_file_idx_uniq").on(
+      table.userId,
+      table.fileId,
+      table.chunkIndex
+    ),
+    index("upload_chunks_expires_idx").on(table.expiresAt),
+  ]
+);
+
+export const pendingStorageDeletions = pgTable(
+  "pending_storage_deletions",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    storagePath: text("storage_path").notNull(),
+    storageSha: text("storage_sha").notNull(),
+    attempts: integer("attempts").default(0).notNull(),
+    lastError: text("last_error"),
+    nextRetryAt: timestamp("next_retry_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [index("pending_deletions_retry_idx").on(table.nextRetryAt)]
+);
+
 export type UserRow = typeof users.$inferSelect;
+export type SessionRow = typeof sessions.$inferSelect;
 export type NoteRow = typeof notes.$inferSelect;
 export type BookmarkRow = typeof bookmarks.$inferSelect;
 export type FileRow = typeof files.$inferSelect;

@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import { getServerTransportPublicKeyBase64 } from "@/lib/crypto/transport-server";
 
@@ -16,9 +17,13 @@ export async function GET() {
       }
     );
   } catch (err) {
-    console.error("[handshake]", err);
+    const traceId = crypto.randomUUID().slice(0, 8);
+    console.error(
+      `[handshake][trace=${traceId}]`,
+      err instanceof Error ? err.name : "UnknownError"
+    );
     return NextResponse.json(
-      { error: "服务端加密初始化失败，请检查 SERVER_MASTER_KEY 配置" },
+      { error: `加密握手初始化失败（追踪号：${traceId}）`, traceId },
       { status: 500 }
     );
   }

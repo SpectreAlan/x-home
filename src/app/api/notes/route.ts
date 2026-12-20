@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, isNull, or } from "drizzle-orm";
+import { and, desc, eq, gt, isNull, or, sql } from "drizzle-orm";
 import { after } from "next/server";
 import { z } from "zod";
 import { getDb } from "@/db";
@@ -7,6 +7,9 @@ import { ApiError, withEncryptedApi } from "@/lib/api-wrapper";
 import { cleanupExpiredRecords } from "@/lib/cleanup";
 
 export const dynamic = "force-dynamic";
+
+const MAX_NOTE_CIPHERTEXT_LEN = 256 * 1024; // 256 KB
+const MAX_NOTES_PER_USER = 2000;
 
 const schema = z.discriminatedUnion("action", [
   z.object({
@@ -17,8 +20,8 @@ const schema = z.discriminatedUnion("action", [
     action: z.literal("create"),
     targetUserId: z.string().uuid().optional(),
     isPinned: z.boolean().default(false),
-    encryptedPayload: z.string().min(1),
-    iv: z.string().min(1),
+    encryptedPayload: z.string().min(1).max(MAX_NOTE_CIPHERTEXT_LEN),
+    iv: z.string().min(12).max(32),
     expiresAt: z.string().datetime().nullable().optional(),
   }),
   z.object({
@@ -26,8 +29,8 @@ const schema = z.discriminatedUnion("action", [
     id: z.string().uuid(),
     targetUserId: z.string().uuid().optional(),
     isPinned: z.boolean().optional(),
-    encryptedPayload: z.string().min(1).optional(),
-    iv: z.string().min(1).optional(),
+    encryptedPayload: z.string().min(1).max(MAX_NOTE_CIPHERTEXT_LEN).optional(),
+    iv: z.string().min(12).max(32).optional(),
     expiresAt: z.string().datetime().nullable().optional(),
   }),
   z.object({
@@ -66,7 +69,7 @@ export const POST = withEncryptedApi(
       const now = new Date();
       after(() => {
         cleanupExpiredRecords(ownerId).catch((e) =>
-          console.error("[notes cleanup]", e)
+          console.error("[notes cleanup]", e instanceof Error ? e.name : e)
         );
       });
 
@@ -95,6 +98,24 @@ export const POST = withEncryptedApi(
     }
 
     if (data.action === "create") {
+      const now = new Date();
+      if (data.expiresAt && new Date(data.expiresAt).getTime() <= now.getTime()) {
+        throw new ApiError("过期时间必须晚于当前时间", 400);
+      }
+
+      const [countRow] = await db
+        .select({ cnt: sql<number>`count(*)::int` })
+        .from(notes)
+        .where(
+          and(
+            eq(notes.userId, ownerId),
+            or(isNull(notes.expiresAt), gt(notes.expiresAt, now))
+          )
+        );
+      if ((countRow?.cnt || 0) >= MAX_NOTES_PER_USER) {
+        throw new ApiError(`已达到单用户便签数量上限（${MAX_NOTES_PER_USER} 条）`, 403);
+      }
+
       const [created] = await db
         .insert(notes)
         .values({
@@ -120,8 +141,13 @@ export const POST = withEncryptedApi(
     }
 
     if (data.action === "update") {
+      const now = new Date();
+      if (data.expiresAt && new Date(data.expiresAt).getTime() <= now.getTime()) {
+        throw new ApiError("过期时间必须晚于当前时间", 400);
+      }
+
       const patch: Partial<typeof notes.$inferInsert> = {
-        updatedAt: new Date(),
+        updatedAt: now,
       };
       if (data.isPinned !== undefined) patch.isPinned = data.isPinned;
       if (data.encryptedPayload !== undefined)
@@ -134,11 +160,17 @@ export const POST = withEncryptedApi(
       const [updated] = await db
         .update(notes)
         .set(patch)
-        .where(and(eq(notes.id, data.id), eq(notes.userId, ownerId)))
+        .where(
+          and(
+            eq(notes.id, data.id),
+            eq(notes.userId, ownerId),
+            or(isNull(notes.expiresAt), gt(notes.expiresAt, now))
+          )
+        )
         .returning();
 
       if (!updated) {
-        throw new ApiError("便签不存在或已被删除", 404);
+        throw new ApiError("便签不存在或已过期", 404);
       }
 
       return {

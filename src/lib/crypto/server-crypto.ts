@@ -1,5 +1,41 @@
 import crypto from "node:crypto";
 
+const SCRYPT_PARAMS = { N: 16384, r: 8, p: 1 };
+const MAX_CONCURRENT_SCRYPT = 4;
+
+let activeScrypt = 0;
+const scryptWaiters: Array<() => void> = [];
+
+async function withScryptSlot<T>(fn: () => Promise<T>): Promise<T> {
+  if (activeScrypt >= MAX_CONCURRENT_SCRYPT) {
+    await new Promise<void>((resolve) => scryptWaiters.push(resolve));
+  }
+  activeScrypt++;
+  try {
+    return await fn();
+  } finally {
+    activeScrypt--;
+    const next = scryptWaiters.shift();
+    if (next) next();
+  }
+}
+
+function scryptAsync(
+  password: string,
+  salt: string,
+  keylen: number
+): Promise<Buffer> {
+  return withScryptSlot(
+    () =>
+      new Promise<Buffer>((resolve, reject) => {
+        crypto.scrypt(password, salt, keylen, SCRYPT_PARAMS, (err, derived) => {
+          if (err) reject(err);
+          else resolve(derived);
+        });
+      })
+  );
+}
+
 function getServerSecret(): string {
   const secret = process.env.SERVER_MASTER_KEY;
   if (!secret || secret.length < 16) {
@@ -18,13 +54,28 @@ function getServerAesKey(): Buffer {
     .digest();
 }
 
+export async function hashPasswordAsync(password: string): Promise<string> {
+  const salt = crypto.randomBytes(16).toString("hex");
+  const derived = await scryptAsync(password, salt, 64);
+  return `scrypt:${salt}:${derived.toString("hex")}`;
+}
+
+export async function verifyPasswordAsync(
+  password: string,
+  storedHash: string
+): Promise<boolean> {
+  const parts = storedHash.split(":");
+  if (parts.length !== 3 || parts[0] !== "scrypt") return false;
+  const [, salt, hexKey] = parts;
+  const derived = await scryptAsync(password, salt, 64);
+  const storedBuf = Buffer.from(hexKey, "hex");
+  if (derived.length !== storedBuf.length) return false;
+  return crypto.timingSafeEqual(derived, storedBuf);
+}
+
 export function hashPassword(password: string): string {
   const salt = crypto.randomBytes(16).toString("hex");
-  const derived = crypto.scryptSync(password, salt, 64, {
-    N: 16384,
-    r: 8,
-    p: 1,
-  });
+  const derived = crypto.scryptSync(password, salt, 64, SCRYPT_PARAMS);
   return `scrypt:${salt}:${derived.toString("hex")}`;
 }
 
@@ -32,11 +83,7 @@ export function verifyPassword(password: string, storedHash: string): boolean {
   const parts = storedHash.split(":");
   if (parts.length !== 3 || parts[0] !== "scrypt") return false;
   const [, salt, hexKey] = parts;
-  const derived = crypto.scryptSync(password, salt, 64, {
-    N: 16384,
-    r: 8,
-    p: 1,
-  });
+  const derived = crypto.scryptSync(password, salt, 64, SCRYPT_PARAMS);
   const storedBuf = Buffer.from(hexKey, "hex");
   if (derived.length !== storedBuf.length) return false;
   return crypto.timingSafeEqual(derived, storedBuf);
@@ -78,6 +125,10 @@ export function hashOtpCode(code: string, challengeSalt: string): string {
     .createHmac("sha256", `${getServerSecret()}:${challengeSalt}`)
     .update(code)
     .digest("hex");
+}
+
+export function sha256Hex(input: string): string {
+  return crypto.createHash("sha256").update(input).digest("hex");
 }
 
 export function generateNumericOtp(length = 6): string {

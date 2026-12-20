@@ -1,27 +1,44 @@
 import crypto from "node:crypto";
+import { z } from "zod";
+import { getDb } from "@/db";
+import { usedNonces } from "@/db/schema";
 import {
   base64ToBytes,
   bytesToBase64,
   bytesToUtf8,
   randomBytes,
   toArrayBuffer,
-  utf8ToBytes,
 } from "./encoding";
 import {
+  buildTransportAad,
   deriveTransportKeys,
   type EncryptedRequestEnvelope,
   type EncryptedResponseEnvelope,
 } from "./transport-shared";
 
-// In-memory short-lived replay nonce cache per warm instance (timestamp window ±120s)
+// Bounded in-memory fast-path cache (never grows unbounded)
 const seenNonces = new Map<string, number>();
+const MAX_NONCE_CACHE_SIZE = 2_000;
 const MAX_CLOCK_SKEW_MS = 120_000;
+
+const BASE64_REGEX = /^[A-Za-z0-9+/]+={0,2}$/;
+
+const envelopeSchema = z.object({
+  v: z.literal(1),
+  cpk: z.string().min(80).max(100).regex(BASE64_REGEX),
+  ts: z.number().int().finite(),
+  nonce: z.string().min(20).max(32).regex(BASE64_REGEX),
+  iv: z.string().min(16).max(24).regex(BASE64_REGEX),
+  data: z.string().min(20).regex(BASE64_REGEX),
+});
 
 function getMasterSecret(): string {
   const secret = process.env.SERVER_MASTER_KEY;
   if (!secret || secret.length < 16) {
     if (process.env.NODE_ENV === "production") {
-      throw new Error("SERVER_MASTER_KEY must be set in production (min 16 chars).");
+      throw new Error(
+        "SERVER_MASTER_KEY must be set in production (min 16 chars)."
+      );
     }
     return "dev-fallback-server-master-key-change-in-production-0123456789";
   }
@@ -33,7 +50,6 @@ function getServerECDH() {
     .createHash("sha256")
     .update(`xhome-ecdh-p256-v1:${getMasterSecret()}`)
     .digest();
-  // Ensure scalar is strictly in [1, n-1] for P-256
   hash[0] = hash[0] & 0x7f;
   if (hash.every((b) => b === 0)) {
     hash[31] = 1;
@@ -48,36 +64,67 @@ export function getServerTransportPublicKeyBase64(): string {
   return ecdh.getPublicKey().toString("base64");
 }
 
-function pruneNonces(now: number) {
-  if (seenNonces.size < 500) return;
-  for (const [k, exp] of seenNonces.entries()) {
-    if (exp < now) seenNonces.delete(k);
+function cacheNonceLocally(nonceKey: string, expiresAtMs: number) {
+  const now = Date.now();
+  if (seenNonces.size >= MAX_NONCE_CACHE_SIZE) {
+    for (const [k, exp] of seenNonces.entries()) {
+      if (exp <= now || seenNonces.size >= MAX_NONCE_CACHE_SIZE) {
+        seenNonces.delete(k);
+        if (seenNonces.size < MAX_NONCE_CACHE_SIZE * 0.8) break;
+      }
+    }
   }
+  seenNonces.set(nonceKey, expiresAtMs);
 }
 
+/**
+ * Validates envelope strictly, decrypts AES-GCM with method+pathname AAD,
+ * and registers nonce ONLY AFTER successful authenticated decryption (both local cache + shared DB).
+ */
 export async function decryptServerRequest<T = Record<string, unknown>>(
-  envelope: EncryptedRequestEnvelope
+  rawEnvelope: unknown,
+  context: { method: string; pathname: string; persistNonce?: boolean }
 ): Promise<{ payload: T; resKey: CryptoKey; aad: Uint8Array }> {
-  if (!envelope || envelope.v !== 1 || !envelope.cpk || !envelope.nonce || !envelope.iv || !envelope.data) {
+  const parsed = envelopeSchema.safeParse(rawEnvelope);
+  if (!parsed.success) {
     throw new Error("Invalid encrypted request envelope");
   }
+  const envelope: EncryptedRequestEnvelope = parsed.data;
 
   const now = Date.now();
-  if (Math.abs(now - envelope.ts) > MAX_CLOCK_SKEW_MS) {
+  if (!Number.isFinite(envelope.ts) || Math.abs(now - envelope.ts) > MAX_CLOCK_SKEW_MS) {
     throw new Error("Request timestamp expired or clock skew too large");
   }
 
-  pruneNonces(now);
-  if (seenNonces.has(envelope.nonce)) {
+  const cpkBytes = base64ToBytes(envelope.cpk);
+  const nonceBytes = base64ToBytes(envelope.nonce);
+  const ivBytes = base64ToBytes(envelope.iv);
+  if (cpkBytes.byteLength !== 65 || cpkBytes[0] !== 0x04) {
+    throw new Error("Invalid client public key format");
+  }
+  if (nonceBytes.byteLength !== 16) {
+    throw new Error("Invalid nonce length");
+  }
+  if (ivBytes.byteLength !== 12) {
+    throw new Error("Invalid IV length");
+  }
+
+  const nonceScopeKey = `${context.method.toUpperCase()}:${context.pathname}:${envelope.nonce}`;
+  const cachedExp = seenNonces.get(nonceScopeKey);
+  if (cachedExp && cachedExp > now) {
     throw new Error("Duplicate request nonce detected (replay blocked)");
   }
-  seenNonces.set(envelope.nonce, now + MAX_CLOCK_SKEW_MS);
 
+  // Decrypt FIRST before mutating any nonce cache or database
   const ecdh = getServerECDH();
-  const clientPubBuf = Buffer.from(envelope.cpk, "base64");
-  const sharedSecret = ecdh.computeSecret(clientPubBuf);
+  const sharedSecret = ecdh.computeSecret(Buffer.from(cpkBytes));
 
-  const aad = utf8ToBytes(`${envelope.ts}|${envelope.nonce}`);
+  const aad = buildTransportAad(
+    context.method,
+    context.pathname,
+    envelope.ts,
+    envelope.nonce
+  );
   const { reqKey, resKey } = await deriveTransportKeys(
     new Uint8Array(sharedSecret),
     envelope.nonce
@@ -86,7 +133,7 @@ export async function decryptServerRequest<T = Record<string, unknown>>(
   const plain = await globalThis.crypto.subtle.decrypt(
     {
       name: "AES-GCM",
-      iv: toArrayBuffer(base64ToBytes(envelope.iv)),
+      iv: toArrayBuffer(ivBytes),
       additionalData: toArrayBuffer(aad),
     },
     reqKey,
@@ -94,6 +141,27 @@ export async function decryptServerRequest<T = Record<string, unknown>>(
   );
 
   const payload = JSON.parse(bytesToUtf8(new Uint8Array(plain))) as T;
+
+  // Register nonce ONLY after authenticated decryption succeeds
+  const expiresAtMs = now + MAX_CLOCK_SKEW_MS * 2;
+  if (context.persistNonce !== false) {
+    const db = getDb();
+    const inserted = await db
+      .insert(usedNonces)
+      .values({
+        nonce: nonceScopeKey,
+        expiresAt: new Date(expiresAtMs),
+      })
+      .onConflictDoNothing()
+      .returning({ nonce: usedNonces.nonce });
+
+    if (inserted.length === 0) {
+      cacheNonceLocally(nonceScopeKey, expiresAtMs);
+      throw new Error("Duplicate request nonce detected (replay blocked)");
+    }
+  }
+  cacheNonceLocally(nonceScopeKey, expiresAtMs);
+
   return { payload, resKey, aad };
 }
 
@@ -110,7 +178,7 @@ export async function encryptServerResponse(
       additionalData: toArrayBuffer(aad),
     },
     resKey,
-    toArrayBuffer(utf8ToBytes(JSON.stringify(data)))
+    toArrayBuffer(new TextEncoder().encode(JSON.stringify(data)))
   );
   return {
     v: 1,

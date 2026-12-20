@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   ArrowLeft,
@@ -17,6 +18,7 @@ import { securePost } from "@/lib/api-client";
 import type { UserProfile } from "@/lib/types";
 
 export default function LoginPage() {
+  const router = useRouter();
   const { showToast } = useToast();
   const { unlockWithVaultKey } = useVault();
 
@@ -131,7 +133,8 @@ export default function LoginPage() {
         rawRedirect && rawRedirect.startsWith("/") && !rawRedirect.startsWith("//")
           ? rawRedirect
           : "/";
-      window.location.replace(safeTarget);
+      // Client-side replace preserves in-memory non-extractable CryptoKeys without writing secrets to storage
+      router.replace(safeTarget);
     } catch (err) {
       showToast(err instanceof Error ? err.message : "登录验证失败", "error");
     } finally {

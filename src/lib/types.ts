@@ -1,5 +1,3 @@
-import type { StorageChunkRef } from "@/db/schema";
-
 export interface NotePayload {
   title: string;
   content: string;
@@ -48,7 +46,6 @@ export interface DecryptedFile {
   isPinned: boolean;
   fileSize: number;
   chunkCount: number;
-  storageChunks?: StorageChunkRef[];
   expiresAt: string | null;
   createdAt: string;
   updatedAt: string;
@@ -68,7 +65,6 @@ export interface EncryptedRecordDto {
 export interface EncryptedFileDto extends EncryptedRecordDto {
   fileSize: number;
   chunkCount: number;
-  storageChunks: StorageChunkRef[];
 }
 
 export interface UserProfile {

@@ -1,17 +1,20 @@
-import crypto from "node:crypto";
-import { eq } from "drizzle-orm";
+import { and, eq, gt, lt, sql } from "drizzle-orm";
 import { z } from "zod";
 import { getDb } from "@/db";
-import { otpChallenges, users } from "@/db/schema";
+import { otpChallenges, sessions, users } from "@/db/schema";
 import { ApiError, withEncryptedApi } from "@/lib/api-wrapper";
-import { hashOtpCode } from "@/lib/crypto/server-crypto";
+import { hashOtpCode, sha256Hex } from "@/lib/crypto/server-crypto";
+import { consumeRateLimit, getTrustedClientIp } from "@/lib/rate-limit";
 import {
   SESSION_COOKIE_NAME,
   SESSION_MAX_AGE_SECONDS,
+  getSessionCookieOptions,
   signSessionToken,
 } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
+
+const MAX_OTP_ATTEMPTS = 5;
 
 const schema = z.object({
   challengeId: z.string().uuid("无效的验证会话"),
@@ -29,40 +32,66 @@ export const POST = withEncryptedApi(
       throw new ApiError(parsed.error.issues[0]?.message || "验证码格式错误", 400);
     }
 
-    const db = getDb();
-    const [challenge] = await db
-      .select()
-      .from(otpChallenges)
-      .where(eq(otpChallenges.id, parsed.data.challengeId))
-      .limit(1);
-
-    if (!challenge) {
-      throw new ApiError("验证会话不存在或已失效，请重新获取验证码", 400);
-    }
-
-    if (challenge.expiresAt.getTime() < Date.now()) {
-      await db.delete(otpChallenges).where(eq(otpChallenges.id, challenge.id));
-      throw new ApiError("验证码已过期，请重新获取", 400);
-    }
-
-    if (challenge.attempts >= 5) {
-      await db.delete(otpChallenges).where(eq(otpChallenges.id, challenge.id));
-      throw new ApiError("错误次数过多，验证码已作废，请重新获取", 429);
-    }
-
-    const expectedHash = hashOtpCode(parsed.data.code, challenge.id);
-    const valid = crypto.timingSafeEqual(
-      Buffer.from(expectedHash, "hex"),
-      Buffer.from(challenge.codeHash, "hex")
-    );
-
-    if (!valid) {
-      await db
-        .update(otpChallenges)
-        .set({ attempts: challenge.attempts + 1 })
-        .where(eq(otpChallenges.id, challenge.id));
+    const ip = getTrustedClientIp(req);
+    const ipLimit = await consumeRateLimit({
+      key: `otp-verify-ip:${sha256Hex(ip)}`,
+      maxRequests: 25,
+      windowSeconds: 600,
+    });
+    if (!ipLimit.allowed) {
       throw new ApiError(
-        `验证码错误（还可重试 ${Math.max(0, 4 - challenge.attempts)} 次）`,
+        `验证尝试过于频繁，请 ${ipLimit.retryAfterSeconds} 秒后再试`,
+        429
+      );
+    }
+
+    const db = getDb();
+    const now = new Date();
+    const expectedHash = hashOtpCode(parsed.data.code, parsed.data.challengeId);
+
+    // Atomic conditional consumption: ONLY ONE concurrent request can ever delete & win
+    const [consumed] = await db
+      .delete(otpChallenges)
+      .where(
+        and(
+          eq(otpChallenges.id, parsed.data.challengeId),
+          eq(otpChallenges.codeHash, expectedHash),
+          lt(otpChallenges.attempts, MAX_OTP_ATTEMPTS),
+          gt(otpChallenges.expiresAt, now)
+        )
+      )
+      .returning({ userId: otpChallenges.userId });
+
+    if (!consumed) {
+      // Atomic increment of attempts on existing non-expired challenge
+      const [failedRow] = await db
+        .update(otpChallenges)
+        .set({ attempts: sql`${otpChallenges.attempts} + 1` })
+        .where(
+          and(
+            eq(otpChallenges.id, parsed.data.challengeId),
+            gt(otpChallenges.expiresAt, now)
+          )
+        )
+        .returning({ id: otpChallenges.id, attempts: otpChallenges.attempts });
+
+      if (!failedRow) {
+        await db
+          .delete(otpChallenges)
+          .where(eq(otpChallenges.id, parsed.data.challengeId))
+          .catch(() => {});
+        throw new ApiError("验证会话不存在或已过期，请重新获取验证码", 400);
+      }
+
+      if (failedRow.attempts >= MAX_OTP_ATTEMPTS) {
+        await db
+          .delete(otpChallenges)
+          .where(eq(otpChallenges.id, failedRow.id));
+        throw new ApiError("错误次数过多，验证码已作废，请重新获取", 429);
+      }
+
+      throw new ApiError(
+        `验证码错误（还可重试 ${Math.max(0, MAX_OTP_ATTEMPTS - failedRow.attempts)} 次）`,
         401
       );
     }
@@ -70,44 +99,46 @@ export const POST = withEncryptedApi(
     const [user] = await db
       .select()
       .from(users)
-      .where(eq(users.id, challenge.userId))
+      .where(eq(users.id, consumed.userId))
       .limit(1);
 
     if (!user || !user.isActive) {
       throw new ApiError("账号不可用", 403);
     }
 
-    // Consume OTP, reset lock state & update last login
-    await Promise.all([
-      db.delete(otpChallenges).where(eq(otpChallenges.id, challenge.id)),
+    const sessionExpiresAt = new Date(
+      Date.now() + SESSION_MAX_AGE_SECONDS * 1000
+    );
+
+    const [[createdSession]] = await Promise.all([
       db
-        .update(users)
-        .set({
-          lastLoginAt: new Date(),
+        .insert(sessions)
+        .values({
+          userId: user.id,
           isLocked: false,
           lockFailedAttempts: 0,
+          expiresAt: sessionExpiresAt,
         })
+        .returning({ id: sessions.id }),
+      db
+        .update(users)
+        .set({ lastLoginAt: now })
         .where(eq(users.id, user.id)),
     ]);
 
     const token = await signSessionToken({
+      sid: createdSession.id,
       uid: user.id,
       username: user.username,
       role: user.role,
     });
 
-    const isHttps =
-      req.headers.get("x-forwarded-proto") === "https" ||
-      req.nextUrl.protocol === "https:";
-
     applyResponse((res) => {
-      res.cookies.set(SESSION_COOKIE_NAME, token, {
-        httpOnly: true,
-        secure: isHttps,
-        sameSite: "lax",
-        path: "/",
-        maxAge: SESSION_MAX_AGE_SECONDS,
-      });
+      res.cookies.set(
+        SESSION_COOKIE_NAME,
+        token,
+        getSessionCookieOptions(req, SESSION_MAX_AGE_SECONDS)
+      );
     });
 
     return {
@@ -124,7 +155,7 @@ export const POST = withEncryptedApi(
         isLocked: false,
         lockFailedAttempts: 0,
         createdAt: user.createdAt.toISOString(),
-        lastLoginAt: new Date().toISOString(),
+        lastLoginAt: now.toISOString(),
       },
     };
   }

@@ -47,6 +47,7 @@ const registerSchema = z.object({
 export const POST = withEncryptedApi(
   {
     requireAuth: false,
+    requireBotId: true,
     sharedIngressLimit: {
       keyPrefix: "register-ingress",
       maxPerIp: 10,

@@ -7,8 +7,12 @@ import { getCandidateOtpHashes } from "@/lib/crypto/server-crypto";
 import {
   SESSION_COOKIE_NAME,
   SESSION_MAX_AGE_SECONDS,
+  TRUSTED_DEVICE_COOKIE_NAME,
+  TRUSTED_DEVICE_MAX_AGE_SECONDS,
   getSessionCookieOptions,
+  getTrustedDeviceCookieOptions,
   signSessionToken,
+  signTrustedDeviceToken,
 } from "@/lib/session";
 import { normalizeUuid } from "@/lib/uuid";
 
@@ -27,6 +31,8 @@ const schema = z.object({
 export const POST = withEncryptedApi(
   {
     requireAuth: false,
+    requireBotId: true,
+    allowTrustedDeviceBypassIngress: true,
     // Shared rate limit runs BEFORE decryption & nonce persistence
     sharedIngressLimit: {
       keyPrefix: "otp-verify",
@@ -144,18 +150,29 @@ export const POST = withEncryptedApi(
       throw new ApiError("账号不可用", 403);
     }
 
-    const token = await signSessionToken({
-      sid: createdSessions[0].id,
-      uid: user.id,
-      username: user.username,
-      role: user.role,
-    });
+    const [token, trustedDeviceToken] = await Promise.all([
+      signSessionToken({
+        sid: createdSessions[0].id,
+        uid: user.id,
+        username: user.username,
+        role: user.role,
+      }),
+      signTrustedDeviceToken({
+        uid: user.id,
+        cv: user.credentialVersion,
+      }),
+    ]);
 
     applyResponse((res) => {
       res.cookies.set(
         SESSION_COOKIE_NAME,
         token,
         getSessionCookieOptions(req, SESSION_MAX_AGE_SECONDS)
+      );
+      res.cookies.set(
+        TRUSTED_DEVICE_COOKIE_NAME,
+        trustedDeviceToken,
+        getTrustedDeviceCookieOptions(req, TRUSTED_DEVICE_MAX_AGE_SECONDS)
       );
     });
 

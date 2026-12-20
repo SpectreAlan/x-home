@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { checkBotId } from "botid/server";
 import { and, eq, gt, isNull } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import { getDb, getNeonSql } from "@/db";
@@ -16,9 +17,12 @@ import {
 } from "./rate-limit";
 import {
   SESSION_COOKIE_NAME,
+  TRUSTED_DEVICE_COOKIE_NAME,
   getSessionCookieOptions,
   verifySessionToken,
+  verifyTrustedDeviceToken,
   type SessionPayload,
+  type TrustedDevicePayload,
 } from "./session";
 import { normalizeUuid } from "./uuid";
 
@@ -60,6 +64,10 @@ interface HandlerOptions {
     maxRequests: number;
     windowMs: number;
   };
+  /** Enforce Vercel BotID invisible challenge BEFORE rate-limit DB writes, decryption, and scrypt */
+  requireBotId?: boolean;
+  /** Isolate cryptographically verified trusted devices from the shared anonymous global ingress pool */
+  allowTrustedDeviceBypassIngress?: boolean;
   /** Pre-decrypt shared cross-instance rate limit (single fixed-key counter row, executed BEFORE nonce persistence) */
   sharedIngressLimit?: {
     keyPrefix: string;
@@ -195,6 +203,7 @@ export function withEncryptedApi<
     req: NextRequest;
     body: TBody;
     session: VerifiedSessionContext | null;
+    trustedDevice: TrustedDevicePayload | null;
     applyResponse: (fn: (res: NextResponse) => void) => void;
   }) => Promise<TRes>
 ) {
@@ -204,6 +213,18 @@ export function withEncryptedApi<
 
     try {
       assertTrustedOrigin(req);
+
+      // 0. Vercel BotID invisible challenge verification BEFORE any DB writes, decryption, or scrypt.
+      // Only enforced on Vercel runtime (where VERCEL_OIDC_TOKEN is injected) unless BOTID_FORCE_CHECK=true.
+      if (
+        options.requireBotId &&
+        (process.env.VERCEL === "1" || process.env.BOTID_FORCE_CHECK === "true")
+      ) {
+        const verification = await checkBotId();
+        if (verification.isBot) {
+          throw new ApiError("安全校验未通过，请刷新页面后重试", 403);
+        }
+      }
 
       // 1. Pre-decrypt in-memory burst guard on anonymous endpoints (zero DB writes on flood!)
       const defaultAnonIngress = !options.requireAuth
@@ -244,17 +265,35 @@ export function withEncryptedApi<
         throw new ApiError("加密请求校验失败，请刷新页面重试", 400);
       }
 
+      // Pure in-memory HMAC verification of trusted-device cookie (zero DB reads)
+      const trustedDevice = options.allowTrustedDeviceBypassIngress
+        ? await verifyTrustedDeviceToken(
+            req.cookies.get(TRUSTED_DEVICE_COOKIE_NAME)?.value
+          )
+        : null;
+
       // 2b. Atomic shared cross-instance ingress budget BEFORE decrypting & persisting used_nonces:
       // Checks BOTH per-IP and global budgets BEFORE writing:
       // - Exhausted IP -> 0 DB writes (does not drain global pool)
       // - Exhausted global -> 0 DB writes (does not create high-cardinality IP rows)
+      // - Valid trusted devices use an isolated per-uid bucket so anonymous random-IP floods cannot DoS the owner
       if (options.sharedIngressLimit) {
         const ip = getTrustedClientIp(req);
+        const useTrustedBucket = Boolean(
+          options.allowTrustedDeviceBypassIngress && trustedDevice
+        );
+        const bucketPrefix = useTrustedBucket
+          ? `${options.sharedIngressLimit.keyPrefix}:td:${sha256Hex(trustedDevice!.uid).slice(0, 16)}`
+          : options.sharedIngressLimit.keyPrefix;
         const ingressLim = await consumeSharedIngressLimit({
-          keyPrefix: options.sharedIngressLimit.keyPrefix,
-          ipKey: `${options.sharedIngressLimit.keyPrefix}:ip:${sha256Hex(ip)}`,
-          maxPerIp: options.sharedIngressLimit.maxPerIp,
-          maxGlobal: options.sharedIngressLimit.maxGlobal,
+          keyPrefix: bucketPrefix,
+          ipKey: `${bucketPrefix}:ip:${sha256Hex(ip)}`,
+          maxPerIp: useTrustedBucket
+            ? Math.min(options.sharedIngressLimit.maxPerIp, 15)
+            : options.sharedIngressLimit.maxPerIp,
+          maxGlobal: useTrustedBucket
+            ? 40
+            : options.sharedIngressLimit.maxGlobal,
           windowSeconds: options.sharedIngressLimit.windowSeconds,
         });
         if (!ingressLim.allowed) {
@@ -350,6 +389,7 @@ export function withEncryptedApi<
         req,
         body: decrypted.payload,
         session,
+        trustedDevice,
         applyResponse: (fn) => responseModifiers.push(fn),
       });
 

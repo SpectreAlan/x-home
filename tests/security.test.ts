@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { PROTECTED_BOTID_ROUTES } from "../src/lib/botid-routes";
 import { validateAdminInitCredentials } from "../src/lib/bootstrap";
 import { bytesToBase64, randomBytes } from "../src/lib/crypto/encoding";
 import {
@@ -65,7 +66,11 @@ import {
   isValidGitSha,
   type GitHubStorageConfig,
 } from "../src/lib/github-storage";
-import { sendPushDeerMessage } from "../src/lib/pushdeer";
+import {
+  maskClientIp,
+  sendPushDeerMessage,
+  sendSuspiciousLoginAlertViaPushDeer,
+} from "../src/lib/pushdeer";
 import {
   checkIngressBurstLimit,
   getTrustedClientIp,
@@ -76,7 +81,12 @@ import {
   toSafeBookmarkHref,
   validateAndNormalizeBookmarkUrl,
 } from "../src/lib/safe-url";
-import { signSessionToken, verifySessionToken } from "../src/lib/session";
+import {
+  signSessionToken,
+  signTrustedDeviceToken,
+  verifySessionToken,
+  verifyTrustedDeviceToken,
+} from "../src/lib/session";
 import { computeExpiresAt, formatRemainingTtl } from "../src/lib/ttl";
 import { normalizeUuid } from "../src/lib/uuid";
 
@@ -1421,6 +1431,98 @@ async function testEncryptedLockPasswordDoubleEnvelopeAndRotation() {
   );
 }
 
+async function testBotIdRoutesTrustedDeviceAndSuspiciousAlert() {
+  // 1. BotID protected routes must cover public auth mutation endpoints and exclude cron endpoints
+  const routeKeys = PROTECTED_BOTID_ROUTES.map((r) => `${r.method}:${r.path}`);
+  assert.ok(routeKeys.includes("POST:/api/auth/login-init"));
+  assert.ok(routeKeys.includes("POST:/api/auth/login-verify"));
+  assert.ok(routeKeys.includes("POST:/api/auth/register"));
+  assert.ok(
+    !PROTECTED_BOTID_ROUTES.some((r) => r.path.includes("/api/cron")),
+    "Cron routes must never be gated by browser BotID"
+  );
+
+  // 2. Trusted-device HMAC cookie signing, verification, tamper/expiry rejection, and domain separation
+  const tdToken = await signTrustedDeviceToken({ uid: USER_A, cv: 2 }, 3600);
+  const tdVerified = await verifyTrustedDeviceToken(tdToken);
+  assert.ok(tdVerified);
+  assert.equal(tdVerified.uid, USER_A);
+  assert.equal(tdVerified.cv, 2);
+
+  // Tampered payload or signature must fail
+  assert.equal(await verifyTrustedDeviceToken(`${tdToken}x`), null);
+  const [tdBody, tdSig] = tdToken.split(".");
+  assert.equal(
+    await verifyTrustedDeviceToken(`${tdBody.slice(0, -2)}AA.${tdSig}`),
+    null
+  );
+
+  // Expired trusted-device token must fail
+  const expiredTd = await signTrustedDeviceToken({ uid: USER_A, cv: 2 }, -5);
+  assert.equal(await verifyTrustedDeviceToken(expiredTd), null);
+
+  // Strict domain separation: trusted-device token cannot verify as session token & vice versa
+  assert.equal(await verifySessionToken(tdToken), null);
+  const sessionToken = await signSessionToken(
+    {
+      sid: "33333333-3333-4333-8333-333333333333",
+      uid: USER_A,
+      username: "alan",
+      role: "admin",
+    },
+    3600
+  );
+  assert.equal(await verifyTrustedDeviceToken(sessionToken), null);
+
+  // 3. IP masking and PushDeer suspicious login / circuit breaker alerts
+  assert.equal(maskClientIp("203.0.113.42"), "203.0.*.*");
+  assert.equal(maskClientIp("2001:db8:85a3::8a2e:370:7334"), "2001:db8:*:*");
+  assert.equal(maskClientIp("unknown"), "未知来源");
+
+  let capturedBody = "";
+  const mockFetch: typeof fetch = async (_input, init) => {
+    capturedBody = String(init?.body || "");
+    return new Response(JSON.stringify({ code: 0, content: { result: [] } }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+
+  const warnRes = await sendSuspiciousLoginAlertViaPushDeer(
+    "PDU_TEST_KEY",
+    {
+      username: "alan",
+      failedCount: 5,
+      windowMinutes: 15,
+      clientIp: "203.0.113.42",
+      circuitBreakerTriggered: false,
+    },
+    { fetchImpl: mockFetch }
+  );
+  assert.equal(warnRes.ok, true);
+  assert.ok(decodeURIComponent(capturedBody).includes("安全告警"));
+  assert.ok(decodeURIComponent(capturedBody).includes("203.0.*.*"));
+
+  const tripRes = await sendSuspiciousLoginAlertViaPushDeer(
+    "PDU_TEST_KEY",
+    {
+      username: "alan",
+      failedCount: 15,
+      windowMinutes: 15,
+      clientIp: "198.51.100.7",
+      circuitBreakerTriggered: true,
+    },
+    { fetchImpl: mockFetch }
+  );
+  assert.equal(tripRes.ok, true);
+  assert.ok(decodeURIComponent(capturedBody).includes("安全熔断"));
+  assert.ok(decodeURIComponent(capturedBody).includes("受信任浏览器"));
+
+  console.log(
+    "[PASS] 22. BotID route coverage, domain-separated trusted device cookie & PushDeer brute-force alerts"
+  );
+}
+
 async function main() {
   await testGitHubStoragePathValidation();
   await testProdAdminCredentialsGuard();
@@ -1443,7 +1545,8 @@ async function main() {
   await testStrictKeyRotationEngineAndRollingDeployOtp();
   await testVaultKeyRotationSelfCheck();
   await testEncryptedLockPasswordDoubleEnvelopeAndRotation();
-  console.log("\nALL 21 SECURITY TEST SUITES PASSED!");
+  await testBotIdRoutesTrustedDeviceAndSuspiciousAlert();
+  console.log("\nALL 22 SECURITY TEST SUITES PASSED!");
 }
 
 main().catch((err) => {

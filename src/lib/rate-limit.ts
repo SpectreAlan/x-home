@@ -160,16 +160,38 @@ export async function consumeRateLimit(params: {
 }
 
 /**
- * Reads current active window count for a rate-limit key without mutating it.
+ * Reads current active window count & remaining seconds for a rate-limit key without mutating it.
  */
-export async function getRateLimitCount(key: string): Promise<number> {
+export async function getRateLimitState(
+  key: string
+): Promise<{ count: number; retryAfterSeconds: number }> {
   const db = getDb();
   const [row] = await db
-    .select({ count: rateLimits.count })
+    .select({
+      count: rateLimits.count,
+      windowEndsAt: rateLimits.windowEndsAt,
+    })
     .from(rateLimits)
     .where(and(eq(rateLimits.key, key), gt(rateLimits.windowEndsAt, new Date())))
     .limit(1);
-  return row?.count ?? 0;
+  if (!row) {
+    return { count: 0, retryAfterSeconds: 0 };
+  }
+  return {
+    count: row.count,
+    retryAfterSeconds: Math.max(
+      1,
+      Math.ceil((row.windowEndsAt.getTime() - Date.now()) / 1000)
+    ),
+  };
+}
+
+/**
+ * Reads current active window count for a rate-limit key without mutating it.
+ */
+export async function getRateLimitCount(key: string): Promise<number> {
+  const state = await getRateLimitState(key);
+  return state.count;
 }
 
 export interface SharedIngressLimitResult {

@@ -10,6 +10,7 @@ export async function middleware(req: NextRequest) {
   if (
     pathname.startsWith("/api") ||
     pathname.startsWith("/_next") ||
+    pathname.startsWith("/149e9513-01fa-4fb0-aad4-566afd725d1b/") ||
     pathname === "/manifest.json" ||
     pathname === "/icon.svg" ||
     pathname === "/favicon.ico"

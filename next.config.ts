@@ -55,6 +55,21 @@ const nextConfig: NextConfig = {
   },
   webpack: (config, { isServer, dev }) => {
     if (!isServer && !dev && enableObfuscation) {
+      if (
+        config.optimization?.splitChunks &&
+        typeof config.optimization.splitChunks === "object"
+      ) {
+        config.optimization.splitChunks.cacheGroups = {
+          ...config.optimization.splitChunks.cacheGroups,
+          botid: {
+            test: /[\\/]node_modules[\\/]botid[\\/]/,
+            name: "botid-sdk",
+            chunks: "all",
+            priority: 40,
+            enforce: true,
+          },
+        };
+      }
       config.plugins.push(
         new WebpackObfuscator(
           {
@@ -90,6 +105,9 @@ const nextConfig: NextConfig = {
             "static/chunks/polyfills-*.js",
             "static/chunks/vendors-*.js",
             "static/chunks/4bd1b696-*.js",
+            "static/chunks/botid-sdk*.js",
+            "static/chunks/instrumentation-client*.js",
+            "static/chunks/app/instrumentation-client*.js",
           ]
         )
       );

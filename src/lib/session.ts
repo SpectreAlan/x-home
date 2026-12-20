@@ -10,11 +10,20 @@ import {
 export const SESSION_COOKIE_NAME = "xhome_session";
 export const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 7; // 7 days
 
+export const TRUSTED_DEVICE_COOKIE_NAME = "xhome_trusted_device";
+export const TRUSTED_DEVICE_MAX_AGE_SECONDS = 60 * 60 * 24 * 30; // 30 days
+
 export interface SessionPayload {
   sid: string; // Server-side session row UUID (revokable)
   uid: string;
   username: string;
   role: "admin" | "user";
+  exp: number; // Unix seconds
+}
+
+export interface TrustedDevicePayload {
+  uid: string;
+  cv: number; // Bound to users.credential_version; changing password revokes all trusted devices
   exp: number; // Unix seconds
 }
 
@@ -47,10 +56,10 @@ function fromBase64Url(str: string): Uint8Array {
   return base64ToBytes(padded + "=".repeat(padLen));
 }
 
-async function getHmacKey(): Promise<CryptoKey> {
+async function getHmacKey(domain = "xhome-session-v2"): Promise<CryptoKey> {
   return globalThis.crypto.subtle.importKey(
     "raw",
-    toArrayBuffer(utf8ToBytes(`xhome-session-v2:${getSessionSecret()}`)),
+    toArrayBuffer(utf8ToBytes(`${domain}:${getSessionSecret()}`)),
     { name: "HMAC", hash: "SHA-256" },
     false,
     ["sign", "verify"]
@@ -119,6 +128,70 @@ export async function verifySessionToken(
       bytesToUtf8(fromBase64Url(body))
     ) as SessionPayload;
     if (!payload.sid || !payload.uid || !payload.username || !payload.exp) {
+      return null;
+    }
+    if (payload.exp < Math.floor(Date.now() / 1000)) return null;
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+export function getTrustedDeviceCookieOptions(
+  req: NextRequest,
+  maxAge = TRUSTED_DEVICE_MAX_AGE_SECONDS
+) {
+  return getSessionCookieOptions(req, maxAge);
+}
+
+export async function signTrustedDeviceToken(
+  payload: Omit<TrustedDevicePayload, "exp">,
+  maxAgeSeconds = TRUSTED_DEVICE_MAX_AGE_SECONDS
+): Promise<string> {
+  const fullPayload: TrustedDevicePayload = {
+    uid: payload.uid,
+    cv: payload.cv,
+    exp: Math.floor(Date.now() / 1000) + maxAgeSeconds,
+  };
+  const body = toBase64Url(utf8ToBytes(JSON.stringify(fullPayload)));
+  const key = await getHmacKey("xhome-trusted-device-v1");
+  const sig = await globalThis.crypto.subtle.sign(
+    "HMAC",
+    key,
+    toArrayBuffer(utf8ToBytes(body))
+  );
+  return `${body}.${toBase64Url(new Uint8Array(sig))}`;
+}
+
+export async function verifyTrustedDeviceToken(
+  token: string | undefined | null
+): Promise<TrustedDevicePayload | null> {
+  if (!token) return null;
+  const parts = token.split(".");
+  if (parts.length !== 2) return null;
+  const [body, sigStr] = parts;
+
+  try {
+    const key = await getHmacKey("xhome-trusted-device-v1");
+    const valid = await globalThis.crypto.subtle.verify(
+      "HMAC",
+      key,
+      toArrayBuffer(fromBase64Url(sigStr)),
+      toArrayBuffer(utf8ToBytes(body))
+    );
+    if (!valid) return null;
+
+    const payload = JSON.parse(
+      bytesToUtf8(fromBase64Url(body))
+    ) as TrustedDevicePayload;
+    if (
+      typeof payload.uid !== "string" ||
+      !payload.uid ||
+      typeof payload.cv !== "number" ||
+      !Number.isInteger(payload.cv) ||
+      payload.cv < 1 ||
+      typeof payload.exp !== "number"
+    ) {
       return null;
     }
     if (payload.exp < Math.floor(Date.now() / 1000)) return null;

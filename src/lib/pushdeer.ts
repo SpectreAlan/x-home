@@ -98,3 +98,53 @@ export async function sendLoginOtpViaPushDeer(
 
   return sendPushDeerMessage(pushkey, title, body);
 }
+
+export function maskClientIp(ip: string): string {
+  const trimmed = (ip || "").trim();
+  if (!trimmed || trimmed === "unknown" || trimmed === "direct") {
+    return "未知来源";
+  }
+  const v4Parts = trimmed.split(".");
+  if (v4Parts.length === 4) {
+    return `${v4Parts[0]}.${v4Parts[1]}.*.*`;
+  }
+  if (trimmed.includes(":")) {
+    const v6Parts = trimmed.split(":").filter(Boolean);
+    if (v6Parts.length >= 2) {
+      return `${v6Parts[0]}:${v6Parts[1]}:*:*`;
+    }
+  }
+  return "已记录来源";
+}
+
+export async function sendSuspiciousLoginAlertViaPushDeer(
+  pushkey: string,
+  params: {
+    username: string;
+    failedCount: number;
+    windowMinutes: number;
+    clientIp: string;
+    circuitBreakerTriggered: boolean;
+  },
+  opts?: { fetchImpl?: typeof fetch; endpointOverride?: string }
+): Promise<PushDeerResult> {
+  const maskedIp = maskClientIp(params.clientIp);
+  const title = params.circuitBreakerTriggered
+    ? `xHome 安全熔断：账号 ${params.username} 异常登录已临时拦截`
+    : `xHome 安全告警：账号 ${params.username} 检测到异常登录尝试`;
+
+  const body = [
+    params.circuitBreakerTriggered
+      ? `### 🛡️ xHome 账号登录熔断通知`
+      : `### ⚠️ xHome 异常登录告警`,
+    `- 受影响账号：**${params.username}**`,
+    `- 异常情况：近 ${params.windowMinutes} 分钟内已连续出现 **${params.failedCount} 次** 登录密码验证失败`,
+    `- 最近请求来源：\`${maskedIp}\``,
+    params.circuitBreakerTriggered
+      ? `- 防护动作：已自动熔断**陌生设备**的登录请求；你常用的受信任浏览器仍可正常登录。`
+      : `- 防护状态：系统已自动收紧限流并延长退避时间；若失败次数继续增加将触发陌生设备熔断。`,
+    `- 建议：如非本人操作，请确认登录密码强度，必要时登录后修改登录密码。`,
+  ].join("\n");
+
+  return sendPushDeerMessage(pushkey, title, body, opts);
+}

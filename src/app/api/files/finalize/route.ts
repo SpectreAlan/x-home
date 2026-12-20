@@ -1,10 +1,11 @@
 import crypto from "node:crypto";
-import { and, eq, gt, ne } from "drizzle-orm";
+import { and, eq, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 import { getDb, getNeonSql } from "@/db";
 import { uploadChunks, type StorageChunkRef } from "@/db/schema";
 import { ApiError, withEncryptedApi } from "@/lib/api-wrapper";
 import { assertSafeStoragePath, isValidGitSha } from "@/lib/github-storage";
+import { normalizeUuid } from "@/lib/uuid";
 
 export const dynamic = "force-dynamic";
 
@@ -31,12 +32,16 @@ export const POST = withEncryptedApi(
     }
 
     const data = parsed.data;
-    let ownerId = session!.uid;
-    if (data.targetUserId && data.targetUserId !== session!.uid) {
+    const fileId = normalizeUuid(data.fileId);
+    let ownerId = normalizeUuid(session!.uid);
+    if (
+      data.targetUserId &&
+      normalizeUuid(data.targetUserId) !== ownerId
+    ) {
       if (session!.role !== "admin") {
         throw new ApiError("无权操作其他用户空间", 403);
       }
-      ownerId = data.targetUserId;
+      ownerId = normalizeUuid(data.targetUserId);
     }
 
     const now = new Date();
@@ -48,7 +53,7 @@ export const POST = withEncryptedApi(
     const claimToken = crypto.randomUUID();
     const leaseUntil = new Date(now.getTime() + FINALIZE_LEASE_MS);
 
-    // 1. Atomically claim non-expired confirmed 'uploading' chunks with lease + claimToken
+    // 1. Atomically claim non-expired confirmed 'uploading' chunks using DB now()
     const claimed = await db
       .update(uploadChunks)
       .set({
@@ -59,10 +64,10 @@ export const POST = withEncryptedApi(
       .where(
         and(
           eq(uploadChunks.userId, ownerId),
-          eq(uploadChunks.fileId, data.fileId),
+          eq(uploadChunks.fileId, fileId),
           eq(uploadChunks.status, "uploading"),
           ne(uploadChunks.storageSha, "pending"),
-          gt(uploadChunks.expiresAt, now)
+          sql`${uploadChunks.expiresAt} > now()`
         )
       )
       .returning();
@@ -82,7 +87,7 @@ export const POST = withEncryptedApi(
         .where(
           and(
             eq(uploadChunks.userId, ownerId),
-            eq(uploadChunks.fileId, data.fileId),
+            eq(uploadChunks.fileId, fileId),
             eq(uploadChunks.status, "finalizing"),
             eq(uploadChunks.claimToken, claimToken)
           )
@@ -110,7 +115,7 @@ export const POST = withEncryptedApi(
         if (c.chunkIndex !== i || c.totalChunks !== expectedTotal) {
           throw new ApiError("分片索引不连续或不一致", 400);
         }
-        assertSafeStoragePath(c.storagePath, ownerId, data.fileId);
+        assertSafeStoragePath(c.storagePath, ownerId, fileId);
         if (!isValidGitSha(c.storageSha)) {
           throw new ApiError("分片校验摘要异常", 400);
         }
@@ -131,7 +136,7 @@ export const POST = withEncryptedApi(
       throw validationErr;
     }
 
-    // 2. Atomically re-check file count quota, insert `files` record, and consume claimed chunks
+    // 2. Atomically re-check user status + file count quota, insert `files`, and consume claimed chunks
     const neonSql = getNeonSql();
     const chunksJson = JSON.stringify(verifiedChunks);
     const expiresIso = data.expiresAt
@@ -150,16 +155,17 @@ export const POST = withEncryptedApi(
     };
 
     try {
-      // Acquire BOTH user quota lock AND per-file lifecycle lock (shared with cleanup crash recovery!)
-      // Use a single Writable CTE with FOR UPDATE locking claimed chunks so finalize & recovery cannot interleave
+      // Strict global lock order: `user-sec` -> `upload-quota` -> `file-lifecycle`
+      // Re-verifies target user is active & not deleting so concurrent delete-user can NEVER race!
       const txRes = await neonSql.transaction((tx) => [
+        tx`SELECT pg_advisory_xact_lock(hashtext(${`user-sec:${ownerId}`}))`,
         tx`SELECT pg_advisory_xact_lock(hashtext(${`upload-quota:${ownerId}`}))`,
-        tx`SELECT pg_advisory_xact_lock(hashtext(${`file-lifecycle:${data.fileId}`}))`,
+        tx`SELECT pg_advisory_xact_lock(hashtext(${`file-lifecycle:${fileId}`}))`,
         tx`
           WITH locked_chunks AS (
             SELECT id FROM upload_chunks
             WHERE user_id = ${ownerId}::uuid
-              AND file_id = ${data.fileId}::uuid
+              AND file_id = ${fileId}::uuid
               AND status = 'finalizing'
               AND claim_token = ${claimToken}
               AND lease_expires_at > now()
@@ -171,13 +177,22 @@ export const POST = withEncryptedApi(
               encrypted_payload, iv, expires_at
             )
             SELECT
-              ${data.fileId}::uuid, ${ownerId}::uuid, ${data.isPinned},
+              ${fileId}::uuid, ${ownerId}::uuid, ${data.isPinned},
               ${chunksJson}::jsonb, ${totalActualBytes},
               ${data.encryptedPayload}, ${data.iv}, ${expiresIso}::timestamptz
-            WHERE (SELECT count(*) FROM locked_chunks) = ${expectedTotal}
+            WHERE EXISTS (
+                SELECT 1 FROM users
+                WHERE id = ${ownerId}::uuid
+                  AND is_active = true
+                  AND deleting_at IS NULL
+              )
+              AND (${expiresIso}::timestamptz IS NULL OR ${expiresIso}::timestamptz > now())
+              AND (SELECT count(*) FROM locked_chunks) = ${expectedTotal}
               AND (
                 SELECT count(*) FROM files
-                WHERE user_id = ${ownerId}::uuid AND (expires_at IS NULL OR expires_at > now())
+                WHERE user_id = ${ownerId}::uuid
+                  AND deleting_at IS NULL
+                  AND (expires_at IS NULL OR expires_at > now())
               ) < ${MAX_USER_FILE_COUNT}
             RETURNING id, is_pinned, file_size, encrypted_payload, iv, expires_at, created_at, updated_at
           ),
@@ -190,10 +205,10 @@ export const POST = withEncryptedApi(
           FROM inserted_file
         `,
       ]);
-      const insertedRows = txRes[2] as typeof createdRow[];
+      const insertedRows = txRes[3] as typeof createdRow[];
       if (insertedRows.length === 0) {
         await revertClaim();
-        throw new ApiError("上传租约已过期或超出文件数量配额，请重新提交", 409);
+        throw new ApiError("上传租约已过期、账号不可写或超出文件数量配额，请重新提交", 409);
       }
       createdRow = insertedRows[0];
     } catch (txErr) {

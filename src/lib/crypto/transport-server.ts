@@ -78,6 +78,35 @@ function cacheNonceLocally(nonceKey: string, expiresAtMs: number) {
 }
 
 /**
+ * Pure in-memory structural validation of an encrypted request envelope (ZERO DB writes).
+ * Rejects malformed JSON, invalid base64 lengths, bad public key headers, or expired timestamps
+ * before touching shared rate-limit tables.
+ */
+export function validateEnvelopeStructure(rawEnvelope: unknown): boolean {
+  const parsed = envelopeSchema.safeParse(rawEnvelope);
+  if (!parsed.success) return false;
+  const envelope = parsed.data;
+  const now = Date.now();
+  if (
+    !Number.isFinite(envelope.ts) ||
+    Math.abs(now - envelope.ts) > MAX_CLOCK_SKEW_MS
+  ) {
+    return false;
+  }
+  try {
+    const cpkBytes = base64ToBytes(envelope.cpk);
+    const nonceBytes = base64ToBytes(envelope.nonce);
+    const ivBytes = base64ToBytes(envelope.iv);
+    if (cpkBytes.byteLength !== 65 || cpkBytes[0] !== 0x04) return false;
+    if (nonceBytes.byteLength !== 16) return false;
+    if (ivBytes.byteLength !== 12) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Validates envelope strictly, decrypts AES-GCM with method+pathname AAD,
  * and registers nonce ONLY AFTER successful authenticated decryption (both local cache + shared DB).
  */

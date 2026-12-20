@@ -9,6 +9,7 @@ import {
   buildStoragePath,
   uploadChunkToGitHub,
 } from "@/lib/github-storage";
+import { normalizeUuid } from "@/lib/uuid";
 
 export const dynamic = "force-dynamic";
 
@@ -41,12 +42,16 @@ export const POST = withEncryptedApi(
     }
 
     const data = parsed.data;
-    let ownerId = session!.uid;
-    if (data.targetUserId && data.targetUserId !== session!.uid) {
+    const fileId = normalizeUuid(data.fileId);
+    let ownerId = normalizeUuid(session!.uid);
+    if (
+      data.targetUserId &&
+      normalizeUuid(data.targetUserId) !== ownerId
+    ) {
       if (session!.role !== "admin") {
         throw new ApiError("无权上传至其他用户空间", 403);
       }
-      ownerId = data.targetUserId;
+      ownerId = normalizeUuid(data.targetUserId);
     }
 
     const decodedBuf = Buffer.from(data.contentBase64, "base64");
@@ -55,33 +60,37 @@ export const POST = withEncryptedApi(
       throw new ApiError("单个分片大小超出限制（上限 2.6 MB）", 413);
     }
 
-    // Server-generated unique 48-bit hex object nonce guarantees paths are NEVER reused across uploads
-    const objectNonce = crypto.randomBytes(6).toString("hex");
+    // Server-generated unique 128-bit hex object nonce guarantees paths are NEVER reused across uploads
+    const objectNonce = crypto.randomBytes(16).toString("hex");
     const storagePath = buildStoragePath(
       ownerId,
-      data.fileId,
+      fileId,
       data.chunkIndex,
       data.totalChunks,
       objectNonce
     );
     const expiresAt = new Date(Date.now() + UPLOAD_SESSION_TTL_MS).toISOString();
 
-    // Step 1: Atomic reservation counting BOTH finalized files AND distinct staged file_ids
+    // Step 1: Atomic reservation holding strict global lock order (`user-sec` -> `upload-quota`),
+    // verifying target user is STILL active & NOT deleting, and counting BOTH active files AND staged file_ids
     const neonSql = getNeonSql();
     const txResults = await neonSql.transaction((tx) => [
+      tx`SELECT pg_advisory_xact_lock(hashtext(${`user-sec:${ownerId}`}))`,
       tx`SELECT pg_advisory_xact_lock(hashtext(${`upload-quota:${ownerId}`}))`,
-      tx`SELECT id FROM files WHERE id = ${data.fileId}::uuid LIMIT 1`,
+      tx`SELECT is_active, deleting_at FROM users WHERE id = ${ownerId}::uuid LIMIT 1`,
+      tx`SELECT id FROM files WHERE id = ${fileId}::uuid LIMIT 1`,
       tx`
         SELECT
           count(*)::int AS file_cnt,
           coalesce(sum(file_size), 0)::bigint AS active_bytes
         FROM files
         WHERE user_id = ${ownerId}::uuid
+          AND deleting_at IS NULL
           AND (expires_at IS NULL OR expires_at > now())
       `,
       tx`
         SELECT
-          count(DISTINCT CASE WHEN file_id != ${data.fileId}::uuid THEN file_id END)::int AS other_staged_files,
+          count(DISTINCT CASE WHEN file_id != ${fileId}::uuid THEN file_id END)::int AS other_staged_files,
           coalesce(sum(chunk_size), 0)::bigint AS pending_bytes
         FROM upload_chunks
         WHERE user_id = ${ownerId}::uuid
@@ -94,7 +103,7 @@ export const POST = withEncryptedApi(
           bool_or(chunk_index = ${data.chunkIndex}) AS has_dup_idx,
           bool_or(total_chunks != ${data.totalChunks}) AS has_mismatch_total
         FROM upload_chunks
-        WHERE user_id = ${ownerId}::uuid AND file_id = ${data.fileId}::uuid
+        WHERE user_id = ${ownerId}::uuid AND file_id = ${fileId}::uuid
       `,
       tx`
         INSERT INTO upload_chunks (
@@ -102,30 +111,36 @@ export const POST = withEncryptedApi(
           storage_path, storage_sha, chunk_size, status, expires_at
         )
         SELECT
-          ${data.fileId}::uuid, ${ownerId}::uuid, ${data.chunkIndex}, ${data.totalChunks},
+          ${fileId}::uuid, ${ownerId}::uuid, ${data.chunkIndex}, ${data.totalChunks},
           ${storagePath}, 'pending', ${actualSize}, 'uploading', ${expiresAt}::timestamptz
-        WHERE NOT EXISTS (SELECT 1 FROM files WHERE id = ${data.fileId}::uuid)
+        WHERE EXISTS (
+            SELECT 1 FROM users
+            WHERE id = ${ownerId}::uuid
+              AND is_active = true
+              AND deleting_at IS NULL
+          )
+          AND NOT EXISTS (SELECT 1 FROM files WHERE id = ${fileId}::uuid)
           AND NOT EXISTS (
             SELECT 1 FROM upload_chunks
-            WHERE user_id = ${ownerId}::uuid AND file_id = ${data.fileId}::uuid
+            WHERE user_id = ${ownerId}::uuid AND file_id = ${fileId}::uuid
               AND (chunk_index = ${data.chunkIndex} OR total_chunks != ${data.totalChunks})
           )
           AND (
-            (SELECT count(*) FROM files WHERE user_id = ${ownerId}::uuid AND (expires_at IS NULL OR expires_at > now()))
+            (SELECT count(*) FROM files WHERE user_id = ${ownerId}::uuid AND deleting_at IS NULL AND (expires_at IS NULL OR expires_at > now()))
             + (
               SELECT count(DISTINCT file_id) FROM upload_chunks
               WHERE user_id = ${ownerId}::uuid
-                AND file_id != ${data.fileId}::uuid
+                AND file_id != ${fileId}::uuid
                 AND status IN ('uploading', 'finalizing', 'pending_reconcile')
                 AND expires_at > now()
             )
           ) < ${MAX_USER_FILE_COUNT}
           AND (
-            (SELECT coalesce(sum(chunk_size), 0) FROM upload_chunks WHERE user_id = ${ownerId}::uuid AND file_id = ${data.fileId}::uuid)
+            (SELECT coalesce(sum(chunk_size), 0) FROM upload_chunks WHERE user_id = ${ownerId}::uuid AND file_id = ${fileId}::uuid)
             + ${actualSize}
           ) <= ${MAX_SINGLE_FILE_BYTES}
           AND (
-            (SELECT coalesce(sum(file_size), 0) FROM files WHERE user_id = ${ownerId}::uuid AND (expires_at IS NULL OR expires_at > now()))
+            (SELECT coalesce(sum(file_size), 0) FROM files WHERE user_id = ${ownerId}::uuid AND deleting_at IS NULL AND (expires_at IS NULL OR expires_at > now()))
             + (SELECT coalesce(sum(chunk_size), 0) FROM upload_chunks WHERE user_id = ${ownerId}::uuid AND status IN ('uploading', 'finalizing', 'pending_reconcile') AND expires_at > now())
             + ${actualSize}
           ) <= ${MAX_USER_QUOTA_BYTES}
@@ -133,20 +148,31 @@ export const POST = withEncryptedApi(
       `,
     ]);
 
-    const existingFile = txResults[1] as Array<{ id: string }>;
-    const fileStats = (txResults[2] as Array<{ file_cnt: number; active_bytes: string }>)[0];
-    const pendingStats = (txResults[3] as Array<{
+    const targetUserState = (txResults[2] as Array<{
+      is_active: boolean;
+      deleting_at: string | Date | null;
+    }>)[0];
+    const existingFile = txResults[3] as Array<{ id: string }>;
+    const fileStats = (txResults[4] as Array<{ file_cnt: number; active_bytes: string }>)[0];
+    const pendingStats = (txResults[5] as Array<{
       other_staged_files: number;
       pending_bytes: string;
     }>)[0];
-    const sameFileStats = (txResults[4] as Array<{
+    const sameFileStats = (txResults[6] as Array<{
       same_file_bytes: string;
       has_dup_idx: boolean | null;
       has_mismatch_total: boolean | null;
     }>)[0];
-    const inserted = txResults[5] as Array<{ id: string }>;
+    const inserted = txResults[7] as Array<{ id: string }>;
 
     if (inserted.length === 0) {
+      if (
+        !targetUserState ||
+        !targetUserState.is_active ||
+        targetUserState.deleting_at !== null
+      ) {
+        throw new ApiError("目标账号已停用或正在删除中，无法上传文件", 403);
+      }
       if (existingFile.length > 0) {
         throw new ApiError("该文件 ID 已存在，请重新发起上传", 409);
       }
@@ -186,7 +212,7 @@ export const POST = withEncryptedApi(
       uploaded = await uploadChunkToGitHub({
         path: storagePath,
         contentBase64: decodedBuf.toString("base64"),
-        commitMessage: `chore(xhome): upload encrypted archive ${data.fileId} [${data.chunkIndex + 1}/${data.totalChunks}]`,
+        commitMessage: `chore(xhome): upload encrypted archive ${fileId} [${data.chunkIndex + 1}/${data.totalChunks}]`,
       });
     } catch (ghErr) {
       if (ghErr instanceof GitHubUploadError && ghErr.definiteNotWritten) {
@@ -231,7 +257,7 @@ export const POST = withEncryptedApi(
           db
             .select({ id: files.id })
             .from(files)
-            .where(eq(files.id, data.fileId))
+            .where(eq(files.id, fileId))
             .limit(1),
           db
             .select({
@@ -262,7 +288,7 @@ export const POST = withEncryptedApi(
           db
             .select({ id: files.id })
             .from(files)
-            .where(eq(files.id, data.fileId))
+            .where(eq(files.id, fileId))
             .limit(1),
           db
             .select({

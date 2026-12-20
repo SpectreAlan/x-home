@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { and, eq, gte, inArray, isNull, lt, lte, or, sql } from "drizzle-orm";
+import { and, eq, gte, inArray, isNull, or, sql } from "drizzle-orm";
 import { getDb, getNeonSql } from "@/db";
 import {
   bookmarks,
@@ -16,8 +16,11 @@ import {
   RECONCILE_SHA_SENTINEL,
   deleteChunkFromGitHub,
   deleteFileChunksWithRetryQueue,
+  drainClaimedOutboxTasks,
   inspectGitHubObject,
+  type ClaimedOutboxTask,
 } from "./github-storage";
+import { normalizeUuid } from "./uuid";
 
 const MAX_DELETION_RETRY_ATTEMPTS = 10;
 const CLEANUP_LEASE_MS = 2 * 60_000;
@@ -28,6 +31,7 @@ export interface CleanupStats {
   notesDeleted: number;
   bookmarksDeleted: number;
   filesDeleted: number;
+  usersFinalized: number;
   recoveredLeases: number;
   reconciledChunks: number;
   abandonedChunksDeleted: number;
@@ -40,45 +44,52 @@ export interface CleanupStats {
   noncesDeleted: number;
 }
 
+export type StoragePathRefState = "live" | "deleting" | "none";
+
 /**
- * Checks whether any active `files` row currently references the exact storagePath
- * (prevents delayed cleanup tasks from ever deleting an object still referenced by a live file).
+ * Classifies whether a storage path is referenced by a live `files` row (`deleting_at IS NULL`),
+ * a mid-deletion `files` row (`deleting_at IS NOT NULL`), or unreferenced (`none`).
+ * - `"live"`     -> active file genuinely owns this path; never delete from GitHub.
+ * - `"deleting"` -> file/account is actively deleting; DEFER the task instead of dropping it!
+ * - `"none"`     -> unreferenced; safe to purge from GitHub.
  */
-async function isStoragePathReferencedByLiveFile(
+export async function inspectStoragePathReference(
   storagePath: string
-): Promise<boolean> {
+): Promise<StoragePathRefState> {
   const neonSql = getNeonSql();
   const needle = JSON.stringify([{ path: storagePath }]);
   const rows = (await neonSql`
-    SELECT 1 FROM files
+    SELECT deleting_at FROM files
     WHERE storage_chunks @> ${needle}::jsonb
+    ORDER BY (deleting_at IS NULL) DESC
     LIMIT 1
-  `) as Array<Record<string, unknown>>;
-  return rows.length > 0;
+  `) as Array<{ deleting_at: string | Date | null }>;
+  if (rows.length === 0) return "none";
+  return rows[0].deleting_at === null ? "live" : "deleting";
 }
 
 export async function cleanupExpiredRecords(
   userId?: string
 ): Promise<CleanupStats> {
+  const normUserId = userId ? normalizeUuid(userId) : undefined;
   const db = getDb();
   const neonSql = getNeonSql();
   const now = new Date();
-  const nowIso = now.toISOString();
   const claimToken = crypto.randomUUID();
   const leaseUntil = new Date(now.getTime() + CLEANUP_LEASE_MS);
   const leaseUntilIso = leaseUntil.toISOString();
 
   // 0. Crash recovery serialized per-file via `file-lifecycle:${fileId}` advisory lock
   // (100% mutually exclusive with `finalize` transaction!)
-  const expiredLeaseCond = userId
+  const expiredLeaseCond = normUserId
     ? and(
-        eq(uploadChunks.userId, userId),
+        eq(uploadChunks.userId, normUserId),
         inArray(uploadChunks.status, ["finalizing", "cleaning"]),
-        lt(uploadChunks.leaseExpiresAt, now)
+        sql`${uploadChunks.leaseExpiresAt} < now()`
       )
     : and(
         inArray(uploadChunks.status, ["finalizing", "cleaning"]),
-        lt(uploadChunks.leaseExpiresAt, now)
+        sql`${uploadChunks.leaseExpiresAt} < now()`
       );
 
   const stuckChunks = await db
@@ -89,6 +100,7 @@ export async function cleanupExpiredRecords(
 
   let recoveredLeases = 0;
   for (const chunk of stuckChunks) {
+    const normFileId = normalizeUuid(chunk.fileId);
     const nextStatus =
       chunk.storageSha === "pending" ? "pending_reconcile" : "uploading";
     const nextLeaseIso =
@@ -97,15 +109,15 @@ export async function cleanupExpiredRecords(
         : null;
 
     const txRes = await neonSql.transaction((tx) => [
-      tx`SELECT pg_advisory_xact_lock(hashtext(${`file-lifecycle:${chunk.fileId}`}))`,
+      tx`SELECT pg_advisory_xact_lock(hashtext(${`file-lifecycle:${normFileId}`}))`,
       // If `files` already exists for this finalizing chunk, ONLY remove staging row (never delete live object!)
       tx`
         DELETE FROM upload_chunks
         WHERE id = ${chunk.id}::uuid
           AND status = 'finalizing'
           AND claim_token IS NOT DISTINCT FROM ${chunk.claimToken}
-          AND lease_expires_at < ${nowIso}::timestamptz
-          AND EXISTS (SELECT 1 FROM files WHERE id = ${chunk.fileId}::uuid)
+          AND lease_expires_at < now()
+          AND EXISTS (SELECT 1 FROM files WHERE id = ${normFileId}::uuid)
         RETURNING id
       `,
       // Otherwise revert expired lease back to uploading / pending_reconcile conditionally
@@ -117,8 +129,8 @@ export async function cleanupExpiredRecords(
         WHERE id = ${chunk.id}::uuid
           AND status = ${chunk.status}
           AND claim_token IS NOT DISTINCT FROM ${chunk.claimToken}
-          AND lease_expires_at < ${nowIso}::timestamptz
-          AND NOT EXISTS (SELECT 1 FROM files WHERE id = ${chunk.fileId}::uuid)
+          AND lease_expires_at < now()
+          AND NOT EXISTS (SELECT 1 FROM files WHERE id = ${normFileId}::uuid)
         RETURNING id
       `,
     ]);
@@ -130,59 +142,157 @@ export async function cleanupExpiredRecords(
     }
   }
 
-  const noteCond = userId
-    ? and(eq(notes.userId, userId), lt(notes.expiresAt, now))
-    : lt(notes.expiresAt, now);
-  const bookmarkCond = userId
-    ? and(eq(bookmarks.userId, userId), lt(bookmarks.expiresAt, now))
-    : lt(bookmarks.expiresAt, now);
-  const fileCond = userId
-    ? and(eq(files.userId, userId), lt(files.expiresAt, now))
-    : lt(files.expiresAt, now);
-  const abandonedChunkCond = userId
+  const noteCond = normUserId
+    ? and(eq(notes.userId, normUserId), sql`${notes.expiresAt} <= now()`)
+    : sql`${notes.expiresAt} <= now()`;
+  const bookmarkCond = normUserId
+    ? and(eq(bookmarks.userId, normUserId), sql`${bookmarks.expiresAt} <= now()`)
+    : sql`${bookmarks.expiresAt} <= now()`;
+  const abandonedChunkCond = normUserId
     ? and(
-        eq(uploadChunks.userId, userId),
+        eq(uploadChunks.userId, normUserId),
         eq(uploadChunks.status, "uploading"),
-        lt(uploadChunks.expiresAt, now)
+        sql`${uploadChunks.expiresAt} <= now()`
       )
-    : and(eq(uploadChunks.status, "uploading"), lt(uploadChunks.expiresAt, now));
+    : and(
+        eq(uploadChunks.status, "uploading"),
+        sql`${uploadChunks.expiresAt} <= now()`
+      );
   const reconcileDueCond = or(
     isNull(uploadChunks.leaseExpiresAt),
-    lte(uploadChunks.leaseExpiresAt, now)
+    sql`${uploadChunks.leaseExpiresAt} <= now()`
   );
-  const reconcileChunkCond = userId
+  const reconcileChunkCond = normUserId
     ? and(
-        eq(uploadChunks.userId, userId),
+        eq(uploadChunks.userId, normUserId),
         eq(uploadChunks.status, "pending_reconcile"),
         reconcileDueCond
       )
     : and(eq(uploadChunks.status, "pending_reconcile"), reconcileDueCond);
 
-  // 1. Delete expired files: keep index until GitHub deletion succeeds or is durably queued
-  const expiredFiles = await db
-    .select({
-      id: files.id,
-      userId: files.userId,
-      storageChunks: files.storageChunks,
-    })
-    .from(files)
-    .where(fileCond);
+  // 1. Atomically claim expired files with DB `now()` + `FOR UPDATE SKIP LOCKED`,
+  // durably enqueue all chunks into transactional outbox, and unbind `files` in ONE statement!
+  // Serializes cleanly against concurrent renewal (`UPDATE files WHERE deleting_at IS NULL AND expires_at > now()`).
+  const expiredClaimRows = (normUserId
+    ? await neonSql`
+        WITH claimed_expired AS (
+          UPDATE files
+          SET deleting_at = now(),
+              delete_claim_token = ${claimToken},
+              delete_lease_expires_at = ${leaseUntilIso}::timestamptz
+          WHERE id IN (
+            SELECT id FROM files
+            WHERE user_id = ${normUserId}::uuid
+              AND deleting_at IS NULL
+              AND expires_at IS NOT NULL
+              AND expires_at <= now()
+            ORDER BY expires_at ASC
+            LIMIT 50
+            FOR UPDATE SKIP LOCKED
+          )
+          RETURNING id, user_id, storage_chunks
+        ),
+        enqueued AS (
+          INSERT INTO pending_storage_deletions (
+            owner_user_id, storage_path, storage_sha, attempts,
+            claim_token, lease_expires_at, next_retry_at
+          )
+          SELECT
+            c.user_id,
+            elem->>'path',
+            elem->>'sha',
+            0,
+            ${claimToken},
+            ${leaseUntilIso}::timestamptz,
+            now()
+          FROM claimed_expired c,
+               jsonb_array_elements(c.storage_chunks) AS elem
+          WHERE elem->>'path' IS NOT NULL
+            AND elem->>'sha' IS NOT NULL
+            AND NOT EXISTS (
+              SELECT 1 FROM pending_storage_deletions p
+              WHERE p.storage_path = elem->>'path'
+            )
+          RETURNING id, storage_path, storage_sha
+        ),
+        removed AS (
+          DELETE FROM files
+          WHERE id IN (SELECT id FROM claimed_expired)
+          RETURNING id
+        )
+        SELECT
+          (SELECT count(*)::int FROM removed) AS files_deleted,
+          coalesce(
+            (SELECT jsonb_agg(jsonb_build_object('id', id, 'storagePath', storage_path, 'storageSha', storage_sha)) FROM enqueued),
+            '[]'::jsonb
+          ) AS tasks
+      `
+    : await neonSql`
+        WITH claimed_expired AS (
+          UPDATE files
+          SET deleting_at = now(),
+              delete_claim_token = ${claimToken},
+              delete_lease_expires_at = ${leaseUntilIso}::timestamptz
+          WHERE id IN (
+            SELECT id FROM files
+            WHERE deleting_at IS NULL
+              AND expires_at IS NOT NULL
+              AND expires_at <= now()
+            ORDER BY expires_at ASC
+            LIMIT 50
+            FOR UPDATE SKIP LOCKED
+          )
+          RETURNING id, user_id, storage_chunks
+        ),
+        enqueued AS (
+          INSERT INTO pending_storage_deletions (
+            owner_user_id, storage_path, storage_sha, attempts,
+            claim_token, lease_expires_at, next_retry_at
+          )
+          SELECT
+            c.user_id,
+            elem->>'path',
+            elem->>'sha',
+            0,
+            ${claimToken},
+            ${leaseUntilIso}::timestamptz,
+            now()
+          FROM claimed_expired c,
+               jsonb_array_elements(c.storage_chunks) AS elem
+          WHERE elem->>'path' IS NOT NULL
+            AND elem->>'sha' IS NOT NULL
+            AND NOT EXISTS (
+              SELECT 1 FROM pending_storage_deletions p
+              WHERE p.storage_path = elem->>'path'
+            )
+          RETURNING id, storage_path, storage_sha
+        ),
+        removed AS (
+          DELETE FROM files
+          WHERE id IN (SELECT id FROM claimed_expired)
+          RETURNING id
+        )
+        SELECT
+          (SELECT count(*)::int FROM removed) AS files_deleted,
+          coalesce(
+            (SELECT jsonb_agg(jsonb_build_object('id', id, 'storagePath', storage_path, 'storageSha', storage_sha)) FROM enqueued),
+            '[]'::jsonb
+          ) AS tasks
+      `) as Array<{
+    files_deleted: number;
+    tasks: ClaimedOutboxTask[] | string;
+  }>;
 
-  let filesDeleted = 0;
-  for (const f of expiredFiles) {
-    try {
-      await deleteFileChunksWithRetryQueue(f.storageChunks, {
-        userId: f.userId,
-        fileId: f.id,
-      });
-      await db.delete(files).where(eq(files.id, f.id));
-      filesDeleted++;
-    } catch (err) {
-      console.error(
-        `[cleanup] Deferred expired file ${f.id}:`,
-        err instanceof Error ? err.name : "UnknownError"
-      );
-    }
+  const filesDeleted = expiredClaimRows[0]?.files_deleted || 0;
+  const expiredOutboxTasks: ClaimedOutboxTask[] =
+    typeof expiredClaimRows[0]?.tasks === "string"
+      ? JSON.parse(expiredClaimRows[0].tasks)
+      : expiredClaimRows[0]?.tasks || [];
+
+  if (expiredOutboxTasks.length > 0) {
+    await drainClaimedOutboxTasks(expiredOutboxTasks, claimToken, {
+      timeBudgetMs: 8_000,
+    });
   }
 
   // 2a. Reconcile uncertain uploads (`pending_reconcile`) with cooldown & 2 spaced 404 confirmations
@@ -204,10 +314,22 @@ export async function cleanupExpiredRecords(
       eq(uploadChunks.claimToken, claimToken)
     );
     try {
-      // Never touch GitHub object if a live file row references this exact path
-      if (await isStoragePathReferencedByLiveFile(c.storagePath)) {
+      const refState = await inspectStoragePathReference(c.storagePath);
+      if (refState === "live") {
         await db.delete(uploadChunks).where(ownedClaimCond);
         reconciledChunks++;
+        continue;
+      }
+      if (refState === "deleting") {
+        // File/account is mid-deletion: DEFER without dropping!
+        await db
+          .update(uploadChunks)
+          .set({
+            status: "pending_reconcile",
+            claimToken: null,
+            leaseExpiresAt: new Date(Date.now() + 2 * 60_000),
+          })
+          .where(ownedClaimCond);
         continue;
       }
 
@@ -279,9 +401,21 @@ export async function cleanupExpiredRecords(
       eq(uploadChunks.claimToken, claimToken)
     );
     try {
-      if (await isStoragePathReferencedByLiveFile(c.storagePath)) {
+      const refState = await inspectStoragePathReference(c.storagePath);
+      if (refState === "live") {
         await db.delete(uploadChunks).where(ownedClaimCond);
         abandonedChunksDeleted++;
+        continue;
+      }
+      if (refState === "deleting") {
+        await db
+          .update(uploadChunks)
+          .set({
+            status: "pending_reconcile",
+            claimToken: null,
+            leaseExpiresAt: new Date(Date.now() + 2 * 60_000),
+          })
+          .where(ownedClaimCond);
         continue;
       }
 
@@ -321,23 +455,24 @@ export async function cleanupExpiredRecords(
 
   // 3. Process pending GitHub deletion retry queue with FOR UPDATE SKIP LOCKED lease,
   // strict separation of `attempts` (errors) vs `not_found_checks` (consecutive 404s),
-  // and live-reference protection!
+  // and 3-state reference guard (`live` drop / `deleting` DEFER / `none` delete)!
   let pendingRetriesSucceeded = 0;
   let pendingRetriesDeferred = 0;
   let pendingDeadLetterCount = 0;
+  let usersFinalized = 0;
 
-  if (!userId) {
+  if (!normUserId) {
     const [claimedRetryRows, deadLetterRows] = await Promise.all([
       neonSql`
         UPDATE pending_storage_deletions
         SET claim_token = ${claimToken},
             lease_expires_at = ${leaseUntilIso}::timestamptz,
-            last_checked_at = ${nowIso}::timestamptz
+            last_checked_at = now()
         WHERE id IN (
           SELECT id FROM pending_storage_deletions
           WHERE attempts < ${MAX_DELETION_RETRY_ATTEMPTS}
-            AND next_retry_at <= ${nowIso}::timestamptz
-            AND (lease_expires_at IS NULL OR lease_expires_at < ${nowIso}::timestamptz)
+            AND next_retry_at <= now()
+            AND (lease_expires_at IS NULL OR lease_expires_at < now())
           ORDER BY next_retry_at ASC
           LIMIT 30
           FOR UPDATE SKIP LOCKED
@@ -373,10 +508,26 @@ export async function cleanupExpiredRecords(
         eq(pendingStorageDeletions.claimToken, claimToken)
       );
 
-      // Defense-in-depth: never delete an object referenced by any active file record
-      if (await isStoragePathReferencedByLiveFile(item.storage_path)) {
+      // 3-state reference check:
+      // - "live": active file references it -> drop stale task without touching GitHub
+      // - "deleting": file/account mid-deletion -> DEFER (NEVER drop!) without incrementing attempts
+      // - "none": safe to purge from GitHub
+      const refState = await inspectStoragePathReference(item.storage_path);
+      if (refState === "live") {
         await db.delete(pendingStorageDeletions).where(ownedTaskCond);
         pendingRetriesSucceeded++;
+        continue;
+      }
+      if (refState === "deleting") {
+        await db
+          .update(pendingStorageDeletions)
+          .set({
+            claimToken: null,
+            leaseExpiresAt: null,
+            nextRetryAt: new Date(Date.now() + 2 * 60_000),
+          })
+          .where(ownedTaskCond);
+        pendingRetriesDeferred++;
         continue;
       }
 
@@ -408,7 +559,6 @@ export async function cleanupExpiredRecords(
             pendingRetriesDeferred++;
           }
         } else if (inspected.status === "not_found") {
-          // Increment ONLY `notFoundChecks` (never conflated with error `attempts`!)
           const nextNotFound = item.not_found_checks + 1;
           if (nextNotFound >= RECONCILE_CONFIRM_CHECKS_REQUIRED) {
             await db.delete(pendingStorageDeletions).where(ownedTaskCond);
@@ -427,7 +577,6 @@ export async function cleanupExpiredRecords(
             pendingRetriesDeferred++;
           }
         } else {
-          // Network/API error: increment ONLY error `attempts` and reset consecutive `notFoundChecks`
           const nextAttempts = item.attempts + 1;
           const backoffMinutes = Math.min(24 * 60, 5 * Math.pow(2, nextAttempts));
           await db
@@ -469,6 +618,44 @@ export async function cleanupExpiredRecords(
         pendingRetriesDeferred++;
       }
     }
+
+    // 4. Finalize accounts in persistent `deleting_at` state once all outbox storage tasks have drained
+    const readyUsers = (await neonSql`
+      SELECT id FROM users
+      WHERE deleting_at IS NOT NULL
+        AND role != 'admin'
+        AND NOT EXISTS (
+          SELECT 1 FROM pending_storage_deletions
+          WHERE owner_user_id = users.id
+        )
+        AND NOT EXISTS (SELECT 1 FROM files WHERE user_id = users.id)
+        AND NOT EXISTS (SELECT 1 FROM upload_chunks WHERE user_id = users.id)
+      LIMIT 20
+    `) as Array<{ id: string }>;
+
+    for (const u of readyUsers) {
+      const uid = normalizeUuid(u.id);
+      const finRes = await neonSql.transaction((tx) => [
+        tx`SELECT pg_advisory_xact_lock(hashtext(${`user-sec:${uid}`}))`,
+        tx`SELECT pg_advisory_xact_lock(hashtext(${`upload-quota:${uid}`}))`,
+        tx`
+          DELETE FROM users
+          WHERE id = ${uid}::uuid
+            AND deleting_at IS NOT NULL
+            AND role != 'admin'
+            AND NOT EXISTS (
+              SELECT 1 FROM pending_storage_deletions
+              WHERE owner_user_id = ${uid}::uuid
+            )
+            AND NOT EXISTS (SELECT 1 FROM files WHERE user_id = ${uid}::uuid)
+            AND NOT EXISTS (SELECT 1 FROM upload_chunks WHERE user_id = ${uid}::uuid)
+          RETURNING id
+        `,
+      ]);
+      if ((finRes[2] as Array<{ id: string }>).length > 0) {
+        usersFinalized++;
+      }
+    }
   }
 
   const [
@@ -483,19 +670,19 @@ export async function cleanupExpiredRecords(
     db.delete(bookmarks).where(bookmarkCond).returning({ id: bookmarks.id }),
     db
       .delete(otpChallenges)
-      .where(lt(otpChallenges.expiresAt, now))
+      .where(sql`${otpChallenges.expiresAt} <= now()`)
       .returning({ id: otpChallenges.id }),
     db
       .delete(sessions)
-      .where(lt(sessions.expiresAt, now))
+      .where(sql`${sessions.expiresAt} <= now()`)
       .returning({ id: sessions.id }),
     db
       .delete(rateLimits)
-      .where(lt(rateLimits.windowEndsAt, now))
+      .where(sql`${rateLimits.windowEndsAt} <= now()`)
       .returning({ key: rateLimits.key }),
     db
       .delete(usedNonces)
-      .where(lt(usedNonces.expiresAt, now))
+      .where(sql`${usedNonces.expiresAt} <= now()`)
       .returning({ nonce: usedNonces.nonce }),
   ]);
 
@@ -503,6 +690,7 @@ export async function cleanupExpiredRecords(
     notesDeleted: deletedNotes.length,
     bookmarksDeleted: deletedBookmarks.length,
     filesDeleted,
+    usersFinalized,
     recoveredLeases,
     reconciledChunks,
     abandonedChunksDeleted,

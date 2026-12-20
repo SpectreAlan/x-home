@@ -1,5 +1,7 @@
+import { and, eq } from "drizzle-orm";
 import { getDb } from "@/db";
 import { pendingStorageDeletions, type StorageChunkRef } from "@/db/schema";
+import { normalizeUuid } from "./uuid";
 
 const GITHUB_TIMEOUT_MS = 15_000;
 const UUID_REGEX =
@@ -71,7 +73,9 @@ export function buildStoragePath(
   totalChunks: number,
   objectNonceHex?: string
 ): string {
-  if (!UUID_REGEX.test(userId) || !UUID_REGEX.test(fileId)) {
+  const normUserId = normalizeUuid(userId);
+  const normFileId = normalizeUuid(fileId);
+  if (!UUID_REGEX.test(normUserId) || !UUID_REGEX.test(normFileId)) {
     throw new Error("非法的用户或文件标识");
   }
   if (
@@ -83,13 +87,16 @@ export function buildStoragePath(
   ) {
     throw new Error("非法的分片索引");
   }
-  if (objectNonceHex !== undefined && !/^[0-9a-f]{12}$/i.test(objectNonceHex)) {
+  if (
+    objectNonceHex !== undefined &&
+    !/^[0-9a-f]{12,32}$/i.test(objectNonceHex)
+  ) {
     throw new Error("非法的对象防复用标识");
   }
   const baseDir = getStorageBaseDir();
   const noncePart = objectNonceHex ? `-${objectNonceHex.toLowerCase()}` : "";
   const suffix = totalChunks > 1 ? `.zip.part${chunkIndex}` : `.zip`;
-  return `${baseDir}/${userId}/${fileId}${noncePart}${suffix}`;
+  return `${baseDir}/${normUserId}/${normFileId}${noncePart}${suffix}`;
 }
 
 export function isSafeStoragePath(
@@ -97,15 +104,17 @@ export function isSafeStoragePath(
   expectedUserId: string,
   expectedFileId: string
 ): boolean {
-  if (!UUID_REGEX.test(expectedUserId) || !UUID_REGEX.test(expectedFileId)) {
+  const normUserId = normalizeUuid(expectedUserId);
+  const normFileId = normalizeUuid(expectedFileId);
+  if (!UUID_REGEX.test(normUserId) || !UUID_REGEX.test(normFileId)) {
     return false;
   }
   const baseDir = getStorageBaseDir();
-  const prefix = `${baseDir}/${expectedUserId}/${expectedFileId}`;
+  const prefix = `${baseDir}/${normUserId}/${normFileId}`;
   if (!storagePath.startsWith(prefix)) return false;
   const suffix = storagePath.slice(prefix.length);
-  // Supports both new non-reusable `-{12hex}.zip(.partN)?` and legacy `.zip(.partN)?`
-  return /^(?:-[0-9a-f]{12})?\.zip(\.part(?:0|[1-9]\d*))?$/i.test(suffix);
+  // Supports 128-bit (32 hex) & 48-bit (12 hex) non-reusable suffixes AND legacy `.zip(.partN)?`
+  return /^(?:-[0-9a-f]{12,32})?\.zip(\.part(?:0|[1-9]\d*))?$/i.test(suffix);
 }
 
 export function assertSafeStoragePath(
@@ -448,4 +457,96 @@ export async function deleteFileChunksWithRetryQueue(
   }
 
   return { deletedCount, queuedCount };
+}
+
+export interface ClaimedOutboxTask {
+  id: string;
+  storagePath: string;
+  storageSha: string;
+}
+
+/**
+ * Best-effort immediate drainer for transactional outbox rows already persisted in
+ * `pending_storage_deletions` under `claimToken`.
+ * - On GitHub DELETE success: removes the outbox row.
+ * - On GitHub DELETE failure: increments `attempts`, releases lease, sets 5m backoff.
+ * - On time-budget exhaustion: releases lease on remaining tasks with immediate `nextRetryAt`
+ *   so background Cron picks them up without waiting for lease expiry.
+ */
+export async function drainClaimedOutboxTasks(
+  tasks: ClaimedOutboxTask[],
+  claimToken: string,
+  opts?: {
+    timeBudgetMs?: number;
+    fetchImpl?: typeof fetch;
+    cfgOverride?: GitHubStorageConfig;
+  }
+): Promise<{ deletedCount: number; deferredCount: number }> {
+  if (tasks.length === 0) {
+    return { deletedCount: 0, deferredCount: 0 };
+  }
+
+  const db = getDb();
+  const deadline = Date.now() + (opts?.timeBudgetMs ?? 8_000);
+  let deletedCount = 0;
+  let deferredCount = 0;
+
+  for (let i = 0; i < tasks.length; i++) {
+    const task = tasks[i];
+    if (task.storageSha === RECONCILE_SHA_SENTINEL) {
+      deferredCount++;
+      continue;
+    }
+
+    const ownedCond = and(
+      eq(pendingStorageDeletions.id, task.id),
+      eq(pendingStorageDeletions.claimToken, claimToken)
+    );
+
+    if (Date.now() >= deadline) {
+      await db
+        .update(pendingStorageDeletions)
+        .set({
+          claimToken: null,
+          leaseExpiresAt: null,
+          nextRetryAt: new Date(),
+        })
+        .where(ownedCond)
+        .catch(() => {});
+      deferredCount++;
+      continue;
+    }
+
+    const res = await deleteChunkFromGitHub(
+      { path: task.storagePath, sha: task.storageSha },
+      undefined,
+      { fetchImpl: opts?.fetchImpl, cfgOverride: opts?.cfgOverride }
+    );
+
+    if (res.ok) {
+      await db
+        .delete(pendingStorageDeletions)
+        .where(ownedCond)
+        .catch(() => {});
+      deletedCount++;
+    } else {
+      await db
+        .update(pendingStorageDeletions)
+        .set({
+          attempts: 1,
+          claimToken: null,
+          leaseExpiresAt: null,
+          lastError: (res.error || "Immediate outbox delete failed").slice(
+            0,
+            300
+          ),
+          nextRetryAt: new Date(Date.now() + 5 * 60_000),
+        })
+        .where(ownedCond)
+        .catch(() => {});
+      deferredCount++;
+    }
+  }
+
+  return { deletedCount, deferredCount };
 }

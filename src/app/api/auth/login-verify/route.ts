@@ -10,6 +10,7 @@ import {
   getSessionCookieOptions,
   signSessionToken,
 } from "@/lib/session";
+import { normalizeUuid } from "@/lib/uuid";
 
 export const dynamic = "force-dynamic";
 
@@ -96,29 +97,33 @@ export const POST = withEncryptedApi(
       Date.now() + SESSION_MAX_AGE_SECONDS * 1000
     ).toISOString();
 
-    // Atomic conditional session insert: binds session.credential_version to users.credential_version
-    // Eliminates race condition with concurrent password changes!
+    // Atomic conditional session insert serialized under `user-sec` lock:
+    // binds session.credential_version to users.credential_version & rejects disabled/deleting accounts!
+    const normUserId = normalizeUuid(consumed.userId);
     const neonSql = getNeonSql();
     const txRes = await neonSql.transaction((tx) => [
+      tx`SELECT pg_advisory_xact_lock(hashtext(${`user-sec:${normUserId}`}))`,
       tx`
         INSERT INTO sessions (user_id, credential_version, is_locked, lock_failed_attempts, expires_at)
         SELECT id, credential_version, true, 0, ${sessionExpiresAt}::timestamptz
         FROM users
-        WHERE id = ${consumed.userId}::uuid
+        WHERE id = ${normUserId}::uuid
           AND is_active = true
+          AND deleting_at IS NULL
           AND credential_version = ${consumed.credentialVersion}
         RETURNING id
       `,
       tx`
         UPDATE users
         SET last_login_at = now()
-        WHERE id = ${consumed.userId}::uuid
+        WHERE id = ${normUserId}::uuid
           AND is_active = true
+          AND deleting_at IS NULL
           AND credential_version = ${consumed.credentialVersion}
       `,
     ]);
 
-    const createdSessions = txRes[0] as Array<{ id: string }>;
+    const createdSessions = txRes[1] as Array<{ id: string }>;
     if (createdSessions.length === 0) {
       throw new ApiError(
         "账号状态或登录密码已变更，该验证码已失效，请重新登录",

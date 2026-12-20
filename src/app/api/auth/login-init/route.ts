@@ -105,7 +105,7 @@ export const POST = withEncryptedApi(
       throw new ApiError("用户名或登录密码错误", 401);
     }
 
-    if (!user.isActive) {
+    if (!user.isActive || user.deletingAt) {
       throw new ApiError("该账号已被管理员停用", 403);
     }
 
@@ -151,6 +151,7 @@ export const POST = withEncryptedApi(
         SELECT 1 FROM users
         WHERE id = ${user.id}::uuid
           AND is_active = true
+          AND deleting_at IS NULL
           AND credential_version = ${expectedCredVersion}
       )
       RETURNING id

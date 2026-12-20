@@ -1,10 +1,11 @@
-import { and, desc, eq, gt, isNull, or } from "drizzle-orm";
+import { and, desc, eq, isNull, or, sql } from "drizzle-orm";
 import { after } from "next/server";
 import { z } from "zod";
 import { getDb, getNeonSql } from "@/db";
 import { notes } from "@/db/schema";
 import { ApiError, withEncryptedApi } from "@/lib/api-wrapper";
 import { cleanupExpiredRecords } from "@/lib/cleanup";
+import { normalizeUuid } from "@/lib/uuid";
 
 export const dynamic = "force-dynamic";
 
@@ -44,13 +45,14 @@ function resolveOwnerId(
   session: { uid: string; role: "admin" | "user" },
   targetUserId?: string
 ): string {
-  if (targetUserId && targetUserId !== session.uid) {
+  const selfId = normalizeUuid(session.uid);
+  if (targetUserId && normalizeUuid(targetUserId) !== selfId) {
     if (session.role !== "admin") {
       throw new ApiError("无权操作其他用户的数据", 403);
     }
-    return targetUserId;
+    return normalizeUuid(targetUserId);
   }
-  return session.uid;
+  return selfId;
 }
 
 export const POST = withEncryptedApi(
@@ -66,7 +68,6 @@ export const POST = withEncryptedApi(
     const db = getDb();
 
     if (data.action === "list") {
-      const now = new Date();
       after(() => {
         cleanupExpiredRecords(ownerId).catch((e) =>
           console.error("[notes cleanup]", e instanceof Error ? e.name : e)
@@ -79,7 +80,7 @@ export const POST = withEncryptedApi(
         .where(
           and(
             eq(notes.userId, ownerId),
-            or(isNull(notes.expiresAt), gt(notes.expiresAt, now))
+            or(isNull(notes.expiresAt), sql`${notes.expiresAt} > now()`)
           )
         )
         .orderBy(desc(notes.isPinned), desc(notes.updatedAt));
@@ -112,10 +113,14 @@ export const POST = withEncryptedApi(
         tx`
           INSERT INTO notes (user_id, is_pinned, encrypted_payload, iv, expires_at)
           SELECT ${ownerId}::uuid, ${data.isPinned}, ${data.encryptedPayload}, ${data.iv}, ${expiresIso}::timestamptz
-          WHERE (
-            SELECT count(*) FROM notes
-            WHERE user_id = ${ownerId}::uuid AND (expires_at IS NULL OR expires_at > now())
-          ) < ${MAX_NOTES_PER_USER}
+          WHERE EXISTS (
+              SELECT 1 FROM users
+              WHERE id = ${ownerId}::uuid AND is_active = true AND deleting_at IS NULL
+            )
+            AND (
+              SELECT count(*) FROM notes
+              WHERE user_id = ${ownerId}::uuid AND (expires_at IS NULL OR expires_at > now())
+            ) < ${MAX_NOTES_PER_USER}
           RETURNING id, is_pinned, encrypted_payload, iv, expires_at, created_at, updated_at
         `,
       ]);
@@ -174,9 +179,10 @@ export const POST = withEncryptedApi(
         .set(patch)
         .where(
           and(
-            eq(notes.id, data.id),
+            eq(notes.id, normalizeUuid(data.id)),
             eq(notes.userId, ownerId),
-            or(isNull(notes.expiresAt), gt(notes.expiresAt, now))
+            or(isNull(notes.expiresAt), sql`${notes.expiresAt} > now()`),
+            sql`EXISTS (SELECT 1 FROM users WHERE id = ${ownerId}::uuid AND is_active = true AND deleting_at IS NULL)`
           )
         )
         .returning();
@@ -200,7 +206,7 @@ export const POST = withEncryptedApi(
 
     const [deleted] = await db
       .delete(notes)
-      .where(and(eq(notes.id, data.id), eq(notes.userId, ownerId)))
+      .where(and(eq(notes.id, normalizeUuid(data.id)), eq(notes.userId, ownerId)))
       .returning({ id: notes.id });
 
     if (!deleted) {

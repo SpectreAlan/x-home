@@ -1,4 +1,5 @@
-import { and, desc, eq, gt, isNull, or, sql } from "drizzle-orm";
+import crypto from "node:crypto";
+import { and, desc, eq, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { getDb, getNeonSql } from "@/db";
 import {
@@ -6,15 +7,16 @@ import {
   files,
   notes,
   systemConfig,
-  uploadChunks,
   users,
 } from "@/db/schema";
 import { ApiError, withEncryptedApi } from "@/lib/api-wrapper";
 import { CONFIG_KEY_REG_ENABLED, getSystemPublicConfig } from "@/lib/bootstrap";
 import {
-  deleteFileChunksWithRetryQueue,
-  enqueuePendingReconcileDeletion,
+  RECONCILE_SHA_SENTINEL,
+  drainClaimedOutboxTasks,
+  type ClaimedOutboxTask,
 } from "@/lib/github-storage";
+import { normalizeUuid } from "@/lib/uuid";
 
 export const dynamic = "force-dynamic";
 
@@ -52,7 +54,6 @@ export const POST = withEncryptedApi(
 
     if (data.action === "overview") {
       const cfg = await getSystemPublicConfig();
-      const now = new Date();
 
       const [allUsers, noteStats, bookmarkStats, fileStats] = await Promise.all([
         db.select().from(users).orderBy(desc(users.createdAt)),
@@ -62,7 +63,7 @@ export const POST = withEncryptedApi(
             cnt: sql<number>`count(*)::int`,
           })
           .from(notes)
-          .where(or(isNull(notes.expiresAt), gt(notes.expiresAt, now)))
+          .where(or(isNull(notes.expiresAt), sql`${notes.expiresAt} > now()`))
           .groupBy(notes.userId),
         db
           .select({
@@ -70,7 +71,9 @@ export const POST = withEncryptedApi(
             cnt: sql<number>`count(*)::int`,
           })
           .from(bookmarks)
-          .where(or(isNull(bookmarks.expiresAt), gt(bookmarks.expiresAt, now)))
+          .where(
+            or(isNull(bookmarks.expiresAt), sql`${bookmarks.expiresAt} > now()`)
+          )
           .groupBy(bookmarks.userId),
         db
           .select({
@@ -79,7 +82,12 @@ export const POST = withEncryptedApi(
             totalSize: sql<number>`coalesce(sum(${files.fileSize}), 0)::bigint`,
           })
           .from(files)
-          .where(or(isNull(files.expiresAt), gt(files.expiresAt, now)))
+          .where(
+            and(
+              isNull(files.deletingAt),
+              or(isNull(files.expiresAt), sql`${files.expiresAt} > now()`)
+            )
+          )
           .groupBy(files.userId),
       ]);
 
@@ -99,6 +107,7 @@ export const POST = withEncryptedApi(
           username: u.username,
           role: u.role,
           isActive: u.isActive,
+          isDeleting: Boolean(u.deletingAt),
           dekWrappedAdmin: u.dekWrappedAdmin,
           noteCount: noteMap.get(u.id) || 0,
           bookmarkCount: bmMap.get(u.id) || 0,
@@ -129,13 +138,14 @@ export const POST = withEncryptedApi(
     }
 
     if (data.action === "toggle-user-active") {
-      if (data.userId === session!.uid) {
+      const targetId = normalizeUuid(data.userId);
+      if (targetId === normalizeUuid(session!.uid)) {
         throw new ApiError("不能停用当前管理员账号", 400);
       }
       const [target] = await db
         .select()
         .from(users)
-        .where(eq(users.id, data.userId))
+        .where(eq(users.id, targetId))
         .limit(1);
       if (!target) throw new ApiError("目标用户不存在", 404);
       if (target.role === "admin") {
@@ -145,122 +155,216 @@ export const POST = withEncryptedApi(
       const neonSql = getNeonSql();
       if (!data.isActive) {
         // Atomically disable account, bump credential_version, revoke all sessions, and purge pending OTPs
-        // Even if re-enabled later, old sessions can NEVER resurrect!
         await neonSql.transaction((tx) => [
-          tx`SELECT pg_advisory_xact_lock(hashtext(${`user-sec:${target.id}`}))`,
+          tx`SELECT pg_advisory_xact_lock(hashtext(${`user-sec:${targetId}`}))`,
           tx`
             UPDATE users
             SET is_active = false,
                 credential_version = credential_version + 1
-            WHERE id = ${target.id}::uuid AND role != 'admin'
+            WHERE id = ${targetId}::uuid AND role != 'admin'
           `,
           tx`
             UPDATE sessions
             SET revoked_at = now()
-            WHERE user_id = ${target.id}::uuid AND revoked_at IS NULL
+            WHERE user_id = ${targetId}::uuid AND revoked_at IS NULL
           `,
-          tx`DELETE FROM otp_challenges WHERE user_id = ${target.id}::uuid`,
+          tx`DELETE FROM otp_challenges WHERE user_id = ${targetId}::uuid`,
         ]);
       } else {
-        await neonSql.transaction((tx) => [
-          tx`SELECT pg_advisory_xact_lock(hashtext(${`user-sec:${target.id}`}))`,
+        // NEVER allow re-enabling an account that has entered persistent deleting_at state
+        const txRes = await neonSql.transaction((tx) => [
+          tx`SELECT pg_advisory_xact_lock(hashtext(${`user-sec:${targetId}`}))`,
           tx`
             UPDATE users
             SET is_active = true
-            WHERE id = ${target.id}::uuid AND role != 'admin'
+            WHERE id = ${targetId}::uuid
+              AND role != 'admin'
+              AND deleting_at IS NULL
+            RETURNING id
           `,
         ]);
+        const reEnabled = txRes[1] as Array<{ id: string }>;
+        if (reEnabled.length === 0) {
+          throw new ApiError("该账号正在删除中或不可重新启用", 409);
+        }
       }
 
-      return { userId: target.id, isActive: data.isActive };
+      return { userId: targetId, isActive: data.isActive };
     }
 
     if (data.action === "delete-user") {
-      if (data.userId === session!.uid) {
+      const targetId = normalizeUuid(data.userId);
+      if (targetId === normalizeUuid(session!.uid)) {
         throw new ApiError("不能删除当前管理员账号", 400);
       }
       const [target] = await db
         .select()
         .from(users)
-        .where(eq(users.id, data.userId))
+        .where(eq(users.id, targetId))
         .limit(1);
       if (!target) throw new ApiError("目标用户不存在", 404);
       if (target.role === "admin") {
         throw new ApiError("不能删除超级管理员账号", 400);
       }
 
-      // 0. Atomically disable user, bump credential_version, revoke all sessions & purge OTPs
+      const claimToken = crypto.randomUUID();
       const neonSql = getNeonSql();
-      await neonSql.transaction((tx) => [
-        tx`SELECT pg_advisory_xact_lock(hashtext(${`user-sec:${target.id}`}))`,
+
+      // Phase 1 (Single Atomic Transaction with strict lock order `user-sec` -> `upload-quota`):
+      // 1) Persist irreversible `deleting_at`, disable user, bump credential_version, revoke sessions & purge OTPs
+      // 2) Transactional Outbox: enqueue EVERY finalized file chunk & EVERY staged/in-flight upload_chunk into
+      //    `pending_storage_deletions` (with `reconcile` + 2m delay for in-flight 'pending' uploads!)
+      // 3) Unbind & purge files, upload_chunks, notes, bookmarks in the SAME transaction so Cron can never
+      //    misclassify outbox tasks as live-referenced AND no late upload/finalize can write after snapshot!
+      const phase1Res = await neonSql.transaction((tx) => [
+        tx`SELECT pg_advisory_xact_lock(hashtext(${`user-sec:${targetId}`}))`,
+        tx`SELECT pg_advisory_xact_lock(hashtext(${`upload-quota:${targetId}`}))`,
         tx`
           UPDATE users
-          SET is_active = false,
+          SET deleting_at = COALESCE(deleting_at, now()),
+              is_active = false,
               credential_version = credential_version + 1
-          WHERE id = ${target.id}::uuid AND role != 'admin'
+          WHERE id = ${targetId}::uuid AND role != 'admin'
+          RETURNING id
         `,
         tx`
           UPDATE sessions
           SET revoked_at = now()
-          WHERE user_id = ${target.id}::uuid AND revoked_at IS NULL
+          WHERE user_id = ${targetId}::uuid AND revoked_at IS NULL
         `,
-        tx`DELETE FROM otp_challenges WHERE user_id = ${target.id}::uuid`,
+        tx`DELETE FROM otp_challenges WHERE user_id = ${targetId}::uuid`,
+        tx`
+          UPDATE files
+          SET deleting_at = COALESCE(deleting_at, now()),
+              delete_claim_token = ${claimToken},
+              delete_lease_expires_at = now() + interval '2 minutes'
+          WHERE user_id = ${targetId}::uuid
+        `,
+        tx`
+          INSERT INTO pending_storage_deletions (
+            owner_user_id, storage_path, storage_sha, attempts,
+            claim_token, lease_expires_at, next_retry_at
+          )
+          SELECT
+            ${targetId}::uuid,
+            elem->>'path',
+            elem->>'sha',
+            0,
+            ${claimToken},
+            now() + interval '2 minutes',
+            now()
+          FROM files f,
+               jsonb_array_elements(f.storage_chunks) AS elem
+          WHERE f.user_id = ${targetId}::uuid
+            AND elem->>'path' IS NOT NULL
+            AND elem->>'sha' IS NOT NULL
+            AND NOT EXISTS (
+              SELECT 1 FROM pending_storage_deletions p
+              WHERE p.storage_path = elem->>'path'
+            )
+          RETURNING id, storage_path, storage_sha
+        `,
+        tx`
+          INSERT INTO pending_storage_deletions (
+            owner_user_id, storage_path, storage_sha, attempts,
+            claim_token, lease_expires_at, last_error, next_retry_at
+          )
+          SELECT
+            ${targetId}::uuid,
+            c.storage_path,
+            CASE WHEN c.storage_sha = 'pending' THEN ${RECONCILE_SHA_SENTINEL} ELSE c.storage_sha END,
+            0,
+            CASE WHEN c.storage_sha = 'pending' THEN NULL ELSE ${claimToken} END,
+            CASE WHEN c.storage_sha = 'pending' THEN NULL ELSE now() + interval '2 minutes' END,
+            CASE WHEN c.storage_sha = 'pending' THEN 'Pending remote reconciliation during account deletion' ELSE NULL END,
+            CASE WHEN c.storage_sha = 'pending' THEN now() + interval '2 minutes' ELSE now() END
+          FROM upload_chunks c
+          WHERE c.user_id = ${targetId}::uuid
+            AND NOT EXISTS (
+              SELECT 1 FROM pending_storage_deletions p
+              WHERE p.storage_path = c.storage_path
+            )
+          RETURNING id, storage_path, storage_sha
+        `,
+        tx`DELETE FROM files WHERE user_id = ${targetId}::uuid RETURNING id`,
+        tx`DELETE FROM upload_chunks WHERE user_id = ${targetId}::uuid`,
+        tx`DELETE FROM notes WHERE user_id = ${targetId}::uuid`,
+        tx`DELETE FROM bookmarks WHERE user_id = ${targetId}::uuid`,
       ]);
 
-      // 1. Delete all finalized files & pending upload chunks from GitHub (reconciling unknown pending SHAs!)
-      const [userFiles, userStagedChunks] = await Promise.all([
-        db
-          .select({ id: files.id, storageChunks: files.storageChunks })
-          .from(files)
-          .where(eq(files.userId, target.id)),
-        db
-          .select({
-            fileId: uploadChunks.fileId,
-            storagePath: uploadChunks.storagePath,
-            storageSha: uploadChunks.storageSha,
-          })
-          .from(uploadChunks)
-          .where(eq(uploadChunks.userId, target.id)),
+      const markedUsers = phase1Res[2] as Array<{ id: string }>;
+      if (markedUsers.length === 0) {
+        throw new ApiError("目标用户不存在或不可删除", 404);
+      }
+
+      const fileOutboxRows = phase1Res[6] as Array<{
+        id: string;
+        storage_path: string;
+        storage_sha: string;
+      }>;
+      const chunkOutboxRows = phase1Res[7] as Array<{
+        id: string;
+        storage_path: string;
+        storage_sha: string;
+      }>;
+      const purgedFileRows = phase1Res[8] as Array<{ id: string }>;
+
+      const immediateTasks: ClaimedOutboxTask[] = [
+        ...fileOutboxRows,
+        ...chunkOutboxRows,
+      ]
+        .filter((r) => r.storage_sha !== RECONCILE_SHA_SENTINEL)
+        .map((r) => ({
+          id: r.id,
+          storagePath: r.storage_path,
+          storageSha: r.storage_sha,
+        }));
+
+      // Phase 2: Best-effort immediate purge of claimed outbox tasks within 8s serverless budget
+      await drainClaimedOutboxTasks(immediateTasks, claimToken, {
+        timeBudgetMs: 8_000,
+      });
+
+      // Phase 3: Finalize user row removal immediately if zero pending storage tasks remain;
+      // otherwise user stays locked in persistent `deleting_at` until Cron drains all outbox tasks
+      const phase3Res = await neonSql.transaction((tx) => [
+        tx`SELECT pg_advisory_xact_lock(hashtext(${`user-sec:${targetId}`}))`,
+        tx`SELECT pg_advisory_xact_lock(hashtext(${`upload-quota:${targetId}`}))`,
+        tx`
+          DELETE FROM users
+          WHERE id = ${targetId}::uuid
+            AND deleting_at IS NOT NULL
+            AND NOT EXISTS (
+              SELECT 1 FROM pending_storage_deletions
+              WHERE owner_user_id = ${targetId}::uuid
+            )
+            AND NOT EXISTS (SELECT 1 FROM files WHERE user_id = ${targetId}::uuid)
+            AND NOT EXISTS (SELECT 1 FROM upload_chunks WHERE user_id = ${targetId}::uuid)
+          RETURNING id
+        `,
       ]);
 
-      for (const f of userFiles) {
-        await deleteFileChunksWithRetryQueue(f.storageChunks, {
-          userId: target.id,
-          fileId: f.id,
-        });
-      }
-      for (const c of userStagedChunks) {
-        if (c.storageSha === "pending") {
-          await enqueuePendingReconcileDeletion(c.storagePath, {
-            userId: target.id,
-            fileId: c.fileId,
-          });
-        } else {
-          await deleteFileChunksWithRetryQueue(
-            [{ path: c.storagePath, sha: c.storageSha }],
-            { userId: target.id, fileId: c.fileId }
-          );
-        }
-      }
+      const finalizedUsers = phase3Res[2] as Array<{ id: string }>;
 
-      // 2. Delete user row -> Postgres ON DELETE CASCADE purges sessions, notes, bookmarks, files, upload_chunks, otp_challenges
-      await db.delete(users).where(eq(users.id, target.id));
-
-      return { deletedUserId: target.id, purgedFiles: userFiles.length };
+      return {
+        deletedUserId: targetId,
+        purgedFiles: purgedFileRows.length,
+        pendingStorageCleanup: finalizedUsers.length === 0,
+      };
     }
 
     // action === "user-vault"
+    const vaultUserId = normalizeUuid(data.userId);
     const [targetUser] = await db
       .select()
       .from(users)
-      .where(eq(users.id, data.userId))
+      .where(eq(users.id, vaultUserId))
       .limit(1);
 
     if (!targetUser) {
       throw new ApiError("目标用户不存在", 404);
     }
 
-    const now = new Date();
     const [userNotes, userBookmarks, userFiles] = await Promise.all([
       db
         .select()
@@ -268,7 +372,7 @@ export const POST = withEncryptedApi(
         .where(
           and(
             eq(notes.userId, targetUser.id),
-            or(isNull(notes.expiresAt), gt(notes.expiresAt, now))
+            or(isNull(notes.expiresAt), sql`${notes.expiresAt} > now()`)
           )
         )
         .orderBy(desc(notes.isPinned), desc(notes.updatedAt)),
@@ -278,7 +382,7 @@ export const POST = withEncryptedApi(
         .where(
           and(
             eq(bookmarks.userId, targetUser.id),
-            or(isNull(bookmarks.expiresAt), gt(bookmarks.expiresAt, now))
+            or(isNull(bookmarks.expiresAt), sql`${bookmarks.expiresAt} > now()`)
           )
         )
         .orderBy(desc(bookmarks.isPinned), desc(bookmarks.updatedAt)),
@@ -288,7 +392,8 @@ export const POST = withEncryptedApi(
         .where(
           and(
             eq(files.userId, targetUser.id),
-            or(isNull(files.expiresAt), gt(files.expiresAt, now))
+            isNull(files.deletingAt),
+            or(isNull(files.expiresAt), sql`${files.expiresAt} > now()`)
           )
         )
         .orderBy(desc(files.isPinned), desc(files.updatedAt)),

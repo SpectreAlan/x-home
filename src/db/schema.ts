@@ -46,6 +46,7 @@ export const users = pgTable("users", {
   isLocked: boolean("is_locked").default(false).notNull(),
   lockFailedAttempts: integer("lock_failed_attempts").default(0).notNull(),
   isActive: boolean("is_active").default(true).notNull(),
+  deletingAt: timestamp("deleting_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true })
     .defaultNow()
     .notNull(),
@@ -180,6 +181,11 @@ export const files = pgTable(
     encryptedPayload: text("encrypted_payload").notNull(),
     iv: text("iv").notNull(),
     expiresAt: timestamp("expires_at", { withTimezone: true }),
+    deletingAt: timestamp("deleting_at", { withTimezone: true }),
+    deleteClaimToken: text("delete_claim_token"),
+    deleteLeaseExpiresAt: timestamp("delete_lease_expires_at", {
+      withTimezone: true,
+    }),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
       .notNull(),
@@ -233,6 +239,8 @@ export const pendingStorageDeletions = pgTable(
   "pending_storage_deletions",
   {
     id: uuid("id").defaultRandom().primaryKey(),
+    /** Optional owning user ID (intentionally NO FK cascade so account deletion never drops outbox tasks) */
+    ownerUserId: uuid("owner_user_id"),
     storagePath: text("storage_path").notNull(),
     storageSha: text("storage_sha").notNull(),
     attempts: integer("attempts").default(0).notNull(),
@@ -248,7 +256,10 @@ export const pendingStorageDeletions = pgTable(
       .defaultNow()
       .notNull(),
   },
-  (table) => [index("pending_deletions_retry_idx").on(table.nextRetryAt)]
+  (table) => [
+    index("pending_deletions_retry_idx").on(table.nextRetryAt),
+    index("pending_deletions_owner_idx").on(table.ownerUserId),
+  ]
 );
 
 export type UserRow = typeof users.$inferSelect;

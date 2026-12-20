@@ -1,13 +1,14 @@
 import crypto from "node:crypto";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
-import { getDb } from "@/db";
+import { getDb, getNeonSql } from "@/db";
 import { sessions, users } from "@/db/schema";
 import { ApiError, withEncryptedApi } from "@/lib/api-wrapper";
 import {
   SESSION_COOKIE_NAME,
   getSessionCookieOptions,
 } from "@/lib/session";
+import { normalizeUuid } from "@/lib/uuid";
 
 export const dynamic = "force-dynamic";
 
@@ -40,6 +41,9 @@ export const POST = withEncryptedApi(
     }
 
     const db = getDb();
+    const neonSql = getNeonSql();
+    const uid = normalizeUuid(session!.uid);
+    const sid = normalizeUuid(session!.sid);
 
     if (parsed.data.action === "heartbeat") {
       if (session!.isLocked) {
@@ -48,10 +52,14 @@ export const POST = withEncryptedApi(
       if (session!.autoLockEnabled) {
         const idleMs = Date.now() - session!.lastSeenAt.getTime();
         if (idleMs > Math.max(1, session!.autoLockMinutes) * 60_000) {
-          await db
-            .update(sessions)
-            .set({ isLocked: true })
-            .where(eq(sessions.id, session!.sid));
+          await neonSql.transaction((tx) => [
+            tx`SELECT pg_advisory_xact_lock(hashtext(${`user-sec:${uid}`}))`,
+            tx`
+              UPDATE sessions
+              SET is_locked = true
+              WHERE id = ${sid}::uuid AND user_id = ${uid}::uuid AND revoked_at IS NULL
+            `,
+          ]);
           throw new ApiError("长时间无操作，当前会话已自动锁定", 423);
         }
       }
@@ -60,7 +68,7 @@ export const POST = withEncryptedApi(
         .set({ lastSeenAt: new Date() })
         .where(
           and(
-            eq(sessions.id, session!.sid),
+            eq(sessions.id, sid),
             eq(sessions.isLocked, false),
             isNull(sessions.revokedAt)
           )
@@ -71,10 +79,10 @@ export const POST = withEncryptedApi(
     const [user] = await db
       .select()
       .from(users)
-      .where(eq(users.id, session!.uid))
+      .where(eq(users.id, uid))
       .limit(1);
 
-    if (!user || !user.isActive) {
+    if (!user || !user.isActive || user.deletingAt) {
       throw new ApiError("账号不可用", 401, { clearSessionCookie: true });
     }
 
@@ -89,12 +97,14 @@ export const POST = withEncryptedApi(
     };
 
     if (parsed.data.action === "lock") {
-      await db
-        .update(sessions)
-        .set({ isLocked: true })
-        .where(
-          and(eq(sessions.id, session!.sid), isNull(sessions.revokedAt))
-        );
+      await neonSql.transaction((tx) => [
+        tx`SELECT pg_advisory_xact_lock(hashtext(${`user-sec:${uid}`}))`,
+        tx`
+          UPDATE sessions
+          SET is_locked = true
+          WHERE id = ${sid}::uuid AND user_id = ${uid}::uuid AND revoked_at IS NULL
+        `,
+      ]);
       return {
         isLocked: true,
         failedAttempts: session!.lockFailedAttempts,
@@ -102,24 +112,25 @@ export const POST = withEncryptedApi(
     }
 
     const recordFailure = async () => {
-      const [updated] = await db
-        .update(sessions)
-        .set({
-          isLocked: true,
-          lockFailedAttempts: sql`${sessions.lockFailedAttempts} + 1`,
-        })
-        .where(
-          and(eq(sessions.id, session!.sid), isNull(sessions.revokedAt))
-        )
-        .returning({ lockFailedAttempts: sessions.lockFailedAttempts });
+      const txRes = await neonSql.transaction((tx) => [
+        tx`SELECT pg_advisory_xact_lock(hashtext(${`user-sec:${uid}`}))`,
+        tx`
+          UPDATE sessions
+          SET is_locked = true,
+              lock_failed_attempts = lock_failed_attempts + 1,
+              revoked_at = CASE
+                WHEN lock_failed_attempts + 1 >= ${MAX_LOCK_ATTEMPTS} THEN COALESCE(revoked_at, now())
+                ELSE revoked_at
+              END
+          WHERE id = ${sid}::uuid AND user_id = ${uid}::uuid AND revoked_at IS NULL
+          RETURNING lock_failed_attempts
+        `,
+      ]);
 
-      const nextFailed = updated?.lockFailedAttempts ?? MAX_LOCK_ATTEMPTS;
+      const updated = (txRes[1] as Array<{ lock_failed_attempts: number }>)[0];
+      const nextFailed = updated?.lock_failed_attempts ?? MAX_LOCK_ATTEMPTS;
 
       if (nextFailed >= MAX_LOCK_ATTEMPTS) {
-        await db
-          .update(sessions)
-          .set({ revokedAt: new Date(), isLocked: true })
-          .where(eq(sessions.id, session!.sid));
         clearSessionCookie();
         return {
           unlocked: false,
@@ -142,7 +153,6 @@ export const POST = withEncryptedApi(
     }
 
     // action === "unlock": NEVER allow unverified client self-registration of dek_proof_hash.
-    // Legacy accounts without dek_proof_hash must complete offline verified migration (`pnpm db:migrate-proof`).
     if (!user.dekProofHash) {
       throw new ApiError(
         "该历史账号尚未完成离线持钥摘要迁移，请管理员运行 pnpm db:migrate-proof 后再解锁",
@@ -154,12 +164,32 @@ export const POST = withEncryptedApi(
       return recordFailure();
     }
 
-    await db
-      .update(sessions)
-      .set({ isLocked: false, lockFailedAttempts: 0, lastSeenAt: new Date() })
-      .where(
-        and(eq(sessions.id, session!.sid), isNull(sessions.revokedAt))
-      );
+    const unlockRes = await neonSql.transaction((tx) => [
+      tx`SELECT pg_advisory_xact_lock(hashtext(${`user-sec:${uid}`}))`,
+      tx`
+        UPDATE sessions
+        SET is_locked = false,
+            lock_failed_attempts = 0,
+            last_seen_at = now()
+        WHERE id = ${sid}::uuid
+          AND user_id = ${uid}::uuid
+          AND revoked_at IS NULL
+          AND expires_at > now()
+          AND EXISTS (
+            SELECT 1 FROM users
+            WHERE id = ${uid}::uuid
+              AND is_active = true
+              AND deleting_at IS NULL
+              AND credential_version = sessions.credential_version
+          )
+        RETURNING id
+      `,
+    ]);
+    if ((unlockRes[1] as Array<{ id: string }>).length === 0) {
+      throw new ApiError("会话已失效或已被撤销，请重新登录", 401, {
+        clearSessionCookie: true,
+      });
+    }
 
     return {
       unlocked: true,

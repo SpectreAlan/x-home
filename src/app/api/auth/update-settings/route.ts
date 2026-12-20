@@ -12,6 +12,7 @@ import {
 } from "@/lib/crypto/server-crypto";
 import { sendPushDeerMessage } from "@/lib/pushdeer";
 import { consumeRateLimit } from "@/lib/rate-limit";
+import { normalizeUuid } from "@/lib/uuid";
 
 export const dynamic = "force-dynamic";
 
@@ -90,17 +91,18 @@ export const POST = withEncryptedApi(
       .where(eq(users.id, session!.uid))
       .limit(1);
 
-    if (!user || !user.isActive) {
+    if (!user || !user.isActive || user.deletingAt) {
       throw new ApiError("用户不存在或已停用", 404);
     }
 
+    const uid = normalizeUuid(user.id);
     const expectedVersion = user.credentialVersion;
     const nextVersion = expectedVersion + 1;
-    const sid = session!.sid;
+    const sid = normalizeUuid(session!.sid);
     const neonSql = getNeonSql();
 
     if (parsed.data.action === "update-pushdeer") {
-      await enforceReauthRateLimit(user.id, sid);
+      await enforceReauthRateLimit(uid, sid);
       const pwdOk = await verifyPasswordAsync(
         parsed.data.currentPassword,
         user.passwordHash
@@ -130,49 +132,50 @@ export const POST = withEncryptedApi(
       const oldPushKey = decryptWithServerKey(user.pushdeerKeyEnc);
       const newPushKeyEnc = encryptWithServerKey(parsed.data.pushdeerKey);
 
-      // Single Writable CTE: ALL session/OTP mutations are strictly gated on THIS statement's `updated_user` RETURNING row!
-      // If CAS fails (0 rows updated), ZERO side effects occur on any other session or OTP!
+      // Strict lock order: `user-sec` advisory lock -> `sessions FOR UPDATE` -> conditional `users` update.
+      // Any concurrent logout or session lock serializes cleanly and aborts ALL side effects!
       const txRes = await neonSql.transaction((tx) => [
-        tx`SELECT pg_advisory_xact_lock(hashtext(${`user-sec:${user.id}`}))`,
+        tx`SELECT pg_advisory_xact_lock(hashtext(${`user-sec:${uid}`}))`,
         tx`
-          WITH updated_user AS (
+          WITH locked_session AS (
+            SELECT id FROM sessions
+            WHERE id = ${sid}::uuid
+              AND user_id = ${uid}::uuid
+              AND revoked_at IS NULL
+              AND is_locked = false
+              AND credential_version = ${expectedVersion}
+              AND expires_at > now()
+            FOR UPDATE
+          ),
+          updated_user AS (
             UPDATE users
             SET pushdeer_key_enc = ${newPushKeyEnc},
                 credential_version = ${nextVersion}
-            WHERE id = ${user.id}::uuid
+            WHERE id = ${uid}::uuid
               AND is_active = true
+              AND deleting_at IS NULL
               AND credential_version = ${expectedVersion}
-              AND EXISTS (
-                SELECT 1 FROM sessions
-                WHERE id = ${sid}::uuid
-                  AND user_id = ${user.id}::uuid
-                  AND revoked_at IS NULL
-                  AND is_locked = false
-                  AND credential_version = ${expectedVersion}
-                  AND expires_at > now()
-              )
+              AND EXISTS (SELECT 1 FROM locked_session)
             RETURNING id, credential_version
           ),
           sync_curr AS (
             UPDATE sessions
             SET credential_version = (SELECT credential_version FROM updated_user),
                 last_seen_at = now()
-            WHERE id = ${sid}::uuid
-              AND user_id = ${user.id}::uuid
-              AND revoked_at IS NULL
+            WHERE id IN (SELECT id FROM locked_session)
               AND EXISTS (SELECT 1 FROM updated_user)
           ),
           revoke_others AS (
             UPDATE sessions
             SET revoked_at = now()
-            WHERE user_id = ${user.id}::uuid
+            WHERE user_id = ${uid}::uuid
               AND id != ${sid}::uuid
               AND revoked_at IS NULL
               AND EXISTS (SELECT 1 FROM updated_user)
           ),
           purge_otps AS (
             DELETE FROM otp_challenges
-            WHERE user_id = ${user.id}::uuid
+            WHERE user_id = ${uid}::uuid
               AND EXISTS (SELECT 1 FROM updated_user)
           )
           SELECT id FROM updated_user
@@ -201,8 +204,9 @@ export const POST = withEncryptedApi(
         !autoLockEnabled ||
         (user.autoLockEnabled && autoLockMinutes > user.autoLockMinutes);
 
-      if (isWeakening) {
-        await enforceReauthRateLimit(user.id, sid);
+      let passwordVerified = false;
+      if (isWeakening || currentPassword) {
+        await enforceReauthRateLimit(uid, sid);
         if (!currentPassword) {
           throw new ApiError(
             "关闭自动锁定或延长锁定时间需要验证当前登录密码",
@@ -216,32 +220,52 @@ export const POST = withEncryptedApi(
         if (!pwdOk) {
           throw new ApiError("当前登录密码不正确", 400);
         }
+        passwordVerified = true;
       }
 
+      // Evaluate weakening strictly against the LIVE locked row inside `user-sec` lock!
+      // Prevents concurrent tightening (e.g. 10m->1m vs 10m->5m) or concurrent enabling from disabled
+      // from bypassing password verification.
       const txRes = await neonSql.transaction((tx) => [
-        tx`SELECT pg_advisory_xact_lock(hashtext(${`user-sec:${user.id}`}))`,
+        tx`SELECT pg_advisory_xact_lock(hashtext(${`user-sec:${uid}`}))`,
         tx`
+          WITH locked_session AS (
+            SELECT id FROM sessions
+            WHERE id = ${sid}::uuid
+              AND user_id = ${uid}::uuid
+              AND revoked_at IS NULL
+              AND is_locked = false
+              AND credential_version = ${expectedVersion}
+              AND expires_at > now()
+            FOR UPDATE
+          )
           UPDATE users
           SET auto_lock_enabled = ${autoLockEnabled},
               auto_lock_minutes = ${autoLockMinutes}
-          WHERE id = ${user.id}::uuid
+          WHERE id = ${uid}::uuid
             AND is_active = true
+            AND deleting_at IS NULL
             AND credential_version = ${expectedVersion}
-            AND EXISTS (
-              SELECT 1 FROM sessions
-              WHERE id = ${sid}::uuid
-                AND user_id = ${user.id}::uuid
-                AND revoked_at IS NULL
-                AND is_locked = false
-                AND credential_version = ${expectedVersion}
-                AND expires_at > now()
+            AND EXISTS (SELECT 1 FROM locked_session)
+            AND (
+              ${passwordVerified} = true
+              OR (
+                ${autoLockEnabled} = true
+                AND (
+                  auto_lock_enabled = false
+                  OR ${autoLockMinutes} <= auto_lock_minutes
+                )
+              )
             )
           RETURNING id
         `,
       ]);
       const updatedUser = txRes[1] as Array<{ id: string }>;
       if (updatedUser.length === 0) {
-        throw new ApiError("安全状态已并发变更或当前会话已失效，请刷新后重试", 409);
+        throw new ApiError(
+          "自动锁定配置已被并发收紧或会话状态已变更，请刷新并验证登录密码后重试",
+          409
+        );
       }
 
       return {
@@ -252,7 +276,7 @@ export const POST = withEncryptedApi(
     }
 
     if (parsed.data.action === "update-vault-key") {
-      await enforceReauthRateLimit(user.id, sid);
+      await enforceReauthRateLimit(uid, sid);
       const pwdOk = await verifyPasswordAsync(
         parsed.data.currentPassword,
         user.passwordHash
@@ -277,48 +301,49 @@ export const POST = withEncryptedApi(
           : user.adminPrivateKeyEnc;
 
       const txRes = await neonSql.transaction((tx) => [
-        tx`SELECT pg_advisory_xact_lock(hashtext(${`user-sec:${user.id}`}))`,
+        tx`SELECT pg_advisory_xact_lock(hashtext(${`user-sec:${uid}`}))`,
         tx`
-          WITH updated_user AS (
+          WITH locked_session AS (
+            SELECT id FROM sessions
+            WHERE id = ${sid}::uuid
+              AND user_id = ${uid}::uuid
+              AND revoked_at IS NULL
+              AND is_locked = false
+              AND credential_version = ${expectedVersion}
+              AND expires_at > now()
+            FOR UPDATE
+          ),
+          updated_user AS (
             UPDATE users
             SET vault_salt = ${vaultSalt},
                 dek_wrapped_user = ${dekWrappedUser},
                 admin_private_key_enc = ${nextAdminPriv},
                 credential_version = ${nextVersion}
-            WHERE id = ${user.id}::uuid
+            WHERE id = ${uid}::uuid
               AND is_active = true
+              AND deleting_at IS NULL
               AND credential_version = ${expectedVersion}
-              AND EXISTS (
-                SELECT 1 FROM sessions
-                WHERE id = ${sid}::uuid
-                  AND user_id = ${user.id}::uuid
-                  AND revoked_at IS NULL
-                  AND is_locked = false
-                  AND credential_version = ${expectedVersion}
-                  AND expires_at > now()
-              )
+              AND EXISTS (SELECT 1 FROM locked_session)
             RETURNING id, credential_version
           ),
           sync_curr AS (
             UPDATE sessions
             SET credential_version = (SELECT credential_version FROM updated_user),
                 last_seen_at = now()
-            WHERE id = ${sid}::uuid
-              AND user_id = ${user.id}::uuid
-              AND revoked_at IS NULL
+            WHERE id IN (SELECT id FROM locked_session)
               AND EXISTS (SELECT 1 FROM updated_user)
           ),
           revoke_others AS (
             UPDATE sessions
             SET revoked_at = now()
-            WHERE user_id = ${user.id}::uuid
+            WHERE user_id = ${uid}::uuid
               AND id != ${sid}::uuid
               AND revoked_at IS NULL
               AND EXISTS (SELECT 1 FROM updated_user)
           ),
           purge_otps AS (
             DELETE FROM otp_challenges
-            WHERE user_id = ${user.id}::uuid
+            WHERE user_id = ${uid}::uuid
               AND EXISTS (SELECT 1 FROM updated_user)
           )
           SELECT id FROM updated_user
@@ -338,8 +363,8 @@ export const POST = withEncryptedApi(
       };
     }
 
-    // action === "update-password": single Writable CTE driven strictly by `updated_user` RETURNING row
-    await enforceReauthRateLimit(user.id, sid);
+    // action === "update-password": locked session + single Writable CTE driven strictly by `updated_user`
+    await enforceReauthRateLimit(uid, sid);
     const pwdOk = await verifyPasswordAsync(
       parsed.data.currentPassword,
       user.passwordHash
@@ -352,47 +377,48 @@ export const POST = withEncryptedApi(
     const oldPasswordHash = user.passwordHash;
 
     const txRes = await neonSql.transaction((tx) => [
-      tx`SELECT pg_advisory_xact_lock(hashtext(${`user-sec:${user.id}`}))`,
+      tx`SELECT pg_advisory_xact_lock(hashtext(${`user-sec:${uid}`}))`,
       tx`
-        WITH updated_user AS (
+        WITH locked_session AS (
+          SELECT id FROM sessions
+          WHERE id = ${sid}::uuid
+            AND user_id = ${uid}::uuid
+            AND revoked_at IS NULL
+            AND is_locked = false
+            AND credential_version = ${expectedVersion}
+            AND expires_at > now()
+          FOR UPDATE
+        ),
+        updated_user AS (
           UPDATE users
           SET password_hash = ${newHash},
               credential_version = ${nextVersion}
-          WHERE id = ${user.id}::uuid
+          WHERE id = ${uid}::uuid
             AND is_active = true
+            AND deleting_at IS NULL
             AND credential_version = ${expectedVersion}
             AND password_hash = ${oldPasswordHash}
-            AND EXISTS (
-              SELECT 1 FROM sessions
-              WHERE id = ${sid}::uuid
-                AND user_id = ${user.id}::uuid
-                AND revoked_at IS NULL
-                AND is_locked = false
-                AND credential_version = ${expectedVersion}
-                AND expires_at > now()
-            )
+            AND EXISTS (SELECT 1 FROM locked_session)
           RETURNING id, credential_version
         ),
         sync_curr AS (
           UPDATE sessions
           SET credential_version = (SELECT credential_version FROM updated_user),
               last_seen_at = now()
-          WHERE id = ${sid}::uuid
-            AND user_id = ${user.id}::uuid
-            AND revoked_at IS NULL
+          WHERE id IN (SELECT id FROM locked_session)
             AND EXISTS (SELECT 1 FROM updated_user)
         ),
         revoke_others AS (
           UPDATE sessions
           SET revoked_at = now()
-          WHERE user_id = ${user.id}::uuid
+          WHERE user_id = ${uid}::uuid
             AND id != ${sid}::uuid
             AND revoked_at IS NULL
             AND EXISTS (SELECT 1 FROM updated_user)
         ),
         purge_otps AS (
           DELETE FROM otp_challenges
-          WHERE user_id = ${user.id}::uuid
+          WHERE user_id = ${uid}::uuid
             AND EXISTS (SELECT 1 FROM updated_user)
         )
         SELECT id FROM updated_user

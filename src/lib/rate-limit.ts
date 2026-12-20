@@ -1,6 +1,6 @@
 import { and, eq, gt, sql } from "drizzle-orm";
 import type { NextRequest } from "next/server";
-import { getDb } from "@/db";
+import { getDb, getNeonSql } from "@/db";
 import { rateLimits } from "@/db/schema";
 
 export interface RateLimitResult {
@@ -170,4 +170,115 @@ export async function getRateLimitCount(key: string): Promise<number> {
     .where(and(eq(rateLimits.key, key), gt(rateLimits.windowEndsAt, new Date())))
     .limit(1);
   return row?.count ?? 0;
+}
+
+export interface SharedIngressLimitResult {
+  allowed: boolean;
+  reason?: "ip" | "global";
+  retryAfterSeconds: number;
+}
+
+/**
+ * Atomically evaluates BOTH per-IP and global budgets in a single PostgreSQL transaction
+ * BEFORE writing any row:
+ * - If per-IP budget is already exhausted: performs ZERO DB writes (does NOT drain global pool).
+ * - If global budget is already exhausted: performs ZERO DB writes (does NOT create unbounded per-IP rows!).
+ * - Guarantees total active IP rows per prefix window is strictly bounded by `maxGlobal`.
+ */
+export async function consumeSharedIngressLimit(params: {
+  keyPrefix: string;
+  ipKey: string;
+  maxPerIp: number;
+  maxGlobal: number;
+  windowSeconds: number;
+}): Promise<SharedIngressLimitResult> {
+  const globalKey = `${params.keyPrefix}:global`;
+  const neonSql = getNeonSql();
+
+  const txRes = await neonSql.transaction((tx) => [
+    tx`SELECT pg_advisory_xact_lock(hashtext(${`rl-ingress:${params.keyPrefix}`}))`,
+    tx`
+      WITH g AS (
+        SELECT count, window_ends_at FROM rate_limits
+        WHERE key = ${globalKey} AND window_ends_at > now()
+      ),
+      p AS (
+        SELECT count, window_ends_at FROM rate_limits
+        WHERE key = ${params.ipKey} AND window_ends_at > now()
+      ),
+      decision AS (
+        SELECT
+          coalesce((SELECT count FROM p), 0) AS ip_cnt,
+          (SELECT window_ends_at FROM p) AS ip_ends,
+          coalesce((SELECT count FROM g), 0) AS gl_cnt,
+          (SELECT window_ends_at FROM g) AS gl_ends
+      ),
+      allow_flag AS (
+        SELECT (ip_cnt < ${params.maxPerIp} AND gl_cnt < ${params.maxGlobal}) AS ok
+        FROM decision
+      ),
+      up_ip AS (
+        INSERT INTO rate_limits (key, count, window_ends_at)
+        SELECT ${params.ipKey}, 1, now() + (${params.windowSeconds} * interval '1 second')
+        FROM allow_flag WHERE ok
+        ON CONFLICT (key) DO UPDATE SET
+          count = CASE
+            WHEN rate_limits.window_ends_at <= now() THEN 1
+            ELSE rate_limits.count + 1
+          END,
+          window_ends_at = CASE
+            WHEN rate_limits.window_ends_at <= now() THEN now() + (${params.windowSeconds} * interval '1 second')
+            ELSE rate_limits.window_ends_at
+          END
+        RETURNING count, window_ends_at
+      ),
+      up_gl AS (
+        INSERT INTO rate_limits (key, count, window_ends_at)
+        SELECT ${globalKey}, 1, now() + (${params.windowSeconds} * interval '1 second')
+        FROM allow_flag WHERE ok
+        ON CONFLICT (key) DO UPDATE SET
+          count = CASE
+            WHEN rate_limits.window_ends_at <= now() THEN 1
+            ELSE rate_limits.count + 1
+          END,
+          window_ends_at = CASE
+            WHEN rate_limits.window_ends_at <= now() THEN now() + (${params.windowSeconds} * interval '1 second')
+            ELSE rate_limits.window_ends_at
+          END
+        RETURNING count, window_ends_at
+      )
+      SELECT
+        (SELECT ok FROM allow_flag) AS allowed,
+        d.ip_cnt,
+        d.ip_ends,
+        d.gl_cnt,
+        d.gl_ends
+      FROM decision d
+    `,
+  ]);
+
+  const row = (txRes[1] as Array<{
+    allowed: boolean;
+    ip_cnt: number;
+    ip_ends: string | Date | null;
+    gl_cnt: number;
+    gl_ends: string | Date | null;
+  }>)[0];
+
+  if (row?.allowed) {
+    return { allowed: true, retryAfterSeconds: 0 };
+  }
+
+  const nowMs = Date.now();
+  const ipBlocked = (row?.ip_cnt ?? 0) >= params.maxPerIp;
+  const endsRaw = ipBlocked ? row?.ip_ends : row?.gl_ends;
+  const retryAfterSeconds = endsRaw
+    ? Math.max(1, Math.ceil((new Date(endsRaw).getTime() - nowMs) / 1000))
+    : params.windowSeconds;
+
+  return {
+    allowed: false,
+    reason: ipBlocked ? "ip" : "global",
+    retryAfterSeconds,
+  };
 }

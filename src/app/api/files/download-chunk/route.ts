@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
 import { getDb } from "@/db";
 import { files } from "@/db/schema";
@@ -8,6 +8,7 @@ import {
   assertSafeStoragePath,
   downloadChunkFromGitHub,
 } from "@/lib/github-storage";
+import { normalizeUuid } from "@/lib/uuid";
 
 export const dynamic = "force-dynamic";
 
@@ -26,19 +27,26 @@ export const POST = withEncryptedApi(
     }
 
     const data = parsed.data;
-    let ownerId = session!.uid;
-    if (data.targetUserId && data.targetUserId !== session!.uid) {
+    const fileId = normalizeUuid(data.fileId);
+    let ownerId = normalizeUuid(session!.uid);
+    if (data.targetUserId && normalizeUuid(data.targetUserId) !== ownerId) {
       if (session!.role !== "admin") {
         throw new ApiError("无权下载其他用户的文件", 403);
       }
-      ownerId = data.targetUserId;
+      ownerId = normalizeUuid(data.targetUserId);
     }
 
     const db = getDb();
     const [fileRow] = await db
       .select()
       .from(files)
-      .where(and(eq(files.id, data.fileId), eq(files.userId, ownerId)))
+      .where(
+        and(
+          eq(files.id, fileId),
+          eq(files.userId, ownerId),
+          isNull(files.deletingAt)
+        )
+      )
       .limit(1);
 
     if (!fileRow) {

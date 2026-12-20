@@ -1,11 +1,16 @@
-import { and, desc, eq, gt, isNull, or } from "drizzle-orm";
+import crypto from "node:crypto";
+import { and, desc, eq, isNull, or, sql } from "drizzle-orm";
 import { after } from "next/server";
 import { z } from "zod";
-import { getDb } from "@/db";
+import { getDb, getNeonSql } from "@/db";
 import { files } from "@/db/schema";
 import { ApiError, withEncryptedApi } from "@/lib/api-wrapper";
 import { cleanupExpiredRecords } from "@/lib/cleanup";
-import { deleteFileChunksWithRetryQueue } from "@/lib/github-storage";
+import {
+  drainClaimedOutboxTasks,
+  type ClaimedOutboxTask,
+} from "@/lib/github-storage";
+import { normalizeUuid } from "@/lib/uuid";
 
 export const dynamic = "force-dynamic";
 
@@ -36,13 +41,14 @@ function resolveOwnerId(
   session: { uid: string; role: "admin" | "user" },
   targetUserId?: string
 ): string {
-  if (targetUserId && targetUserId !== session.uid) {
+  const selfId = normalizeUuid(session.uid);
+  if (targetUserId && normalizeUuid(targetUserId) !== selfId) {
     if (session.role !== "admin") {
       throw new ApiError("无权操作其他用户的文件", 403);
     }
-    return targetUserId;
+    return normalizeUuid(targetUserId);
   }
-  return session.uid;
+  return selfId;
 }
 
 export const POST = withEncryptedApi(
@@ -58,7 +64,6 @@ export const POST = withEncryptedApi(
     const db = getDb();
 
     if (data.action === "list") {
-      const now = new Date();
       after(() => {
         cleanupExpiredRecords(ownerId).catch((e) =>
           console.error("[files cleanup]", e instanceof Error ? e.name : e)
@@ -71,7 +76,8 @@ export const POST = withEncryptedApi(
         .where(
           and(
             eq(files.userId, ownerId),
-            or(isNull(files.expiresAt), gt(files.expiresAt, now))
+            isNull(files.deletingAt),
+            or(isNull(files.expiresAt), sql`${files.expiresAt} > now()`)
           )
         )
         .orderBy(desc(files.isPinned), desc(files.updatedAt));
@@ -92,6 +98,7 @@ export const POST = withEncryptedApi(
     }
 
     if (data.action === "update") {
+      const fileId = normalizeUuid(data.id);
       const now = new Date();
       if (data.expiresAt && new Date(data.expiresAt).getTime() <= now.getTime()) {
         throw new ApiError("过期时间必须晚于当前时间", 400);
@@ -108,21 +115,24 @@ export const POST = withEncryptedApi(
         patch.expiresAt = data.expiresAt ? new Date(data.expiresAt) : null;
       }
 
-      // Reject reviving already-expired records
+      // Strictly use DB `now()` & `deleting_at IS NULL` & active non-deleting user so renewal can NEVER race
+      // with expiration cleanup or account deletion!
       const [updated] = await db
         .update(files)
         .set(patch)
         .where(
           and(
-            eq(files.id, data.id),
+            eq(files.id, fileId),
             eq(files.userId, ownerId),
-            or(isNull(files.expiresAt), gt(files.expiresAt, now))
+            isNull(files.deletingAt),
+            or(isNull(files.expiresAt), sql`${files.expiresAt} > now()`),
+            sql`EXISTS (SELECT 1 FROM users WHERE id = ${ownerId}::uuid AND is_active = true AND deleting_at IS NULL)`
           )
         )
         .returning();
 
       if (!updated) {
-        throw new ApiError("文件记录不存在或已过期", 404);
+        throw new ApiError("文件记录不存在、已过期或正在删除中", 404);
       }
 
       return {
@@ -140,24 +150,76 @@ export const POST = withEncryptedApi(
       };
     }
 
-    const [existing] = await db
-      .select()
-      .from(files)
-      .where(and(eq(files.id, data.id), eq(files.userId, ownerId)))
-      .limit(1);
+    // action === "delete": Transactional Outbox — atomically mark deleting_at, enqueue all GitHub chunks,
+    // and remove DB index in ONE transaction, then best-effort purge claimed outbox tasks!
+    const fileId = normalizeUuid(data.id);
+    const claimToken = crypto.randomUUID();
+    const neonSql = getNeonSql();
 
-    if (!existing) {
+    const txRes = await neonSql.transaction((tx) => [
+      tx`SELECT pg_advisory_xact_lock(hashtext(${`file-lifecycle:${fileId}`}))`,
+      tx`
+        WITH claimed AS (
+          UPDATE files
+          SET deleting_at = COALESCE(deleting_at, now()),
+              delete_claim_token = ${claimToken},
+              delete_lease_expires_at = now() + interval '2 minutes'
+          WHERE id = ${fileId}::uuid
+            AND user_id = ${ownerId}::uuid
+            AND deleting_at IS NULL
+          RETURNING id, user_id, storage_chunks
+        ),
+        enqueued AS (
+          INSERT INTO pending_storage_deletions (
+            owner_user_id, storage_path, storage_sha, attempts,
+            claim_token, lease_expires_at, next_retry_at
+          )
+          SELECT
+            c.user_id,
+            elem->>'path',
+            elem->>'sha',
+            0,
+            ${claimToken},
+            now() + interval '2 minutes',
+            now()
+          FROM claimed c,
+               jsonb_array_elements(c.storage_chunks) AS elem
+          WHERE elem->>'path' IS NOT NULL
+            AND elem->>'sha' IS NOT NULL
+            AND NOT EXISTS (
+              SELECT 1 FROM pending_storage_deletions p
+              WHERE p.storage_path = elem->>'path'
+            )
+          RETURNING id, storage_path, storage_sha
+        ),
+        removed AS (
+          DELETE FROM files
+          WHERE id IN (SELECT id FROM claimed)
+          RETURNING id
+        )
+        SELECT
+          (SELECT id FROM removed LIMIT 1) AS deleted_id,
+          coalesce(
+            (SELECT jsonb_agg(jsonb_build_object('id', id, 'storagePath', storage_path, 'storageSha', storage_sha)) FROM enqueued),
+            '[]'::jsonb
+          ) AS tasks
+      `,
+    ]);
+
+    const row = (txRes[1] as Array<{
+      deleted_id: string | null;
+      tasks: ClaimedOutboxTask[] | string;
+    }>)[0];
+
+    if (!row?.deleted_id) {
       throw new ApiError("文件不存在或已被删除", 404);
     }
 
-    await deleteFileChunksWithRetryQueue(existing.storageChunks, {
-      userId: ownerId,
-      fileId: existing.id,
-    });
-    await db
-      .delete(files)
-      .where(and(eq(files.id, existing.id), eq(files.userId, ownerId)));
+    const tasks: ClaimedOutboxTask[] =
+      typeof row.tasks === "string" ? JSON.parse(row.tasks) : row.tasks || [];
 
-    return { deletedId: existing.id };
+    await drainClaimedOutboxTasks(tasks, claimToken, { timeBudgetMs: 6_000 });
+
+    return { deletedId: row.deleted_id };
   }
 );

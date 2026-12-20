@@ -1,16 +1,17 @@
 import crypto from "node:crypto";
 import { and, eq, gt, isNull } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
-import { getDb } from "@/db";
+import { getDb, getNeonSql } from "@/db";
 import { sessions, users } from "@/db/schema";
 import { sha256Hex } from "./crypto/server-crypto";
 import {
   decryptServerRequest,
   encryptServerResponse,
+  validateEnvelopeStructure,
 } from "./crypto/transport-server";
 import {
   checkIngressBurstLimit,
-  consumeRateLimit,
+  consumeSharedIngressLimit,
   getTrustedClientIp,
 } from "./rate-limit";
 import {
@@ -19,6 +20,7 @@ import {
   verifySessionToken,
   type SessionPayload,
 } from "./session";
+import { normalizeUuid } from "./uuid";
 
 const DEFAULT_MAX_BODY_BYTES = 512 * 1024; // 512 KB for normal JSON APIs
 const LAST_SEEN_REFRESH_INTERVAL_MS = 30_000;
@@ -135,6 +137,8 @@ async function resolveActiveSession(
   const parsed = await verifySessionToken(token);
   if (!parsed) return null;
 
+  const sid = normalizeUuid(parsed.sid);
+  const uid = normalizeUuid(parsed.uid);
   const db = getDb();
   const now = new Date();
   const rows = await db
@@ -147,6 +151,7 @@ async function resolveActiveSession(
       username: users.username,
       role: users.role,
       isActive: users.isActive,
+      deletingAt: users.deletingAt,
       autoLockEnabled: users.autoLockEnabled,
       autoLockMinutes: users.autoLockMinutes,
     })
@@ -154,21 +159,22 @@ async function resolveActiveSession(
     .innerJoin(users, eq(sessions.userId, users.id))
     .where(
       and(
-        eq(sessions.id, parsed.sid),
-        eq(sessions.userId, parsed.uid),
+        eq(sessions.id, sid),
+        eq(sessions.userId, uid),
         eq(sessions.credentialVersion, users.credentialVersion),
         isNull(sessions.revokedAt),
+        isNull(users.deletingAt),
         gt(sessions.expiresAt, now)
       )
     )
     .limit(1);
 
   const row = rows[0];
-  if (!row || !row.isActive) return null;
+  if (!row || !row.isActive || row.deletingAt) return null;
 
   return {
-    sid: row.sid,
-    uid: row.uid,
+    sid: normalizeUuid(row.sid),
+    uid: normalizeUuid(row.uid),
     username: row.username,
     role: row.role,
     exp: parsed.exp,
@@ -229,36 +235,33 @@ export function withEncryptedApi<
         throw new ApiError("登录已过期，请重新登录", 401);
       }
 
-      // 2. Read & parse JSON body FIRST so malformed/oversized junk never consumes shared DB budgets
+      // 2. Read & validate encrypted envelope structure FIRST (pure in-memory, ZERO DB writes on invalid JSON/envelopes)
       const rawBody = await readJsonWithByteLimit(
         req,
         options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES
       );
+      if (!validateEnvelopeStructure(rawBody)) {
+        throw new ApiError("加密请求校验失败，请刷新页面重试", 400);
+      }
 
-      // 2b. Optional shared cross-instance ingress budget BEFORE decrypting & persisting used_nonces:
-      // Check per-IP limit FIRST so a single abusive IP is blocked without draining the global pool for other users!
+      // 2b. Atomic shared cross-instance ingress budget BEFORE decrypting & persisting used_nonces:
+      // Checks BOTH per-IP and global budgets BEFORE writing:
+      // - Exhausted IP -> 0 DB writes (does not drain global pool)
+      // - Exhausted global -> 0 DB writes (does not create high-cardinality IP rows)
       if (options.sharedIngressLimit) {
         const ip = getTrustedClientIp(req);
-        const ipLim = await consumeRateLimit({
-          key: `${options.sharedIngressLimit.keyPrefix}:ip:${sha256Hex(ip)}`,
-          maxRequests: options.sharedIngressLimit.maxPerIp,
+        const ingressLim = await consumeSharedIngressLimit({
+          keyPrefix: options.sharedIngressLimit.keyPrefix,
+          ipKey: `${options.sharedIngressLimit.keyPrefix}:ip:${sha256Hex(ip)}`,
+          maxPerIp: options.sharedIngressLimit.maxPerIp,
+          maxGlobal: options.sharedIngressLimit.maxGlobal,
           windowSeconds: options.sharedIngressLimit.windowSeconds,
         });
-        if (!ipLim.allowed) {
+        if (!ingressLim.allowed) {
           throw new ApiError(
-            `请求过于频繁，请 ${ipLim.retryAfterSeconds} 秒后再试`,
-            429
-          );
-        }
-
-        const globalLim = await consumeRateLimit({
-          key: `${options.sharedIngressLimit.keyPrefix}:global`,
-          maxRequests: options.sharedIngressLimit.maxGlobal,
-          windowSeconds: options.sharedIngressLimit.windowSeconds,
-        });
-        if (!globalLim.allowed) {
-          throw new ApiError(
-            `当前请求量过高，请 ${globalLim.retryAfterSeconds} 秒后再试`,
+            ingressLim.reason === "ip"
+              ? `请求过于频繁，请 ${ingressLim.retryAfterSeconds} 秒后再试`
+              : `当前请求量过高，请 ${ingressLim.retryAfterSeconds} 秒后再试`,
             429
           );
         }
@@ -308,11 +311,17 @@ export function withEncryptedApi<
         if (session.autoLockEnabled) {
           const idleMs = nowMs - session.lastSeenAt.getTime();
           if (idleMs > Math.max(1, session.autoLockMinutes) * 60_000) {
-            const db = getDb();
-            await db
-              .update(sessions)
-              .set({ isLocked: true })
-              .where(eq(sessions.id, session.sid));
+            const neonSql = getNeonSql();
+            await neonSql.transaction((tx) => [
+              tx`SELECT pg_advisory_xact_lock(hashtext(${`user-sec:${session.uid}`}))`,
+              tx`
+                UPDATE sessions
+                SET is_locked = true
+                WHERE id = ${session.sid}::uuid
+                  AND user_id = ${session.uid}::uuid
+                  AND revoked_at IS NULL
+              `,
+            ]);
             throw new ApiError("长时间无操作，当前会话已自动锁定", 423);
           }
         }

@@ -32,6 +32,7 @@ export async function syncDatabaseSchema(): Promise<void> {
       is_locked boolean DEFAULT false NOT NULL,
       lock_failed_attempts integer DEFAULT 0 NOT NULL,
       is_active boolean DEFAULT true NOT NULL,
+      deleting_at timestamptz,
       created_at timestamptz DEFAULT now() NOT NULL,
       last_login_at timestamptz
     )
@@ -43,6 +44,7 @@ export async function syncDatabaseSchema(): Promise<void> {
   await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS auto_lock_minutes integer DEFAULT 5 NOT NULL`;
   await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS is_locked boolean DEFAULT false NOT NULL`;
   await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS lock_failed_attempts integer DEFAULT 0 NOT NULL`;
+  await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS deleting_at timestamptz`;
 
   await sql`
     CREATE TABLE IF NOT EXISTS sessions (
@@ -133,10 +135,16 @@ export async function syncDatabaseSchema(): Promise<void> {
       encrypted_payload text NOT NULL,
       iv text NOT NULL,
       expires_at timestamptz,
+      deleting_at timestamptz,
+      delete_claim_token text,
+      delete_lease_expires_at timestamptz,
       created_at timestamptz DEFAULT now() NOT NULL,
       updated_at timestamptz DEFAULT now() NOT NULL
     )
   `;
+  await sql`ALTER TABLE files ADD COLUMN IF NOT EXISTS deleting_at timestamptz`;
+  await sql`ALTER TABLE files ADD COLUMN IF NOT EXISTS delete_claim_token text`;
+  await sql`ALTER TABLE files ADD COLUMN IF NOT EXISTS delete_lease_expires_at timestamptz`;
   await sql`CREATE INDEX IF NOT EXISTS files_user_idx ON files (user_id)`;
   await sql`CREATE INDEX IF NOT EXISTS files_expires_idx ON files (expires_at)`;
 
@@ -168,6 +176,7 @@ export async function syncDatabaseSchema(): Promise<void> {
   await sql`
     CREATE TABLE IF NOT EXISTS pending_storage_deletions (
       id uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+      owner_user_id uuid,
       storage_path text NOT NULL,
       storage_sha text NOT NULL,
       attempts integer DEFAULT 0 NOT NULL,
@@ -180,9 +189,11 @@ export async function syncDatabaseSchema(): Promise<void> {
       created_at timestamptz DEFAULT now() NOT NULL
     )
   `;
+  await sql`ALTER TABLE pending_storage_deletions ADD COLUMN IF NOT EXISTS owner_user_id uuid`;
   await sql`ALTER TABLE pending_storage_deletions ADD COLUMN IF NOT EXISTS not_found_checks integer DEFAULT 0 NOT NULL`;
   await sql`ALTER TABLE pending_storage_deletions ADD COLUMN IF NOT EXISTS claim_token text`;
   await sql`ALTER TABLE pending_storage_deletions ADD COLUMN IF NOT EXISTS lease_expires_at timestamptz`;
   await sql`ALTER TABLE pending_storage_deletions ADD COLUMN IF NOT EXISTS last_checked_at timestamptz`;
   await sql`CREATE INDEX IF NOT EXISTS pending_deletions_retry_idx ON pending_storage_deletions (next_retry_at)`;
+  await sql`CREATE INDEX IF NOT EXISTS pending_deletions_owner_idx ON pending_storage_deletions (owner_user_id)`;
 }

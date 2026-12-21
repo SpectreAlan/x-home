@@ -14,6 +14,7 @@ import {
   Pin,
   Plus,
   Search,
+  ShieldCheck,
   Trash2,
   User,
 } from "lucide-react";
@@ -22,13 +23,24 @@ import { useToast } from "@/components/providers/ToastProvider";
 import { useVault } from "@/components/providers/VaultProvider";
 import { IosModal } from "@/components/ui/IosModal";
 import { IosSwitch } from "@/components/ui/IosSwitch";
+import { TotpCodeDisplay } from "@/components/ui/TotpCodeDisplay";
+import { TotpQrImportBox } from "@/components/ui/TotpQrImportBox";
 import { TtlBadge, TtlSelector } from "@/components/ui/TtlSelector";
+import {
+  normalizeBase32Secret,
+  type ParsedOtpAuth,
+  type TotpAlgorithm,
+} from "@/lib/crypto/totp";
 import {
   toSafeBookmarkHref,
   validateAndNormalizeBookmarkUrl,
 } from "@/lib/safe-url";
 import { computeExpiresAt, type TtlPreset } from "@/lib/ttl";
-import type { BookmarkPayload, DecryptedBookmark } from "@/lib/types";
+import type {
+  BookmarkPayload,
+  BookmarkTotpConfig,
+  DecryptedBookmark,
+} from "@/lib/types";
 import {
   createBookmark,
   deleteBookmark,
@@ -72,6 +84,12 @@ export default function BookmarksPage() {
   const [showFormPwd, setShowFormPwd] = useState(false);
   const [category, setCategory] = useState("工作");
   const [note, setNote] = useState("");
+  const [totpEnabled, setTotpEnabled] = useState(false);
+  const [totpSecret, setTotpSecret] = useState("");
+  const [showTotpSecret, setShowTotpSecret] = useState(false);
+  const [totpAlgorithm, setTotpAlgorithm] = useState<TotpAlgorithm>("SHA1");
+  const [totpDigits, setTotpDigits] = useState<6 | 8>(6);
+  const [totpPeriod, setTotpPeriod] = useState(30);
   const [isPinned, setIsPinned] = useState(false);
   const [ttlPreset, setTtlPreset] = useState<TtlPreset>("permanent");
   const [customDate, setCustomDate] = useState("");
@@ -103,6 +121,12 @@ export default function BookmarksPage() {
     setShowFormPwd(false);
     setCategory("工作");
     setNote("");
+    setTotpEnabled(false);
+    setTotpSecret("");
+    setShowTotpSecret(false);
+    setTotpAlgorithm("SHA1");
+    setTotpDigits(6);
+    setTotpPeriod(30);
     setIsPinned(false);
     setTtlPreset("permanent");
     setCustomDate("");
@@ -118,6 +142,20 @@ export default function BookmarksPage() {
     setShowFormPwd(false);
     setCategory(bm.data.category || "工作");
     setNote(bm.data.note || "");
+    if (bm.data.totp?.secret) {
+      setTotpEnabled(true);
+      setTotpSecret(bm.data.totp.secret);
+      setTotpAlgorithm(bm.data.totp.algorithm || "SHA1");
+      setTotpDigits(bm.data.totp.digits === 8 ? 8 : 6);
+      setTotpPeriod(bm.data.totp.period || 30);
+    } else {
+      setTotpEnabled(false);
+      setTotpSecret("");
+      setTotpAlgorithm("SHA1");
+      setTotpDigits(6);
+      setTotpPeriod(30);
+    }
+    setShowTotpSecret(false);
     setIsPinned(bm.isPinned);
     if (bm.expiresAt) {
       setTtlPreset("custom");
@@ -135,6 +173,20 @@ export default function BookmarksPage() {
     setModalOpen(true);
   };
 
+  const applyBookmarkQr = (parsed: ParsedOtpAuth) => {
+    setTotpEnabled(true);
+    setTotpSecret(parsed.secret);
+    setTotpAlgorithm(parsed.algorithm);
+    setTotpDigits(parsed.digits);
+    setTotpPeriod(parsed.period);
+    if (!title.trim() && parsed.issuer) {
+      setTitle(parsed.issuer);
+    }
+    if (!username.trim() && parsed.account) {
+      setUsername(parsed.account);
+    }
+  };
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!dek) return;
@@ -147,6 +199,34 @@ export default function BookmarksPage() {
     if (!urlCheck.ok) {
       showToast(urlCheck.error, "error");
       return;
+    }
+
+    let totpConfig: BookmarkTotpConfig | null = null;
+    if (totpEnabled) {
+      let normalizedSecret: string;
+      try {
+        normalizedSecret = normalizeBase32Secret(totpSecret);
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : "2FA 密钥格式无效",
+          "error"
+        );
+        return;
+      }
+      if (
+        !Number.isInteger(totpPeriod) ||
+        totpPeriod < 10 ||
+        totpPeriod > 120
+      ) {
+        showToast("2FA 刷新周期须为 10–120 秒之间的整数", "error");
+        return;
+      }
+      totpConfig = {
+        secret: normalizedSecret,
+        algorithm: totpAlgorithm,
+        digits: totpDigits,
+        period: totpPeriod,
+      };
     }
 
     const expiresAt = computeExpiresAt(
@@ -168,6 +248,7 @@ export default function BookmarksPage() {
       password,
       category: category.trim() || "默认",
       note: note.trim(),
+      totp: totpConfig,
     };
 
     setSaving(true);
@@ -391,6 +472,12 @@ export default function BookmarksPage() {
                                 {bm.data.category}
                               </span>
                             )}
+                            {bm.data.totp?.secret && (
+                              <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-[#00B8B0]/14 px-2 py-0.5 text-[10px] font-semibold text-[#008E88] dark:text-[#30D5C8]">
+                                <ShieldCheck className="h-2.5 w-2.5" />
+                                2FA
+                              </span>
+                            )}
                           </div>
                           {href ? (
                             <a
@@ -492,6 +579,14 @@ export default function BookmarksPage() {
                           </div>
                         )}
                       </div>
+
+                      {bm.data.totp?.secret && (
+                        <TotpCodeDisplay
+                          config={bm.data.totp}
+                          variant="inline"
+                          label={bm.data.title}
+                        />
+                      )}
                     </div>
 
                     {bm.data.note && (
@@ -656,6 +751,114 @@ export default function BookmarksPage() {
                 )}
               </button>
             </div>
+          </div>
+
+          {/* Optional 2FA Token Section */}
+          <div className="space-y-3 rounded-2xl bg-zinc-500/8 p-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="h-4 w-4 text-[#00B8B0]" />
+                <div>
+                  <span className="block text-xs font-semibold">
+                    2FA 令牌（动态验证码）
+                  </span>
+                  <span className="block text-[11px] text-[var(--ios-subtext)]">
+                    开启后可在该网站卡片直接生成并一键复制 2FA 验证码
+                  </span>
+                </div>
+              </div>
+              <IosSwitch
+                ariaLabel="启用 2FA 令牌"
+                checked={totpEnabled}
+                onChange={setTotpEnabled}
+              />
+            </div>
+
+            {totpEnabled && (
+              <div className="space-y-3 border-t border-[var(--ios-border)] pt-3">
+                <TotpQrImportBox compact onParsed={applyBookmarkQr} />
+
+                <div>
+                  <label
+                    htmlFor="bm-totp-secret"
+                    className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]"
+                  >
+                    2FA 密钥（Base32 手动输入） *
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="bm-totp-secret"
+                      type={showTotpSecret ? "text" : "password"}
+                      value={totpSecret}
+                      onChange={(e) => setTotpSecret(e.target.value)}
+                      placeholder="输入 Base32 密钥或通过上方二维码导入"
+                      className="ios-input w-full rounded-2xl py-2.5 pl-3.5 pr-10 font-mono text-sm"
+                    />
+                    <button
+                      type="button"
+                      aria-label={showTotpSecret ? "隐藏 2FA 密钥" : "显示 2FA 密钥"}
+                      onClick={() => setShowTotpSecret((v) => !v)}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--ios-subtext)]"
+                    >
+                      {showTotpSecret ? (
+                        <EyeOff className="h-4 w-4" />
+                      ) : (
+                        <Eye className="h-4 w-4" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <label className="mb-1 block text-[11px] text-[var(--ios-subtext)]">
+                      算法
+                    </label>
+                    <select
+                      value={totpAlgorithm}
+                      onChange={(e) =>
+                        setTotpAlgorithm(e.target.value as TotpAlgorithm)
+                      }
+                      className="ios-input w-full rounded-xl px-2.5 py-2 text-xs"
+                    >
+                      <option value="SHA1">SHA-1</option>
+                      <option value="SHA256">SHA-256</option>
+                      <option value="SHA512">SHA-512</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] text-[var(--ios-subtext)]">
+                      位数
+                    </label>
+                    <select
+                      value={totpDigits}
+                      onChange={(e) =>
+                        setTotpDigits(Number(e.target.value) === 8 ? 8 : 6)
+                      }
+                      className="ios-input w-full rounded-xl px-2.5 py-2 text-xs"
+                    >
+                      <option value={6}>6 位</option>
+                      <option value={8}>8 位</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] text-[var(--ios-subtext)]">
+                      周期(秒)
+                    </label>
+                    <input
+                      type="number"
+                      min={10}
+                      max={120}
+                      value={totpPeriod}
+                      onChange={(e) =>
+                        setTotpPeriod(Number(e.target.value) || 30)
+                      }
+                      className="ios-input w-full rounded-xl px-2.5 py-2 text-xs"
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
 
           <div>

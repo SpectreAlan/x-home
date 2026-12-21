@@ -9,6 +9,7 @@ import {
   pendingStorageDeletions,
   rateLimits,
   sessions,
+  totpEntries,
   uploadChunks,
   usedNonces,
 } from "@/db/schema";
@@ -30,6 +31,7 @@ const RECONCILE_RECHECK_DELAY_MS = 5 * 60_000;
 export interface CleanupStats {
   notesDeleted: number;
   bookmarksDeleted: number;
+  totpDeleted: number;
   filesDeleted: number;
   usersFinalized: number;
   recoveredLeases: number;
@@ -148,6 +150,12 @@ export async function cleanupExpiredRecords(
   const bookmarkCond = normUserId
     ? and(eq(bookmarks.userId, normUserId), sql`${bookmarks.expiresAt} <= now()`)
     : sql`${bookmarks.expiresAt} <= now()`;
+  const totpCond = normUserId
+    ? and(
+        eq(totpEntries.userId, normUserId),
+        sql`${totpEntries.expiresAt} <= now()`
+      )
+    : sql`${totpEntries.expiresAt} <= now()`;
   const abandonedChunkCond = normUserId
     ? and(
         eq(uploadChunks.userId, normUserId),
@@ -552,6 +560,7 @@ export async function cleanupExpiredRecords(
   const [
     deletedNotes,
     deletedBookmarks,
+    deletedTotps,
     deletedOtps,
     deletedSessions,
     deletedRateLimits,
@@ -559,6 +568,10 @@ export async function cleanupExpiredRecords(
   ] = await Promise.all([
     db.delete(notes).where(noteCond).returning({ id: notes.id }),
     db.delete(bookmarks).where(bookmarkCond).returning({ id: bookmarks.id }),
+    db
+      .delete(totpEntries)
+      .where(totpCond)
+      .returning({ id: totpEntries.id }),
     db
       .delete(otpChallenges)
       .where(sql`${otpChallenges.expiresAt} <= now()`)
@@ -580,6 +593,7 @@ export async function cleanupExpiredRecords(
   return {
     notesDeleted: deletedNotes.length,
     bookmarksDeleted: deletedBookmarks.length,
+    totpDeleted: deletedTotps.length,
     filesDeleted,
     usersFinalized,
     recoveredLeases,

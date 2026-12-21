@@ -17,10 +17,12 @@ import type {
   DecryptedBookmark,
   DecryptedFile,
   DecryptedNote,
+  DecryptedTotp,
   EncryptedFileDto,
   EncryptedRecordDto,
   FilePayload,
   NotePayload,
+  TotpPayload,
 } from "./types";
 
 // 2.2 MB raw chunk -> ~2.93 MB base64 -> safely below Vercel's 4.5 MB payload limit
@@ -111,6 +113,51 @@ export async function decryptBookmarksList(
             password: "",
             note: "",
             category: "",
+          },
+        };
+      }
+    })
+  );
+}
+
+export async function decryptTotpList(
+  rows: EncryptedRecordDto[],
+  dek: CryptoKey,
+  ownerUserId?: string
+): Promise<DecryptedTotp[]> {
+  return Promise.all(
+    rows.map(async (r) => {
+      try {
+        const data = await decryptPayload<TotpPayload>(
+          dek,
+          r.encryptedPayload,
+          r.iv,
+          requireAad("totp", ownerUserId, r.id)
+        );
+        return {
+          id: r.id,
+          isPinned: r.isPinned,
+          expiresAt: r.expiresAt,
+          createdAt: r.createdAt,
+          updatedAt: r.updatedAt,
+          data,
+        };
+      } catch {
+        return {
+          id: r.id,
+          isPinned: r.isPinned,
+          expiresAt: r.expiresAt,
+          createdAt: r.createdAt,
+          updatedAt: r.updatedAt,
+          data: {
+            issuer: "[解密失败]",
+            account: "",
+            secret: "",
+            algorithm: "SHA1",
+            digits: 6,
+            period: 30,
+            category: "",
+            note: "",
           },
         };
       }
@@ -343,6 +390,96 @@ export async function updateBookmark(
 
 export async function deleteBookmark(id: string, targetUserId?: string) {
   await securePost("/api/bookmarks", { action: "delete", id, targetUserId });
+}
+
+// ---- TOTP 2FA Tokens CRUD ----
+
+export async function fetchTotpEntries(
+  dek: CryptoKey,
+  ownerUserId?: string,
+  targetUserId?: string
+): Promise<DecryptedTotp[]> {
+  const res = await securePost<{ items: EncryptedRecordDto[] }>("/api/totp", {
+    action: "list",
+    targetUserId,
+  });
+  return decryptTotpList(res.items, dek, targetUserId || ownerUserId);
+}
+
+export async function createTotpEntry(
+  dek: CryptoKey,
+  payload: TotpPayload,
+  opts: {
+    isPinned: boolean;
+    expiresAt: string | null;
+    ownerUserId?: string;
+    targetUserId?: string;
+  }
+): Promise<DecryptedTotp> {
+  const id = globalThis.crypto.randomUUID();
+  const aadUserId = opts.targetUserId || opts.ownerUserId;
+  const enc = await encryptPayload(
+    dek,
+    payload,
+    requireAad("totp", aadUserId, id)
+  );
+  const res = await securePost<{ item: EncryptedRecordDto }>("/api/totp", {
+    action: "create",
+    id,
+    targetUserId: opts.targetUserId,
+    isPinned: opts.isPinned,
+    encryptedPayload: enc.ciphertext,
+    iv: enc.iv,
+    expiresAt: opts.expiresAt,
+  });
+  return {
+    id: res.item.id,
+    isPinned: res.item.isPinned,
+    expiresAt: res.item.expiresAt,
+    createdAt: res.item.createdAt,
+    updatedAt: res.item.updatedAt,
+    data: payload,
+  };
+}
+
+export async function updateTotpEntry(
+  dek: CryptoKey,
+  id: string,
+  payload: TotpPayload,
+  opts: {
+    isPinned: boolean;
+    expiresAt: string | null;
+    ownerUserId?: string;
+    targetUserId?: string;
+  }
+): Promise<DecryptedTotp> {
+  const aadUserId = opts.targetUserId || opts.ownerUserId;
+  const enc = await encryptPayload(
+    dek,
+    payload,
+    requireAad("totp", aadUserId, id)
+  );
+  const res = await securePost<{ item: EncryptedRecordDto }>("/api/totp", {
+    action: "update",
+    id,
+    targetUserId: opts.targetUserId,
+    isPinned: opts.isPinned,
+    encryptedPayload: enc.ciphertext,
+    iv: enc.iv,
+    expiresAt: opts.expiresAt,
+  });
+  return {
+    id: res.item.id,
+    isPinned: res.item.isPinned,
+    expiresAt: res.item.expiresAt,
+    createdAt: res.item.createdAt,
+    updatedAt: res.item.updatedAt,
+    data: payload,
+  };
+}
+
+export async function deleteTotpEntry(id: string, targetUserId?: string) {
+  await securePost("/api/totp", { action: "delete", id, targetUserId });
 }
 
 // ---- Files CRUD (Client AES-256 ZIP + Chunked GitHub Upload) ----

@@ -1,8 +1,17 @@
+import type { TotpAlgorithm } from "./crypto/totp";
+
 export interface NotePayload {
   title: string;
   content: string;
   tags: string[];
   color?: "default" | "orange" | "blue" | "green" | "purple";
+}
+
+export interface BookmarkTotpConfig {
+  secret: string;
+  algorithm: TotpAlgorithm;
+  digits: 6 | 8;
+  period: number;
 }
 
 export interface BookmarkPayload {
@@ -12,6 +21,18 @@ export interface BookmarkPayload {
   password: string;
   note: string;
   category: string;
+  totp?: BookmarkTotpConfig | null;
+}
+
+export interface TotpPayload {
+  issuer: string;
+  account: string;
+  secret: string;
+  algorithm: TotpAlgorithm;
+  digits: 6 | 8;
+  period: number;
+  category: string;
+  note: string;
 }
 
 export interface FilePayload {
@@ -43,6 +64,15 @@ export interface DecryptedBookmark {
   createdAt: string;
   updatedAt: string;
   data: BookmarkPayload;
+}
+
+export interface DecryptedTotp {
+  id: string;
+  isPinned: boolean;
+  expiresAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  data: TotpPayload;
 }
 
 export interface DecryptedFile {
@@ -96,6 +126,7 @@ export interface AdminUserSummary {
   dekWrappedAdmin: string;
   noteCount: number;
   bookmarkCount: number;
+  totpCount: number;
   fileCount: number;
   totalFileSize: number;
   createdAt: string;

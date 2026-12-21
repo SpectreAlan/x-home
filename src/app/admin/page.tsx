@@ -8,6 +8,7 @@ import {
   Globe,
   RefreshCw,
   Shield,
+  ShieldCheck,
   StickyNote,
   Trash2,
   UserCheck,
@@ -20,6 +21,7 @@ import { useToast } from "@/components/providers/ToastProvider";
 import { useVault } from "@/components/providers/VaultProvider";
 import { IosModal } from "@/components/ui/IosModal";
 import { IosSwitch } from "@/components/ui/IosSwitch";
+import { TotpCodeDisplay } from "@/components/ui/TotpCodeDisplay";
 import { TtlBadge } from "@/components/ui/TtlSelector";
 import { securePost } from "@/lib/api-client";
 import type {
@@ -27,6 +29,7 @@ import type {
   DecryptedBookmark,
   DecryptedFile,
   DecryptedNote,
+  DecryptedTotp,
   EncryptedFileDto,
   EncryptedRecordDto,
 } from "@/lib/types";
@@ -34,9 +37,11 @@ import {
   decryptBookmarksList,
   decryptFilesList,
   decryptNotesList,
+  decryptTotpList,
   deleteBookmark,
   deleteFileRecord,
   deleteNote,
+  deleteTotpEntry,
   downloadEncryptedFileZip,
   formatFileSize,
   triggerBrowserDownload,
@@ -56,13 +61,14 @@ export default function AdminPage() {
     null
   );
   const [inspectLoading, setInspectLoading] = useState(false);
-  const [inspectTab, setInspectTab] = useState<"notes" | "bookmarks" | "files">(
-    "notes"
-  );
+  const [inspectTab, setInspectTab] = useState<
+    "notes" | "bookmarks" | "totps" | "files"
+  >("notes");
   const [targetNotes, setTargetNotes] = useState<DecryptedNote[]>([]);
   const [targetBookmarks, setTargetBookmarks] = useState<DecryptedBookmark[]>(
     []
   );
+  const [targetTotps, setTargetTotps] = useState<DecryptedTotp[]>([]);
   const [targetFiles, setTargetFiles] = useState<DecryptedFile[]>([]);
 
   // Delete confirmation modal
@@ -137,6 +143,7 @@ export default function AdminPage() {
     setInspectLoading(true);
     setTargetNotes([]);
     setTargetBookmarks([]);
+    setTargetTotps([]);
     setTargetFiles([]);
 
     try {
@@ -144,6 +151,7 @@ export default function AdminPage() {
         user: { dekWrappedAdmin: string };
         notes: EncryptedRecordDto[];
         bookmarks: EncryptedRecordDto[];
+        totps: EncryptedRecordDto[];
         files: EncryptedFileDto[];
       }>("/api/admin", {
         action: "user-vault",
@@ -151,13 +159,15 @@ export default function AdminPage() {
       });
 
       const targetDek = await unwrapTargetUserDek(res.user.dekWrappedAdmin);
-      const [n, b, f] = await Promise.all([
+      const [n, b, t, f] = await Promise.all([
         decryptNotesList(res.notes, targetDek, target.id),
         decryptBookmarksList(res.bookmarks, targetDek, target.id),
+        decryptTotpList(res.totps || [], targetDek, target.id),
         decryptFilesList(res.files, targetDek, target.id),
       ]);
       setTargetNotes(n);
       setTargetBookmarks(b);
+      setTargetTotps(t);
       setTargetFiles(f);
     } catch (err) {
       showToast(
@@ -228,6 +238,25 @@ export default function AdminPage() {
         )
       );
       showToast("已删除收藏网站", "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "删除失败", "error");
+    }
+  };
+
+  const handleAdminDeleteTotp = async (id: string) => {
+    if (!inspectTarget || !window.confirm("确定删除该用户的这个 2FA 令牌？"))
+      return;
+    try {
+      await deleteTotpEntry(id, inspectTarget.id);
+      setTargetTotps((prev) => prev.filter((t) => t.id !== id));
+      setUsersList((prev) =>
+        prev.map((u) =>
+          u.id === inspectTarget.id
+            ? { ...u, totpCount: Math.max(0, u.totpCount - 1) }
+            : u
+        )
+      );
+      showToast("已删除 2FA 令牌", "success");
     } catch (err) {
       showToast(err instanceof Error ? err.message : "删除失败", "error");
     }
@@ -354,6 +383,7 @@ export default function AdminPage() {
                     <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--ios-subtext)]">
                       <span>便签 {u.noteCount}</span>
                       <span>网站 {u.bookmarkCount}</span>
+                      <span>2FA {u.totpCount ?? 0}</span>
                       <span>
                         文件 {u.fileCount} ({formatFileSize(u.totalFileSize)})
                       </span>
@@ -418,7 +448,7 @@ export default function AdminPage() {
         maxWidthClass="max-w-3xl"
       >
         <div className="space-y-4">
-          <div className="grid grid-cols-3 gap-1.5 rounded-2xl bg-zinc-500/10 p-1">
+          <div className="grid grid-cols-4 gap-1.5 rounded-2xl bg-zinc-500/10 p-1">
             {(
               [
                 { key: "notes", label: `便签 (${targetNotes.length})`, icon: StickyNote },
@@ -426,6 +456,11 @@ export default function AdminPage() {
                   key: "bookmarks",
                   label: `网站 (${targetBookmarks.length})`,
                   icon: Globe,
+                },
+                {
+                  key: "totps",
+                  label: `2FA (${targetTotps.length})`,
+                  icon: ShieldCheck,
                 },
                 {
                   key: "files",
@@ -540,6 +575,48 @@ export default function AdminPage() {
                 ))}
               </div>
             )
+          ) : inspectTab === "totps" ? (
+            targetTotps.length === 0 ? (
+              <p className="py-10 text-center text-xs text-[var(--ios-subtext)]">
+                该用户暂无 2FA 令牌
+              </p>
+            ) : (
+              <div className="space-y-2.5">
+                {targetTotps.map((t) => (
+                  <div
+                    key={t.id}
+                    className="rounded-2xl border border-[var(--ios-border)] bg-zinc-500/5 p-3.5"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <h4 className="text-sm font-bold">{t.data.issuer}</h4>
+                        <p className="truncate text-xs text-[var(--ios-subtext)]">
+                          {t.data.account || "未填写账号"} ·{" "}
+                          {t.data.category || "App"}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleAdminDeleteTotp(t.id)}
+                        className="shrink-0 rounded-lg p-1.5 text-[#FF3B30] hover:bg-[#FF3B30]/12"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                    <TotpCodeDisplay
+                      config={{
+                        secret: t.data.secret,
+                        algorithm: t.data.algorithm,
+                        digits: t.data.digits,
+                        period: t.data.period,
+                      }}
+                      variant="card"
+                      label={t.data.issuer}
+                    />
+                  </div>
+                ))}
+              </div>
+            )
           ) : targetFiles.length === 0 ? (
             <p className="py-10 text-center text-xs text-[var(--ios-subtext)]">
               该用户暂无备份文件
@@ -611,7 +688,8 @@ export default function AdminPage() {
         <form onSubmit={handleDeleteUser} className="space-y-4">
           <div className="rounded-2xl bg-[#FF3B30]/10 p-3.5 text-xs text-[#FF3B30]">
             即将永久删除用户 <strong>{deleteTarget?.username}</strong>，以及其名下的{" "}
-            {deleteTarget?.noteCount} 条便签、{deleteTarget?.bookmarkCount} 个网站和{" "}
+            {deleteTarget?.noteCount} 条便签、{deleteTarget?.bookmarkCount} 个网站、
+            {deleteTarget?.totpCount ?? 0} 个 2FA 令牌和{" "}
             {deleteTarget?.fileCount} 个 GitHub 备份文件。
           </div>
           <div>

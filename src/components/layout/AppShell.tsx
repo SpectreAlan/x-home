@@ -12,6 +12,7 @@ import {
   Moon,
   Settings,
   Shield,
+  ShieldCheck,
   StickyNote,
   Sun,
 } from "lucide-react";
@@ -24,6 +25,7 @@ const NAV_ITEMS = [
   { href: "/", label: "首页", icon: Home, color: "text-[#007AFF]" },
   { href: "/notes", label: "便签", icon: StickyNote, color: "text-[#FF9500]" },
   { href: "/bookmarks", label: "网站", icon: Globe, color: "text-[#5856D6]" },
+  { href: "/totp", label: "2FA", icon: ShieldCheck, color: "text-[#00B8B0]" },
   { href: "/files", label: "文件", icon: FolderArchive, color: "text-[#34C759]" },
 ];
 
@@ -232,8 +234,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       </motion.button>
 
       {/* Mobile iOS Bottom Tab Bar */}
-      <nav className="ios-glass fixed inset-x-0 bottom-0 z-30 border-t border-[var(--ios-border)] px-2 pt-2 pb-safe md:hidden">
-        <div className="mx-auto flex max-w-md items-center justify-around">
+      <nav className="ios-glass fixed inset-x-0 bottom-0 z-30 border-t border-[var(--ios-border)] px-1 pt-2 pb-safe md:hidden">
+        <div className="mx-auto flex max-w-lg items-center justify-around">
           {NAV_ITEMS.map((item) => {
             const active =
               item.href === "/"
@@ -244,13 +246,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <Link
                 key={item.href}
                 href={item.href}
-                className={`flex min-w-[54px] flex-col items-center gap-0.5 rounded-xl py-1 transition active:scale-90 ${
+                className={`flex min-w-[44px] flex-1 flex-col items-center gap-0.5 rounded-xl py-1 transition active:scale-90 ${
                   active
                     ? "text-[var(--ios-tint)]"
                     : "text-[var(--ios-subtext)]"
                 }`}
               >
-                <Icon className="h-[22px] w-[22px]" strokeWidth={active ? 2.2 : 1.75} />
+                <Icon className="h-[21px] w-[21px]" strokeWidth={active ? 2.2 : 1.75} />
                 <span className="text-[10px] font-medium">{item.label}</span>
               </Link>
             );
@@ -258,25 +260,25 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           {isAdmin ? (
             <Link
               href="/admin"
-              className={`flex min-w-[54px] flex-col items-center gap-0.5 rounded-xl py-1 transition active:scale-90 ${
+              className={`flex min-w-[44px] flex-1 flex-col items-center gap-0.5 rounded-xl py-1 transition active:scale-90 ${
                 pathname.startsWith("/admin")
                   ? "text-[#FF3B30]"
                   : "text-[var(--ios-subtext)]"
               }`}
             >
-              <Shield className="h-[22px] w-[22px]" strokeWidth={pathname.startsWith("/admin") ? 2.2 : 1.75} />
+              <Shield className="h-[21px] w-[21px]" strokeWidth={pathname.startsWith("/admin") ? 2.2 : 1.75} />
               <span className="text-[10px] font-medium">管理</span>
             </Link>
           ) : null}
           <Link
             href="/settings"
-            className={`flex min-w-[54px] flex-col items-center gap-0.5 rounded-xl py-1 transition active:scale-90 ${
+            className={`flex min-w-[44px] flex-1 flex-col items-center gap-0.5 rounded-xl py-1 transition active:scale-90 ${
               pathname.startsWith("/settings")
                 ? "text-[var(--ios-tint)]"
                 : "text-[var(--ios-subtext)]"
             }`}
           >
-            <Settings className="h-[22px] w-[22px]" strokeWidth={pathname.startsWith("/settings") ? 2.2 : 1.75} />
+            <Settings className="h-[21px] w-[21px]" strokeWidth={pathname.startsWith("/settings") ? 2.2 : 1.75} />
             <span className="text-[10px] font-medium">设置</span>
           </Link>
         </div>

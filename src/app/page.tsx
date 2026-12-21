@@ -14,22 +14,26 @@ import {
   Plus,
   RefreshCw,
   Search,
+  ShieldCheck,
   Sparkles,
   StickyNote,
 } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { useToast } from "@/components/providers/ToastProvider";
 import { useVault } from "@/components/providers/VaultProvider";
+import { TotpCodeDisplay } from "@/components/ui/TotpCodeDisplay";
 import { TtlBadge } from "@/components/ui/TtlSelector";
 import type {
   DecryptedBookmark,
   DecryptedFile,
   DecryptedNote,
+  DecryptedTotp,
 } from "@/lib/types";
 import {
   fetchBookmarks,
   fetchFiles,
   fetchNotes,
+  fetchTotpEntries,
   formatFileSize,
 } from "@/lib/vault-service";
 
@@ -39,6 +43,7 @@ export default function HomePage() {
 
   const [notes, setNotes] = useState<DecryptedNote[]>([]);
   const [bookmarks, setBookmarks] = useState<DecryptedBookmark[]>([]);
+  const [totps, setTotps] = useState<DecryptedTotp[]>([]);
   const [files, setFiles] = useState<DecryptedFile[]>([]);
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState("");
@@ -47,13 +52,15 @@ export default function HomePage() {
     if (!dek) return;
     setLoading(true);
     try {
-      const [n, b, f] = await Promise.all([
+      const [n, b, t, f] = await Promise.all([
         fetchNotes(dek, user?.id),
         fetchBookmarks(dek, user?.id),
+        fetchTotpEntries(dek, user?.id),
         fetchFiles(dek, user?.id),
       ]);
       setNotes(n);
       setBookmarks(b);
+      setTotps(t);
       setFiles(f);
     } catch (err) {
       showToast(err instanceof Error ? err.message : "加载数据失败", "error");
@@ -105,6 +112,19 @@ export default function HomePage() {
     [bookmarks, q]
   );
 
+  const pinnedTotps = useMemo(
+    () =>
+      totps.filter(
+        (t) =>
+          t.isPinned &&
+          (!q ||
+            t.data.issuer.toLowerCase().includes(q) ||
+            t.data.account.toLowerCase().includes(q) ||
+            t.data.note.toLowerCase().includes(q))
+      ),
+    [totps, q]
+  );
+
   const pinnedFiles = useMemo(
     () =>
       files.filter(
@@ -133,16 +153,26 @@ export default function HomePage() {
           b.data.username.toLowerCase().includes(q) ||
           b.data.note.toLowerCase().includes(q)
       ),
+      totps: totps.filter(
+        (t) =>
+          t.data.issuer.toLowerCase().includes(q) ||
+          t.data.account.toLowerCase().includes(q) ||
+          t.data.category.toLowerCase().includes(q) ||
+          t.data.note.toLowerCase().includes(q)
+      ),
       files: files.filter(
         (f) =>
           f.data.originalName.toLowerCase().includes(q) ||
           f.data.note.toLowerCase().includes(q)
       ),
     };
-  }, [notes, bookmarks, files, q]);
+  }, [notes, bookmarks, totps, files, q]);
 
   const totalPinned =
-    pinnedNotes.length + pinnedBookmarks.length + pinnedFiles.length;
+    pinnedNotes.length +
+    pinnedBookmarks.length +
+    pinnedTotps.length +
+    pinnedFiles.length;
 
   const expiringCount = useMemo(() => {
     const soon = Date.now() + 24 * 60 * 60 * 1000;
@@ -151,9 +181,10 @@ export default function HomePage() {
     return (
       notes.filter((x) => isSoon(x.expiresAt)).length +
       bookmarks.filter((x) => isSoon(x.expiresAt)).length +
+      totps.filter((x) => isSoon(x.expiresAt)).length +
       files.filter((x) => isSoon(x.expiresAt)).length
     );
-  }, [notes, bookmarks, files]);
+  }, [notes, bookmarks, totps, files]);
 
   return (
     <AppShell>
@@ -195,7 +226,7 @@ export default function HomePage() {
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="全局搜索已解密的便签、收藏网站、用户名或备份文件..."
+            placeholder="全局搜索已解密的便签、收藏网站、2FA 令牌、用户名或备份文件..."
             className="ios-input w-full rounded-2xl py-3.5 pl-11 pr-4 text-sm"
           />
         </div>
@@ -204,10 +235,16 @@ export default function HomePage() {
         {searchResults ? (
           <section className="space-y-4">
             <h2 className="text-sm font-semibold text-[var(--ios-subtext)]">
-              搜索结果（{searchResults.notes.length + searchResults.bookmarks.length + searchResults.files.length} 项）
+              搜索结果（
+              {searchResults.notes.length +
+                searchResults.bookmarks.length +
+                searchResults.totps.length +
+                searchResults.files.length}{" "}
+              项）
             </h2>
             {searchResults.notes.length +
               searchResults.bookmarks.length +
+              searchResults.totps.length +
               searchResults.files.length ===
             0 ? (
               <div className="ios-card rounded-[22px] p-8 text-center text-sm text-[var(--ios-subtext)]">
@@ -277,7 +314,42 @@ export default function HomePage() {
                           复制密码
                         </button>
                       )}
+                      {b.data.totp?.secret && (
+                        <TotpCodeDisplay
+                          config={b.data.totp}
+                          variant="pill"
+                          label={b.data.title}
+                        />
+                      )}
                     </div>
+                  </div>
+                ))}
+                {searchResults.totps.map((t) => (
+                  <div key={t.id} className="ios-card rounded-[20px] p-4">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#008E88] dark:text-[#30D5C8]">
+                        <ShieldCheck className="h-3.5 w-3.5" /> 2FA 令牌
+                      </span>
+                      <TtlBadge expiresAt={t.expiresAt} />
+                    </div>
+                    <h3 className="mt-2 truncate font-semibold">
+                      {t.data.issuer}
+                    </h3>
+                    {t.data.account && (
+                      <p className="mt-0.5 truncate text-xs text-[var(--ios-subtext)]">
+                        {t.data.account}
+                      </p>
+                    )}
+                    <TotpCodeDisplay
+                      config={{
+                        secret: t.data.secret,
+                        algorithm: t.data.algorithm,
+                        digits: t.data.digits,
+                        period: t.data.period,
+                      }}
+                      variant="card"
+                      label={t.data.issuer}
+                    />
                   </div>
                 ))}
                 {searchResults.files.map((f) => (
@@ -438,6 +510,59 @@ export default function HomePage() {
                             <KeyRound className="h-3 w-3" /> 密码
                           </button>
                         )}
+                        {bm.data.totp?.secret && (
+                          <TotpCodeDisplay
+                            config={bm.data.totp}
+                            variant="pill"
+                            label={bm.data.title}
+                          />
+                        )}
+                      </div>
+                    </motion.div>
+                  ))}
+
+                  {pinnedTotps.map((t) => (
+                    <motion.div
+                      key={`t-${t.id}`}
+                      whileHover={{ y: -2 }}
+                      className="ios-card flex flex-col justify-between rounded-[22px] p-4"
+                    >
+                      <div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 rounded-full bg-[#00B8B0]/14 px-2.5 py-0.5 text-[11px] font-semibold text-[#008E88] dark:text-[#30D5C8]">
+                            <ShieldCheck className="h-3 w-3" /> 常用 2FA
+                          </span>
+                          <TtlBadge expiresAt={t.expiresAt} />
+                        </div>
+                        <h3 className="mt-2.5 truncate text-[15px] font-semibold">
+                          {t.data.issuer}
+                        </h3>
+                        {t.data.account && (
+                          <p className="mt-0.5 truncate text-xs text-[var(--ios-subtext)]">
+                            {t.data.account}
+                          </p>
+                        )}
+                        <TotpCodeDisplay
+                          config={{
+                            secret: t.data.secret,
+                            algorithm: t.data.algorithm,
+                            digits: t.data.digits,
+                            period: t.data.period,
+                          }}
+                          variant="card"
+                          label={t.data.issuer}
+                        />
+                      </div>
+                      <div className="mt-3 flex items-center justify-between border-t border-[var(--ios-border)] pt-2">
+                        <span className="text-[11px] text-[var(--ios-subtext)]">
+                          {t.data.category || "App"}
+                        </span>
+                        <Link
+                          href="/totp"
+                          className="text-xs font-medium text-[var(--ios-tint)]"
+                        >
+                          管理
+                        </Link>
                       </div>
                     </motion.div>
                   ))}
@@ -498,7 +623,7 @@ export default function HomePage() {
                 )}
               </div>
 
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
                 <Link
                   href="/notes"
                   className="ios-card group flex flex-col justify-between rounded-[24px] p-5 transition hover:scale-[1.01] active:scale-[0.99]"
@@ -538,7 +663,30 @@ export default function HomePage() {
                     <div>
                       <h3 className="text-base font-bold">收藏网站与密码</h3>
                       <p className="text-xs text-[var(--ios-subtext)]">
-                        加密保存网址、用户名与密码，一键复制
+                        加密保存网址、密码与网站 2FA，一键复制
+                      </p>
+                    </div>
+                    <ArrowRight className="h-4 w-4 text-[var(--ios-subtext)] transition group-hover:translate-x-0.5 group-hover:text-[var(--ios-tint)]" />
+                  </div>
+                </Link>
+
+                <Link
+                  href="/totp"
+                  className="ios-card group flex flex-col justify-between rounded-[24px] p-5 transition hover:scale-[1.01] active:scale-[0.99]"
+                >
+                  <div className="flex items-center justify-between">
+                    <div className="flex h-12 w-12 items-center justify-center rounded-[16px] bg-gradient-to-br from-[#00C7BE] to-[#0A84FF] text-white shadow-md shadow-cyan-500/25">
+                      <ShieldCheck className="h-6 w-6" />
+                    </div>
+                    <span className="text-2xl font-bold tabular-nums">
+                      {totps.length}
+                    </span>
+                  </div>
+                  <div className="mt-5 flex items-center justify-between">
+                    <div>
+                      <h3 className="text-base font-bold">2FA 令牌</h3>
+                      <p className="text-xs text-[var(--ios-subtext)]">
+                        App 独立动态验证码，二维码导入一键复制
                       </p>
                     </div>
                     <ArrowRight className="h-4 w-4 text-[var(--ios-subtext)] transition group-hover:translate-x-0.5 group-hover:text-[var(--ios-tint)]" />

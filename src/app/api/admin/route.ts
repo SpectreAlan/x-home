@@ -7,6 +7,7 @@ import {
   files,
   notes,
   systemConfig,
+  totpEntries,
   users,
 } from "@/db/schema";
 import { ApiError, withEncryptedApi } from "@/lib/api-wrapper";
@@ -55,44 +56,62 @@ export const POST = withEncryptedApi(
     if (data.action === "overview") {
       const cfg = await getSystemPublicConfig();
 
-      const [allUsers, noteStats, bookmarkStats, fileStats] = await Promise.all([
-        db.select().from(users).orderBy(desc(users.createdAt)),
-        db
-          .select({
-            userId: notes.userId,
-            cnt: sql<number>`count(*)::int`,
-          })
-          .from(notes)
-          .where(or(isNull(notes.expiresAt), sql`${notes.expiresAt} > now()`))
-          .groupBy(notes.userId),
-        db
-          .select({
-            userId: bookmarks.userId,
-            cnt: sql<number>`count(*)::int`,
-          })
-          .from(bookmarks)
-          .where(
-            or(isNull(bookmarks.expiresAt), sql`${bookmarks.expiresAt} > now()`)
-          )
-          .groupBy(bookmarks.userId),
-        db
-          .select({
-            userId: files.userId,
-            cnt: sql<number>`count(*)::int`,
-            totalSize: sql<number>`coalesce(sum(${files.fileSize}), 0)::bigint`,
-          })
-          .from(files)
-          .where(
-            and(
-              isNull(files.deletingAt),
-              or(isNull(files.expiresAt), sql`${files.expiresAt} > now()`)
+      const [allUsers, noteStats, bookmarkStats, totpStats, fileStats] =
+        await Promise.all([
+          db.select().from(users).orderBy(desc(users.createdAt)),
+          db
+            .select({
+              userId: notes.userId,
+              cnt: sql<number>`count(*)::int`,
+            })
+            .from(notes)
+            .where(or(isNull(notes.expiresAt), sql`${notes.expiresAt} > now()`))
+            .groupBy(notes.userId),
+          db
+            .select({
+              userId: bookmarks.userId,
+              cnt: sql<number>`count(*)::int`,
+            })
+            .from(bookmarks)
+            .where(
+              or(
+                isNull(bookmarks.expiresAt),
+                sql`${bookmarks.expiresAt} > now()`
+              )
             )
-          )
-          .groupBy(files.userId),
-      ]);
+            .groupBy(bookmarks.userId),
+          db
+            .select({
+              userId: totpEntries.userId,
+              cnt: sql<number>`count(*)::int`,
+            })
+            .from(totpEntries)
+            .where(
+              or(
+                isNull(totpEntries.expiresAt),
+                sql`${totpEntries.expiresAt} > now()`
+              )
+            )
+            .groupBy(totpEntries.userId),
+          db
+            .select({
+              userId: files.userId,
+              cnt: sql<number>`count(*)::int`,
+              totalSize: sql<number>`coalesce(sum(${files.fileSize}), 0)::bigint`,
+            })
+            .from(files)
+            .where(
+              and(
+                isNull(files.deletingAt),
+                or(isNull(files.expiresAt), sql`${files.expiresAt} > now()`)
+              )
+            )
+            .groupBy(files.userId),
+        ]);
 
       const noteMap = new Map(noteStats.map((r) => [r.userId, r.cnt]));
       const bmMap = new Map(bookmarkStats.map((r) => [r.userId, r.cnt]));
+      const totpMap = new Map(totpStats.map((r) => [r.userId, r.cnt]));
       const fileMap = new Map(
         fileStats.map((r) => [
           r.userId,
@@ -111,6 +130,7 @@ export const POST = withEncryptedApi(
           dekWrappedAdmin: u.dekWrappedAdmin,
           noteCount: noteMap.get(u.id) || 0,
           bookmarkCount: bmMap.get(u.id) || 0,
+          totpCount: totpMap.get(u.id) || 0,
           fileCount: fileMap.get(u.id)?.cnt || 0,
           totalFileSize: fileMap.get(u.id)?.size || 0,
           createdAt: u.createdAt.toISOString(),
@@ -290,6 +310,7 @@ export const POST = withEncryptedApi(
         tx`DELETE FROM upload_chunks WHERE user_id = ${targetId}::uuid`,
         tx`DELETE FROM notes WHERE user_id = ${targetId}::uuid`,
         tx`DELETE FROM bookmarks WHERE user_id = ${targetId}::uuid`,
+        tx`DELETE FROM totp_entries WHERE user_id = ${targetId}::uuid`,
       ]);
 
       const markedUsers = phase1Res[2] as Array<{ id: string }>;
@@ -365,7 +386,7 @@ export const POST = withEncryptedApi(
       throw new ApiError("目标用户不存在", 404);
     }
 
-    const [userNotes, userBookmarks, userFiles] = await Promise.all([
+    const [userNotes, userBookmarks, userTotps, userFiles] = await Promise.all([
       db
         .select()
         .from(notes)
@@ -386,6 +407,19 @@ export const POST = withEncryptedApi(
           )
         )
         .orderBy(desc(bookmarks.isPinned), desc(bookmarks.updatedAt)),
+      db
+        .select()
+        .from(totpEntries)
+        .where(
+          and(
+            eq(totpEntries.userId, targetUser.id),
+            or(
+              isNull(totpEntries.expiresAt),
+              sql`${totpEntries.expiresAt} > now()`
+            )
+          )
+        )
+        .orderBy(desc(totpEntries.isPinned), desc(totpEntries.updatedAt)),
       db
         .select()
         .from(files)
@@ -417,6 +451,15 @@ export const POST = withEncryptedApi(
         updatedAt: r.updatedAt.toISOString(),
       })),
       bookmarks: userBookmarks.map((r) => ({
+        id: r.id,
+        isPinned: r.isPinned,
+        encryptedPayload: r.encryptedPayload,
+        iv: r.iv,
+        expiresAt: r.expiresAt ? r.expiresAt.toISOString() : null,
+        createdAt: r.createdAt.toISOString(),
+        updatedAt: r.updatedAt.toISOString(),
+      })),
+      totps: userTotps.map((r) => ({
         id: r.id,
         isPinned: r.isPinned,
         encryptedPayload: r.encryptedPayload,

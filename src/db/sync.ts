@@ -124,6 +124,21 @@ export async function syncDatabaseSchema(): Promise<void> {
   await sql`CREATE INDEX IF NOT EXISTS bookmarks_expires_idx ON bookmarks (expires_at)`;
 
   await sql`
+    CREATE TABLE IF NOT EXISTS totp_entries (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+      user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      is_pinned boolean DEFAULT false NOT NULL,
+      encrypted_payload text NOT NULL,
+      iv text NOT NULL,
+      expires_at timestamptz,
+      created_at timestamptz DEFAULT now() NOT NULL,
+      updated_at timestamptz DEFAULT now() NOT NULL
+    )
+  `;
+  await sql`CREATE INDEX IF NOT EXISTS totp_entries_user_idx ON totp_entries (user_id)`;
+  await sql`CREATE INDEX IF NOT EXISTS totp_entries_expires_idx ON totp_entries (expires_at)`;
+
+  await sql`
     CREATE TABLE IF NOT EXISTS files (
       id uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
       user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,

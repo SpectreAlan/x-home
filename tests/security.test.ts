@@ -28,6 +28,12 @@ import {
   verifyStoredDekProof,
 } from "../src/lib/crypto/server-crypto";
 import {
+  buildOtpAuthUri,
+  generateTotpCode,
+  normalizeBase32Secret,
+  parseOtpAuthUri,
+} from "../src/lib/crypto/totp";
+import {
   decryptServerRequest,
   encryptServerResponse,
   getServerTransportPublicKeyBase64,
@@ -1523,6 +1529,112 @@ async function testBotIdRoutesTrustedDeviceAndSuspiciousAlert() {
   );
 }
 
+async function testTotpRfc6238AndOtpAuthAndAad() {
+  // 1. Official RFC 6238 Appendix B test vectors (timestamp = 59s -> counter = 1, 8 digits)
+  // SHA-1 seed: ASCII "12345678901234567890" -> Base32 "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+  const rfcSha1 = await generateTotpCode(
+    {
+      secret: "GEZD GNBV GY3T QOJQ GEZD GNBV GY3T QOJQ",
+      algorithm: "SHA1",
+      digits: 8,
+      period: 30,
+    },
+    59_000
+  );
+  assert.equal(rfcSha1.code, "94287082");
+  assert.equal(rfcSha1.formattedCode, "9428 7082");
+  assert.equal(rfcSha1.remainingSeconds, 1);
+
+  // SHA-256 seed: ASCII "12345678901234567890123456789012" -> Base32 "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZA"
+  const rfcSha256 = await generateTotpCode(
+    {
+      secret: "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZA",
+      algorithm: "SHA256",
+      digits: 8,
+      period: 30,
+    },
+    59_000
+  );
+  assert.equal(rfcSha256.code, "46119246");
+
+  // SHA-512 seed: 64-byte ASCII "1234567890..." -> Base32
+  const rfcSha512 = await generateTotpCode(
+    {
+      secret:
+        "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNA",
+      algorithm: "SHA512",
+      digits: 8,
+      period: 30,
+    },
+    59_000
+  );
+  assert.equal(rfcSha512.code, "90693936");
+
+  // Standard 6-digit formatting check
+  const sixDigit = await generateTotpCode(
+    { secret: "JBSWY3DPEHPK3PXP", algorithm: "SHA1", digits: 6, period: 30 },
+    59_000
+  );
+  assert.equal(sixDigit.code.length, 6);
+  assert.equal(sixDigit.formattedCode, `${sixDigit.code.slice(0, 3)} ${sixDigit.code.slice(3)}`);
+
+  // 2. Base32 normalization & rejection of invalid inputs
+  assert.equal(normalizeBase32Secret(" jbsw-y3dp ehpk 3pxp== "), "JBSWY3DPEHPK3PXP");
+  assert.throws(() => normalizeBase32Secret("1234"), /过短/);
+  assert.throws(() => normalizeBase32Secret("INVALID0189SECRET"), /非法字符/);
+
+  // 3. otpauth:// URI parsing & roundtrip
+  const parsed = parseOtpAuthUri(
+    "otpauth://totp/GitHub:alan%40example.com?secret=jbswy3dpehpk3pxp&issuer=GitHub&algorithm=SHA256&digits=6&period=30"
+  );
+  assert.equal(parsed.issuer, "GitHub");
+  assert.equal(parsed.account, "alan@example.com");
+  assert.equal(parsed.secret, "JBSWY3DPEHPK3PXP");
+  assert.equal(parsed.algorithm, "SHA256");
+  assert.equal(parsed.digits, 6);
+  assert.equal(parsed.period, 30);
+
+  const rebuilt = buildOtpAuthUri(parsed);
+  const reparsed = parseOtpAuthUri(rebuilt);
+  assert.deepEqual(reparsed, parsed);
+
+  assert.throws(
+    () => parseOtpAuthUri("otpauth://hotp/Test?secret=JBSWY3DPEHPK3PXP"),
+    /HOTP/
+  );
+  assert.throws(
+    () => parseOtpAuthUri("https://example.com/?secret=JBSWY3DPEHPK3PXP"),
+    /otpauth/
+  );
+
+  // 4. v2 AAD record binding for `totp` rejects cross-type replay to `bookmark`
+  const dek = await importDEK(generateRawDEK());
+  const totpId = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+  const enc = await encryptPayload(
+    dek,
+    { issuer: "Steam", secret: "JBSWY3DPEHPK3PXP" },
+    { recordType: "totp", userId: USER_A, recordId: totpId }
+  );
+  const dec = await decryptPayload<{ issuer: string; secret: string }>(
+    dek,
+    enc.ciphertext,
+    enc.iv,
+    { recordType: "totp", userId: USER_A, recordId: totpId }
+  );
+  assert.equal(dec.secret, "JBSWY3DPEHPK3PXP");
+  await assert.rejects(() =>
+    decryptPayload(dek, enc.ciphertext, enc.iv, {
+      recordType: "bookmark",
+      userId: USER_A,
+      recordId: totpId,
+    })
+  );
+
+  console.log(
+    "[PASS] 23. TOTP RFC 6238 SHA1/SHA256/SHA512 vectors, Base32/otpauth parsing & v2 AAD binding"
+  );
+}
+
 async function main() {
   await testGitHubStoragePathValidation();
   await testProdAdminCredentialsGuard();
@@ -1546,7 +1658,8 @@ async function main() {
   await testVaultKeyRotationSelfCheck();
   await testEncryptedLockPasswordDoubleEnvelopeAndRotation();
   await testBotIdRoutesTrustedDeviceAndSuspiciousAlert();
-  console.log("\nALL 22 SECURITY TEST SUITES PASSED!");
+  await testTotpRfc6238AndOtpAuthAndAad();
+  console.log("\nALL 23 SECURITY TEST SUITES PASSED!");
 }
 
 main().catch((err) => {

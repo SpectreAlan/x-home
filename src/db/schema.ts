@@ -167,6 +167,30 @@ export const bookmarks = pgTable(
   ]
 );
 
+export const totpEntries = pgTable(
+  "totp_entries",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    isPinned: boolean("is_pinned").default(false).notNull(),
+    encryptedPayload: text("encrypted_payload").notNull(),
+    iv: text("iv").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("totp_entries_user_idx").on(table.userId),
+    index("totp_entries_expires_idx").on(table.expiresAt),
+  ]
+);
+
 export const files = pgTable(
   "files",
   {

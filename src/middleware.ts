@@ -2,7 +2,15 @@ import { NextResponse, type NextRequest } from "next/server";
 import { SESSION_COOKIE_NAME, verifySessionToken } from "./lib/session";
 
 const AUTH_ROUTES = ["/login", "/register"];
-const PROTECTED_PREFIXES = ["/", "/notes", "/bookmarks", "/files", "/settings", "/admin"];
+const PROTECTED_PREFIXES = [
+  "/",
+  "/notes",
+  "/bookmarks",
+  "/totp",
+  "/files",
+  "/settings",
+  "/admin",
+];
 
 export async function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl;

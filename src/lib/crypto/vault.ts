@@ -7,6 +7,12 @@ import {
   utf8ToBytes,
 } from "./encoding";
 
+/**
+ * 严格零知识客户端信封加密核心模块：
+ * 1. 用户 Vault Key 永不离端，经 600,000 次 PBKDF2-SHA256 派生 KEK；
+ * 2. 随机 256-bit DEK 仅用用户本人的 KEK 封装（无管理员托管副本），导入 WebCrypto 时强制 extractable=false；
+ * 3. 所有业务记录采用 AES-256-GCM + 强制 v2 AAD（绑定 recordType / userId / recordId）防篡改与跨记录替换。
+ */
 export const PBKDF2_V2_ITERATIONS = 600_000;
 const MIN_ALLOWED_PBKDF2_ITERATIONS = 100_000;
 const MAX_ALLOWED_PBKDF2_ITERATIONS = 5_000_000;
@@ -24,8 +30,8 @@ export interface RecordAadContext {
 }
 
 /**
- * Generates a versioned KDF salt encoding algorithm + OWASP-recommended iteration count
- * (`pbkdf2-sha256$600000$<16-byte-base64>`).
+ * 生成带算法与迭代次数前缀的版本化 KDF 盐值：
+ * 格式为 `pbkdf2-sha256$600000$<16字节随机盐Base64>`（符合 OWASP 推荐迭代强度）。
  */
 export function generateVersionedVaultSalt(
   iterations = PBKDF2_V2_ITERATIONS
@@ -91,8 +97,8 @@ export function isValidStrictVaultSalt(
 }
 
 /**
- * Derive a 256-bit AES-GCM Key Encryption Key (KEK) from user's personal Vault Key + versioned salt
- * (`pbkdf2-sha256$<iterations>$<salt>`).
+ * 从用户个人 Vault Key 与版本化盐值派生 256-bit AES-GCM 密钥加密密钥（KEK）。
+ * 派生的 KEK 设置为不可导出（extractable=false），仅用于封装/解包 DEK。
  */
 export async function deriveKEK(
   vaultKey: string,
@@ -139,9 +145,8 @@ export async function importDEK(rawDek: Uint8Array): Promise<CryptoKey> {
 }
 
 /**
- * Computes a one-way SHA-256 commitment bound to BOTH the raw DEK and the user's current `vaultSalt`.
- * Binding to `vaultSalt` makes the unlock proof rotatable: whenever a user rotates their personal
- * Vault Key (generating a fresh random `vaultSalt`), any previously leaked proof is immediately revoked!
+ * 计算与「原始 DEK + 当前 vaultSalt」双绑定的单向 SHA-256 解锁证明（客户端提交给服务端二次加盐核验）。
+ * 将 vaultSalt 纳入摘要可保证轮换 Vault Key 时生成全新盐值，从而立刻作废旧解锁证明。
  */
 export async function computeDekProof(
   rawDek: Uint8Array,
@@ -171,11 +176,9 @@ function constantTimeBytesEqual(a: Uint8Array, b: Uint8Array): boolean {
 }
 
 /**
- * Client-side pre-submit cryptographic self-verification before rotating a user's Vault Key.
- * Re-derives the new KEK from `(newVaultKey, newVaultSalt)`, unwraps `newDekWrappedUser`,
- * verifies byte-for-byte identity with the original unwrapped DEK, verifies `newDekProof`
- * matches `computeDekProof(unwrappedDek, newVaultSalt)`, and ensures WebCrypto key import succeeds.
- * Prevents broken wrapping from ever locking out an account!
+ * 轮换个人 Vault Key 提交服务端前的本地加密自检：
+ * 用新密钥与新盐重新派生 KEK、解包新密文并与原 DEK 恒定时间逐字节比对、复算新 dekProof、验证 WebCrypto 导入，
+ * 防止客户端异常封装写入数据库导致账号永久锁死。
  */
 export async function verifyRotatedVaultMaterial(params: {
   newVaultKey: string;
@@ -252,8 +255,8 @@ export async function unwrapBytesWithKEK(
 }
 
 /**
- * Builds canonical AES-256-GCM Additional Authenticated Data (AAD) binding each encrypted
- * vault record to its exact `(recordType, userId, recordId)` so DB ciphertext/IV swapping fails GCM verification.
+ * 构造记录级 AES-256-GCM 附加认证数据（AAD），严格绑定 `(recordType, userId, recordId)`，
+ * 防止攻击者将一条密文/IV 跨表、跨记录或跨用户调换替换。
  */
 export function buildRecordAad(ctx: RecordAadContext): Uint8Array {
   return utf8ToBytes(
@@ -262,8 +265,7 @@ export function buildRecordAad(ctx: RecordAadContext): Uint8Array {
 }
 
 /**
- * Encrypt any JSON-serializable payload with user's DEK (AES-256-GCM) with mandatory v2 AAD binding.
- * Always prefixes IV with `v2:` and binds `(recordType, userId, recordId)` as GCM AAD.
+ * 使用用户 DEK（AES-256-GCM + 强制 v2 AAD）加密业务载荷，返回密文与 `v2:<iv>`。
  */
 export async function encryptPayload<T>(
   dek: CryptoKey,
@@ -291,9 +293,8 @@ export async function encryptPayload<T>(
 }
 
 /**
- * Decrypt encrypted_payload + iv with user's DEK back to typed object.
- * STRICT v2-only: unconditionally rejects any ciphertext without `v2:` AAD binding,
- * eliminating legacy v1 ciphertext downgrade / cross-record replacement attacks.
+ * 使用用户 DEK 解密业务密文。
+ * 严格仅接受 `v2:` AAD 认证密文，无条件拒绝无前缀历史密文，彻底消除密文降级与调换绕过。
  */
 export async function decryptPayload<T>(
   dek: CryptoKey,

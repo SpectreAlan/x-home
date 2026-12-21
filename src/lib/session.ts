@@ -56,6 +56,12 @@ function fromBase64Url(str: string): Uint8Array {
   return base64ToBytes(padded + "=".repeat(padLen));
 }
 
+/**
+ * 使用按域隔离的 HMAC-SHA256 密钥签名与校验 Cookie：
+ * - "xhome-session-v2"：主会话 Cookie（xhome_session，HttpOnly + SameSite=Lax + 生产强制 Secure）
+ * - "xhome-trusted-device-v1"：受信任设备 Cookie（xhome_trusted_device，绑定 uid + credentialVersion，
+ *   改密或轮换密钥后自动失效，且与主会话严格域隔离不可互换）
+ */
 async function getHmacKey(domain = "xhome-session-v2"): Promise<CryptoKey> {
   return globalThis.crypto.subtle.importKey(
     "raw",

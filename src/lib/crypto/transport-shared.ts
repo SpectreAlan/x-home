@@ -22,6 +22,10 @@ export interface EncryptedResponseEnvelope {
   data: string;
 }
 
+/**
+ * 构造全链路传输层 AES-256-GCM AAD，将 HTTP 方法、请求路径、时间戳与随机 Nonce 绑定进认证标签，
+ * 防止截获的加密信封被跨接口重放或篡改时间窗。
+ */
 export function buildTransportAad(
   method: string,
   pathname: string,
@@ -31,6 +35,11 @@ export function buildTransportAad(
   return utf8ToBytes(`${method.toUpperCase()}|${pathname}|${ts}|${nonce}`);
 }
 
+/**
+ * 基于 ECDH 共享密钥与每次请求独立的 16 字节 Nonce，通过 HKDF-SHA256 派生两把方向隔离的对称密钥：
+ * - reqKey（info="xhome-transport-req-v2"）：仅加密客户端请求体
+ * - resKey（info="xhome-transport-res-v2"）：仅加密服务端响应体
+ */
 export async function deriveTransportKeys(
   sharedSecretBytes: Uint8Array,
   nonce: string
@@ -76,8 +85,8 @@ export async function deriveTransportKeys(
 }
 
 /**
- * Browser-side: encrypt request body with ephemeral ECDH P-256 + server public key,
- * binding HTTP method and pathname into AES-GCM AAD.
+ * 浏览器端请求加密：每次调用生成全新的临时 ECDH P-256 密钥对（前向隔离），
+ * 与服务端公钥协商共享密钥后加密 JSON 请求体，同时返回 resKey 与 aad 供解密服务端密文响应。
  */
 export async function encryptClientRequest(
   serverPublicKeyRawBase64: string,

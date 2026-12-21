@@ -101,6 +101,13 @@ const EMPTY_ADMIN: AdminOverviewData = {
 
 const VaultDataContext = createContext<VaultDataContextValue | null>(null);
 
+/**
+ * 全局纯内存 SWR 业务数据状态仓库（挂在 VaultProvider 内，跨页面切换不卸载）：
+ * 1. 首次进入模块展示骨架屏，后续切换页面直接渲染内存缓存（秒开零闪烁）并在后台无感刷新；
+ * 2. 内置 inFlightRef 并发请求去重与 3 秒静默防抖，消除多组件重复拉取；
+ * 3. 严格零知识安全：绝不写入 localStorage / sessionStorage，一旦锁屏或退出立即清空全部缓存，
+ *    并通过单调递增 generationRef 丢弃锁屏前发起的在途旧响应。
+ */
 export function VaultDataProvider({ children }: { children: React.ReactNode }) {
   const { user, dek, isUnlocked } = useVault();
 

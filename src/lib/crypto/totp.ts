@@ -116,7 +116,8 @@ export function formatTotpCode(code: string): string {
 }
 
 /**
- * Generates an RFC 6238 TOTP code purely locally via Web Crypto API.
+ * 纯浏览器端遵循 RFC 6238 标准计算 TOTP 动态验证码（Web Crypto HMAC-SHA1/SHA256/SHA512）。
+ * 密钥字节在使用完成后于 finally 块中立即清零，绝不向服务端发送明文密钥。
  */
 export async function generateTotpCode(
   config: TotpConfig,

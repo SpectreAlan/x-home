@@ -17,8 +17,8 @@ const ALPHANUMERIC_ALPHABET =
   "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
 
 /**
- * Generates an unbiased cryptographically random alphanumeric password (default: 12 chars, 62^12 keyspace)
- * using rejection sampling over WebCrypto `getRandomValues`.
+ * 使用 WebCrypto `getRandomValues` + 拒绝采样（maxUnbiased = 248）生成无偏随机字母数字密码，
+ * 默认 12 位（62^12 密钥空间），彻底消除取模偏差，用于客户端 WinZip AES-256 加密。
  */
 export function generateArchivePassword(
   length = ARCHIVE_PASSWORD_LENGTH
@@ -40,9 +40,9 @@ export function generateArchivePassword(
 }
 
 /**
- * Compress a File in browser into a standard WinZip AES-256 encrypted .zip Blob.
- * - Requires strong password (>= 12 chars, auto-generated 12-char alphanumeric by default).
- * - Uses opaque ZIP entry name (`payload.bin`) so the original filename is NOT leaked in plaintext ZIP headers!
+ * 在浏览器端将原始文件压缩并加密为标准 WinZip AES-256（strength=3）.zip Blob：
+ * - 强制要求 ≥12 位随机密码；
+ * - ZIP 内部文件名固定匿名化为 `payload.bin`，避免在 GitHub 仓库的 ZIP 中央目录明文泄露真实文件名。
  */
 export async function compressAndEncryptFile(
   file: File,

@@ -139,6 +139,11 @@ async function readJsonWithByteLimit(
   }
 }
 
+/**
+ * 实时核验数据库中的会话有效性：
+ * 除验证 HMAC 签名与有效期外，必须联表校验会话未被撤销（revoked_at IS NULL）、
+ * credential_version 与用户当前版本一致（改密/轮换密钥/停用后立刻全局失效）且账号未停用或删除中。
+ */
 async function resolveActiveSession(
   token: string | undefined
 ): Promise<VerifiedSessionContext | null> {
@@ -194,6 +199,17 @@ async function resolveActiveSession(
   };
 }
 
+/**
+ * 统一加密 API 安全网关高阶函数，按严格顺序执行防护链路：
+ * 0. Origin 同源/白名单校验 + Vercel BotID 机器人拦截（零写库）
+ * 1. 匿名接口内存突发限流（防写库放大）
+ * 2. 流式按字节上限读取 JSON + 纯内存加密信封结构预检
+ * 2b. PostgreSQL 原子共享入口限流（受信任设备走独立配额池，防陌生随机 IP 洪泛误伤机主）
+ * 3. 登录态与管理员权限实时查库校验
+ * 4. ECDH + AES-256-GCM 解密并写入 used_nonces 防重放
+ * 5. 会话锁屏状态与服务端空闲超时硬拦截（返回 HTTP 423）
+ * 6. 使用对应请求的 resKey 加密业务响应或错误消息返回
+ */
 export function withEncryptedApi<
   TBody = Record<string, unknown>,
   TRes = unknown,

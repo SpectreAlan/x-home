@@ -81,9 +81,8 @@ function cacheNonceLocally(nonceKey: string, expiresAtMs: number) {
 }
 
 /**
- * Pure in-memory structural validation of an encrypted request envelope (ZERO DB writes).
- * Rejects malformed JSON, invalid base64 lengths, bad public key headers, or expired timestamps
- * before touching shared rate-limit tables.
+ * 纯内存信封结构预检（零数据库写入）：
+ * 在写入限流表或 used_nonces 之前，先拦截非法 JSON、超长/错误格式字段、非法未压缩 P-256 公钥或超 ±120s 时间窗的请求。
  */
 export function validateEnvelopeStructure(rawEnvelope: unknown): boolean {
   const parsed = envelopeSchema.safeParse(rawEnvelope);
@@ -110,8 +109,10 @@ export function validateEnvelopeStructure(rawEnvelope: unknown): boolean {
 }
 
 /**
- * Validates envelope strictly, decrypts AES-GCM with method+pathname AAD,
- * and registers nonce ONLY AFTER successful authenticated decryption (both local cache + shared DB).
+ * 服务端信封解密与防重放核心：
+ * 1. 严格校验信封结构与 ±120s 时间窗；
+ * 2. 先校验本机内存缓存并执行 ECDH + AES-256-GCM（绑定 method+pathname AAD）认证解密；
+ * 3. 仅在解密认证通过后，才将 Nonce 写入 PostgreSQL `used_nonces` 唯一表，防止垃圾密文污染防重放表。
  */
 export async function decryptServerRequest<T = Record<string, unknown>>(
   rawEnvelope: unknown,

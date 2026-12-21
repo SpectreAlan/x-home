@@ -84,13 +84,11 @@ export function validateAdminInitCredentials(env: {
 }
 
 /**
- * Ensures the initial super-admin account (`xHome`) and system configuration exist.
- * Executes inside a SINGLE atomic PostgreSQL transaction with `pg_advisory_xact_lock`
- * over Neon HTTP so concurrent cold starts are strictly idempotent.
+ * 幂等初始化默认管理员账号与系统配置（单事务 + PostgreSQL 事务级咨询锁 `pg_advisory_xact_lock`），
+ * 防止 Serverless 并发冷启动重复初始化。
  *
- * Strict Zero-Knowledge Architecture:
- * No admin RSA escrow keypair is created or stored. Every user's DEK is wrapped ONLY
- * by that user's own personal Vault Key.
+ * 严格零知识架构：不生成也不保存任何管理员 RSA 托管密钥对，
+ * 管理员与普通用户一样，DEK 仅由其本人的 Vault Key 独立封装。
  */
 export async function ensureSystemBootstrapped(): Promise<void> {
   if (!initializedPromise) {

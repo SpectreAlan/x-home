@@ -5,12 +5,10 @@ import { normalizeUuid } from "./uuid";
 type SqlClient = NeonQueryFunction<false, false>;
 
 /**
- * Atomically deletes a single owned `files` row (acquiring `file-lifecycle` advisory lock + row `FOR UPDATE`)
- * and enqueues all of its GitHub chunks into `pending_storage_deletions` in ONE PostgreSQL statement.
- *
- * IMPORTANT (PostgreSQL WITH semantics):
- * Modifies `files` EXACTLY ONCE (`DELETE ... RETURNING`) — NEVER updates and deletes the same tuple
- * inside one data-modifying CTE.
+ * 单文件删除的事务性 Outbox 协议：
+ * 在 `file-lifecycle` 咨询锁 + 行级 `FOR UPDATE` 保护下，用单条 SQL 完成
+ * 「DELETE files RETURNING -> 批量写入 pending_storage_deletions」，
+ * 遵守 PostgreSQL CTE 单次修改语义，确保 GitHub 文件清理永不遗漏且不与并发续期冲突。
  */
 export async function deleteOwnedFileWithOutbox(
   neonSql: SqlClient,
@@ -85,11 +83,9 @@ export async function deleteOwnedFileWithOutbox(
 }
 
 /**
- * Atomically claims & deletes expired `files` rows using DB `now()` + `FOR UPDATE SKIP LOCKED`,
- * feeding `DELETE ... RETURNING` directly into the `pending_storage_deletions` outbox in ONE statement.
- *
- * IMPORTANT (PostgreSQL WITH semantics):
- * Modifies `files` EXACTLY ONCE (`DELETE ... RETURNING`) — safe against concurrent renewal and parallel cron.
+ * 过期文件批量清理的事务性 Outbox 协议：
+ * 严格基于数据库 `now()` + `FOR UPDATE SKIP LOCKED` 锁定已过期文件行，
+ * 单条 SQL 内删除并入队 GitHub 物理删除任务，多实例并发 Cron 互不抢占且安全隔离。
  */
 export async function claimAndDeleteExpiredFilesWithOutbox(
   neonSql: SqlClient,

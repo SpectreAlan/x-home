@@ -66,6 +66,12 @@ const VaultContext = createContext<VaultContextValue | null>(null);
 
 const PUBLIC_PATHS = ["/login", "/register"];
 
+/**
+ * 全局零知识保险库会话上下文：
+ * - 用户 DEK 以不可导出 CryptoKey 仅驻留内存，页面硬刷新即自动回落至服务端同步锁屏态；
+ * - 统一管理手动锁屏、空闲倒计时自动锁屏（按最后一次交互重置，切后台持续按墙钟计时）与服务端心跳同步；
+ * - 连续 3 次解锁失败立即清空内存密钥并从锁屏页直接 `location.replace("/login")`，不闪现底层页面内容。
+ */
 export function VaultProvider({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const { showToast } = useToast();

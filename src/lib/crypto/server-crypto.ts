@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 
+// 异步 scrypt 参数（N=16384, r=8, p=1）与单实例最大并发槽位，防止大量并发登录压垮 Node.js 线程池
 const SCRYPT_PARAMS = { N: 16384, r: 8, p: 1 };
 const MAX_CONCURRENT_SCRYPT = 4;
 
@@ -156,10 +157,10 @@ export function validateServerDataKeyRotationConfig(
 }
 
 /**
- * Resolves the active encryption key + ordered decryption keyring for ongoing same-format
- * `v2:<kid>` key rotation (supports 3-step zero-downtime rolling deployment with `NEXT`,
- * active `SERVER_DATA_KEY`, and `PREVIOUS`; or single-key `SERVER_MASTER_KEY` when
- * `SERVER_DATA_KEY` is not configured).
+ * 解析当前生效的服务端数据加密主密钥与解密密钥环（`v2:<kid>` 格式）：
+ * - 支持三步零停机滚动轮换（NEXT / 当前主密钥 / PREVIOUS）；
+ * - 一旦显式配置 SERVER_DATA_KEY，则与 SERVER_MASTER_KEY 严格隔离，不再回退；
+ * - 仅用于加密服务端运行必需字段（如 users.pushdeer_key_enc 与 reminders.push_title_enc），永不接触用户业务密文 DEK。
  */
 function resolveServerDataKeyring(env?: ServerDataKeyEnv): {
   primary: KeyringEntry;
@@ -624,9 +625,8 @@ export function isCurrentStoredDekProofFormat(
 }
 
 /**
- * Re-hashes client-submitted salt-bound `dekProof` (`xhome-dek-proof-v2:<vaultSalt>:<rawDek>`)
- * with a per-user random salt before storing in PostgreSQL (`v2s:<saltHex>:<sha256Hex>`).
- * Prevents read-only DB backup replay against `/api/auth/lock-state` or `/api/auth/update-settings`.
+ * 将客户端提交的盐绑定解锁证明 `dekProof` 叠加 16 字节随机盐进行服务端二次哈希后存库（`v2s:<saltHex>:<sha256Hex>`）。
+ * 防止拿到只读数据库备份的攻击者直接将库内字段值原样重放到锁屏解锁或安全设置接口。
  */
 export function hashDekProofForStorage(clientDekProof: string): string {
   const saltHex = crypto.randomBytes(16).toString("hex");

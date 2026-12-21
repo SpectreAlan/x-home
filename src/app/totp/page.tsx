@@ -16,6 +16,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
+import { useConfirm } from "@/components/providers/ConfirmProvider";
 import { useToast } from "@/components/providers/ToastProvider";
 import { useVault } from "@/components/providers/VaultProvider";
 import { IosModal } from "@/components/ui/IosModal";
@@ -45,6 +46,7 @@ function getIssuerInitial(issuer: string): string {
 export default function TotpPage() {
   const { user, dek, isUnlocked } = useVault();
   const { showToast } = useToast();
+  const { confirm } = useConfirm();
 
   const [entries, setEntries] = useState<DecryptedTotp[]>([]);
   const [loading, setLoading] = useState(true);
@@ -243,13 +245,13 @@ export default function TotpPage() {
   };
 
   const handleDelete = async (entry: DecryptedTotp) => {
-    if (
-      !window.confirm(
-        `确定删除「${entry.data.issuer}」的 2FA 令牌吗？删除后无法恢复该密钥。`
-      )
-    ) {
-      return;
-    }
+    const ok = await confirm({
+      title: "删除 2FA 令牌",
+      itemName: entry.data.issuer,
+      description: "删除后将无法恢复该动态验证码密钥，请确认你已备份或在目标平台解绑。",
+      confirmText: "确认删除",
+    });
+    if (!ok) return;
     try {
       await deleteTotpEntry(entry.id);
       setEntries((prev) => prev.filter((x) => x.id !== entry.id));

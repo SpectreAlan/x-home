@@ -8,11 +8,13 @@ import {
   otpChallenges,
   pendingStorageDeletions,
   rateLimits,
+  reminders,
   sessions,
   totpEntries,
   uploadChunks,
   usedNonces,
 } from "@/db/schema";
+import { decryptWithServerKey } from "./crypto/server-crypto";
 import { claimAndDeleteExpiredFilesWithOutbox } from "./file-deletion";
 import {
   RECONCILE_SHA_SENTINEL,
@@ -21,6 +23,7 @@ import {
   drainClaimedOutboxTasks,
   inspectGitHubObject,
 } from "./github-storage";
+import { sendReminderAlertViaPushDeer } from "./pushdeer";
 import { normalizeUuid } from "./uuid";
 
 const MAX_DELETION_RETRY_ATTEMPTS = 10;
@@ -32,6 +35,8 @@ export interface CleanupStats {
   notesDeleted: number;
   bookmarksDeleted: number;
   totpDeleted: number;
+  remindersDeleted: number;
+  remindersPushed: number;
   filesDeleted: number;
   usersFinalized: number;
   recoveredLeases: number;
@@ -156,6 +161,12 @@ export async function cleanupExpiredRecords(
         sql`${totpEntries.expiresAt} <= now()`
       )
     : sql`${totpEntries.expiresAt} <= now()`;
+  const reminderCond = normUserId
+    ? and(
+        eq(reminders.userId, normUserId),
+        sql`${reminders.expiresAt} <= now()`
+      )
+    : sql`${reminders.expiresAt} <= now()`;
   const abandonedChunkCond = normUserId
     ? and(
         eq(uploadChunks.userId, normUserId),
@@ -359,6 +370,7 @@ export async function cleanupExpiredRecords(
   let pendingRetriesDeferred = 0;
   let pendingDeadLetterCount = 0;
   let usersFinalized = 0;
+  let remindersPushed = 0;
 
   if (!normUserId) {
     const [claimedRetryRows, deadLetterRows] = await Promise.all([
@@ -555,12 +567,119 @@ export async function cleanupExpiredRecords(
         usersFinalized++;
       }
     }
+
+    // 5. Offline Cron PushDeer dispatch for due & advance reminders (atomic CAS avoids duplicates with open browser tabs)
+    const dispatchBatch = async (phase: "advance" | "due") => {
+      const claimedRows =
+        phase === "advance"
+          ? ((await neonSql`
+              UPDATE reminders r
+              SET advance_notified_at = now()
+              FROM users u
+              WHERE r.id IN (
+                SELECT r2.id FROM reminders r2
+                JOIN users u2 ON u2.id = r2.user_id
+                WHERE r2.is_completed = false
+                  AND r2.advance_trigger_at IS NOT NULL
+                  AND r2.advance_trigger_at <= now()
+                  AND r2.advance_notified_at IS NULL
+                  AND (r2.expires_at IS NULL OR r2.expires_at > now())
+                  AND u2.is_active = true
+                  AND u2.deleting_at IS NULL
+                ORDER BY r2.advance_trigger_at ASC
+                LIMIT 20
+                FOR UPDATE OF r2 SKIP LOCKED
+              )
+              AND u.id = r.user_id
+              RETURNING r.id, r.push_title_enc, u.pushdeer_key_enc
+            `) as Array<{
+              id: string;
+              push_title_enc: string | null;
+              pushdeer_key_enc: string;
+            }>)
+          : ((await neonSql`
+              UPDATE reminders r
+              SET due_notified_at = now()
+              FROM users u
+              WHERE r.id IN (
+                SELECT r2.id FROM reminders r2
+                JOIN users u2 ON u2.id = r2.user_id
+                WHERE r2.is_completed = false
+                  AND r2.next_trigger_at <= now()
+                  AND r2.due_notified_at IS NULL
+                  AND (r2.expires_at IS NULL OR r2.expires_at > now())
+                  AND u2.is_active = true
+                  AND u2.deleting_at IS NULL
+                ORDER BY r2.next_trigger_at ASC
+                LIMIT 20
+                FOR UPDATE OF r2 SKIP LOCKED
+              )
+              AND u.id = r.user_id
+              RETURNING r.id, r.push_title_enc, u.pushdeer_key_enc
+            `) as Array<{
+              id: string;
+              push_title_enc: string | null;
+              pushdeer_key_enc: string;
+            }>);
+
+      for (const row of claimedRows) {
+        try {
+          const pushkey = decryptWithServerKey(row.pushdeer_key_enc);
+          if (!pushkey || !pushkey.trim()) continue;
+          let meta: {
+            title?: string;
+            advanceLabel?: string | null;
+            repeatLabel?: string | null;
+            eventTimeText?: string | null;
+          } = {};
+          if (row.push_title_enc) {
+            try {
+              meta = JSON.parse(decryptWithServerKey(row.push_title_enc));
+            } catch {
+              meta = {};
+            }
+          }
+          const res = await sendReminderAlertViaPushDeer(pushkey, {
+            title: meta.title || "待办提醒",
+            phase,
+            advanceLabel: meta.advanceLabel,
+            repeatLabel: meta.repeatLabel,
+            eventTimeText: meta.eventTimeText ?? undefined,
+          });
+          if (res.ok) {
+            remindersPushed++;
+          } else if (phase === "advance") {
+            await neonSql`UPDATE reminders SET advance_notified_at = NULL WHERE id = ${row.id}::uuid`.catch(
+              () => {}
+            );
+          } else {
+            await neonSql`UPDATE reminders SET due_notified_at = NULL WHERE id = ${row.id}::uuid`.catch(
+              () => {}
+            );
+          }
+        } catch {
+          if (phase === "advance") {
+            await neonSql`UPDATE reminders SET advance_notified_at = NULL WHERE id = ${row.id}::uuid`.catch(
+              () => {}
+            );
+          } else {
+            await neonSql`UPDATE reminders SET due_notified_at = NULL WHERE id = ${row.id}::uuid`.catch(
+              () => {}
+            );
+          }
+        }
+      }
+    };
+
+    await dispatchBatch("advance");
+    await dispatchBatch("due");
   }
 
   const [
     deletedNotes,
     deletedBookmarks,
     deletedTotps,
+    deletedReminders,
     deletedOtps,
     deletedSessions,
     deletedRateLimits,
@@ -572,6 +691,10 @@ export async function cleanupExpiredRecords(
       .delete(totpEntries)
       .where(totpCond)
       .returning({ id: totpEntries.id }),
+    db
+      .delete(reminders)
+      .where(reminderCond)
+      .returning({ id: reminders.id }),
     db
       .delete(otpChallenges)
       .where(sql`${otpChallenges.expiresAt} <= now()`)
@@ -594,6 +717,8 @@ export async function cleanupExpiredRecords(
     notesDeleted: deletedNotes.length,
     bookmarksDeleted: deletedBookmarks.length,
     totpDeleted: deletedTotps.length,
+    remindersDeleted: deletedReminders.length,
+    remindersPushed,
     filesDeleted,
     usersFinalized,
     recoveredLeases,

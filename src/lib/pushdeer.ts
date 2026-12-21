@@ -148,3 +148,37 @@ export async function sendSuspiciousLoginAlertViaPushDeer(
 
   return sendPushDeerMessage(pushkey, title, body, opts);
 }
+
+export async function sendReminderAlertViaPushDeer(
+  pushkey: string,
+  params: {
+    title: string;
+    phase: "advance" | "due";
+    eventTimeText?: string;
+    advanceLabel?: string | null;
+    repeatLabel?: string | null;
+  },
+  opts?: { fetchImpl?: typeof fetch; endpointOverride?: string }
+): Promise<PushDeerResult> {
+  const safeTitle = (params.title || "未命名提醒事项").trim().slice(0, 120);
+  const heading =
+    params.phase === "advance"
+      ? `⏰ xHome 提前提醒：${safeTitle}`
+      : `🔔 xHome 到点提醒：${safeTitle}`;
+
+  const lines = [
+    params.phase === "advance"
+      ? `### ⏰ 提醒事项 · 提前通知${params.advanceLabel ? `（${params.advanceLabel}）` : ""}`
+      : `### 🔔 提醒事项 · 到点通知`,
+    `- 事项：**${safeTitle}**`,
+  ];
+  if (params.eventTimeText) {
+    lines.push(`- 计划时间：\`${params.eventTimeText}\``);
+  }
+  if (params.repeatLabel) {
+    lines.push(`- 重复规则：${params.repeatLabel}`);
+  }
+  lines.push(`- 提示：完成后可在 xHome 首页或提醒事项页点击「完成」关闭或进入下一周期。`);
+
+  return sendPushDeerMessage(pushkey, heading, lines.join("\n"), opts);
+}

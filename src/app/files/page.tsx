@@ -20,6 +20,7 @@ import {
   UploadCloud,
 } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
+import { useConfirm } from "@/components/providers/ConfirmProvider";
 import { useToast } from "@/components/providers/ToastProvider";
 import { useVault } from "@/components/providers/VaultProvider";
 import { IosModal } from "@/components/ui/IosModal";
@@ -47,6 +48,7 @@ import {
 export default function FilesPage() {
   const { user, dek, isUnlocked } = useVault();
   const { showToast } = useToast();
+  const { confirm } = useConfirm();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [files, setFiles] = useState<DecryptedFile[]>([]);
@@ -258,13 +260,13 @@ export default function FilesPage() {
   };
 
   const handleDelete = async (f: DecryptedFile) => {
-    if (
-      !window.confirm(
-        `确定永久删除「${f.data.originalName}」吗？这将同步从 GitHub 仓库移除加密备份文件。`
-      )
-    ) {
-      return;
-    }
+    const ok = await confirm({
+      title: "删除加密备份文件",
+      itemName: f.data.originalName,
+      description: "将同步从数据库与 GitHub 仓库永久移除该加密压缩包，无法恢复。",
+      confirmText: "永久删除",
+    });
+    if (!ok) return;
     try {
       await deleteFileRecord(f.id);
       setFiles((prev) => prev.filter((x) => x.id !== f.id));

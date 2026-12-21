@@ -6,6 +6,7 @@ import {
   bookmarks,
   files,
   notes,
+  reminders,
   systemConfig,
   totpEntries,
   users,
@@ -56,62 +57,82 @@ export const POST = withEncryptedApi(
     if (data.action === "overview") {
       const cfg = await getSystemPublicConfig();
 
-      const [allUsers, noteStats, bookmarkStats, totpStats, fileStats] =
-        await Promise.all([
-          db.select().from(users).orderBy(desc(users.createdAt)),
-          db
-            .select({
-              userId: notes.userId,
-              cnt: sql<number>`count(*)::int`,
-            })
-            .from(notes)
-            .where(or(isNull(notes.expiresAt), sql`${notes.expiresAt} > now()`))
-            .groupBy(notes.userId),
-          db
-            .select({
-              userId: bookmarks.userId,
-              cnt: sql<number>`count(*)::int`,
-            })
-            .from(bookmarks)
-            .where(
-              or(
-                isNull(bookmarks.expiresAt),
-                sql`${bookmarks.expiresAt} > now()`
-              )
+      const [
+        allUsers,
+        noteStats,
+        bookmarkStats,
+        totpStats,
+        reminderStats,
+        fileStats,
+      ] = await Promise.all([
+        db.select().from(users).orderBy(desc(users.createdAt)),
+        db
+          .select({
+            userId: notes.userId,
+            cnt: sql<number>`count(*)::int`,
+          })
+          .from(notes)
+          .where(or(isNull(notes.expiresAt), sql`${notes.expiresAt} > now()`))
+          .groupBy(notes.userId),
+        db
+          .select({
+            userId: bookmarks.userId,
+            cnt: sql<number>`count(*)::int`,
+          })
+          .from(bookmarks)
+          .where(
+            or(
+              isNull(bookmarks.expiresAt),
+              sql`${bookmarks.expiresAt} > now()`
             )
-            .groupBy(bookmarks.userId),
-          db
-            .select({
-              userId: totpEntries.userId,
-              cnt: sql<number>`count(*)::int`,
-            })
-            .from(totpEntries)
-            .where(
-              or(
-                isNull(totpEntries.expiresAt),
-                sql`${totpEntries.expiresAt} > now()`
-              )
+          )
+          .groupBy(bookmarks.userId),
+        db
+          .select({
+            userId: totpEntries.userId,
+            cnt: sql<number>`count(*)::int`,
+          })
+          .from(totpEntries)
+          .where(
+            or(
+              isNull(totpEntries.expiresAt),
+              sql`${totpEntries.expiresAt} > now()`
             )
-            .groupBy(totpEntries.userId),
-          db
-            .select({
-              userId: files.userId,
-              cnt: sql<number>`count(*)::int`,
-              totalSize: sql<number>`coalesce(sum(${files.fileSize}), 0)::bigint`,
-            })
-            .from(files)
-            .where(
-              and(
-                isNull(files.deletingAt),
-                or(isNull(files.expiresAt), sql`${files.expiresAt} > now()`)
-              )
+          )
+          .groupBy(totpEntries.userId),
+        db
+          .select({
+            userId: reminders.userId,
+            cnt: sql<number>`count(*)::int`,
+          })
+          .from(reminders)
+          .where(
+            or(
+              isNull(reminders.expiresAt),
+              sql`${reminders.expiresAt} > now()`
             )
-            .groupBy(files.userId),
-        ]);
+          )
+          .groupBy(reminders.userId),
+        db
+          .select({
+            userId: files.userId,
+            cnt: sql<number>`count(*)::int`,
+            totalSize: sql<number>`coalesce(sum(${files.fileSize}), 0)::bigint`,
+          })
+          .from(files)
+          .where(
+            and(
+              isNull(files.deletingAt),
+              or(isNull(files.expiresAt), sql`${files.expiresAt} > now()`)
+            )
+          )
+          .groupBy(files.userId),
+      ]);
 
       const noteMap = new Map(noteStats.map((r) => [r.userId, r.cnt]));
       const bmMap = new Map(bookmarkStats.map((r) => [r.userId, r.cnt]));
       const totpMap = new Map(totpStats.map((r) => [r.userId, r.cnt]));
+      const reminderMap = new Map(reminderStats.map((r) => [r.userId, r.cnt]));
       const fileMap = new Map(
         fileStats.map((r) => [
           r.userId,
@@ -131,6 +152,7 @@ export const POST = withEncryptedApi(
           noteCount: noteMap.get(u.id) || 0,
           bookmarkCount: bmMap.get(u.id) || 0,
           totpCount: totpMap.get(u.id) || 0,
+          reminderCount: reminderMap.get(u.id) || 0,
           fileCount: fileMap.get(u.id)?.cnt || 0,
           totalFileSize: fileMap.get(u.id)?.size || 0,
           createdAt: u.createdAt.toISOString(),
@@ -311,6 +333,7 @@ export const POST = withEncryptedApi(
         tx`DELETE FROM notes WHERE user_id = ${targetId}::uuid`,
         tx`DELETE FROM bookmarks WHERE user_id = ${targetId}::uuid`,
         tx`DELETE FROM totp_entries WHERE user_id = ${targetId}::uuid`,
+        tx`DELETE FROM reminders WHERE user_id = ${targetId}::uuid`,
       ]);
 
       const markedUsers = phase1Res[2] as Array<{ id: string }>;
@@ -386,52 +409,69 @@ export const POST = withEncryptedApi(
       throw new ApiError("目标用户不存在", 404);
     }
 
-    const [userNotes, userBookmarks, userTotps, userFiles] = await Promise.all([
-      db
-        .select()
-        .from(notes)
-        .where(
-          and(
-            eq(notes.userId, targetUser.id),
-            or(isNull(notes.expiresAt), sql`${notes.expiresAt} > now()`)
-          )
-        )
-        .orderBy(desc(notes.isPinned), desc(notes.updatedAt)),
-      db
-        .select()
-        .from(bookmarks)
-        .where(
-          and(
-            eq(bookmarks.userId, targetUser.id),
-            or(isNull(bookmarks.expiresAt), sql`${bookmarks.expiresAt} > now()`)
-          )
-        )
-        .orderBy(desc(bookmarks.isPinned), desc(bookmarks.updatedAt)),
-      db
-        .select()
-        .from(totpEntries)
-        .where(
-          and(
-            eq(totpEntries.userId, targetUser.id),
-            or(
-              isNull(totpEntries.expiresAt),
-              sql`${totpEntries.expiresAt} > now()`
+    const [userNotes, userBookmarks, userTotps, userReminders, userFiles] =
+      await Promise.all([
+        db
+          .select()
+          .from(notes)
+          .where(
+            and(
+              eq(notes.userId, targetUser.id),
+              or(isNull(notes.expiresAt), sql`${notes.expiresAt} > now()`)
             )
           )
-        )
-        .orderBy(desc(totpEntries.isPinned), desc(totpEntries.updatedAt)),
-      db
-        .select()
-        .from(files)
-        .where(
-          and(
-            eq(files.userId, targetUser.id),
-            isNull(files.deletingAt),
-            or(isNull(files.expiresAt), sql`${files.expiresAt} > now()`)
+          .orderBy(desc(notes.isPinned), desc(notes.updatedAt)),
+        db
+          .select()
+          .from(bookmarks)
+          .where(
+            and(
+              eq(bookmarks.userId, targetUser.id),
+              or(
+                isNull(bookmarks.expiresAt),
+                sql`${bookmarks.expiresAt} > now()`
+              )
+            )
           )
-        )
-        .orderBy(desc(files.isPinned), desc(files.updatedAt)),
-    ]);
+          .orderBy(desc(bookmarks.isPinned), desc(bookmarks.updatedAt)),
+        db
+          .select()
+          .from(totpEntries)
+          .where(
+            and(
+              eq(totpEntries.userId, targetUser.id),
+              or(
+                isNull(totpEntries.expiresAt),
+                sql`${totpEntries.expiresAt} > now()`
+              )
+            )
+          )
+          .orderBy(desc(totpEntries.isPinned), desc(totpEntries.updatedAt)),
+        db
+          .select()
+          .from(reminders)
+          .where(
+            and(
+              eq(reminders.userId, targetUser.id),
+              or(
+                isNull(reminders.expiresAt),
+                sql`${reminders.expiresAt} > now()`
+              )
+            )
+          )
+          .orderBy(desc(reminders.updatedAt)),
+        db
+          .select()
+          .from(files)
+          .where(
+            and(
+              eq(files.userId, targetUser.id),
+              isNull(files.deletingAt),
+              or(isNull(files.expiresAt), sql`${files.expiresAt} > now()`)
+            )
+          )
+          .orderBy(desc(files.isPinned), desc(files.updatedAt)),
+      ]);
 
     return {
       user: {
@@ -462,6 +502,25 @@ export const POST = withEncryptedApi(
       totps: userTotps.map((r) => ({
         id: r.id,
         isPinned: r.isPinned,
+        encryptedPayload: r.encryptedPayload,
+        iv: r.iv,
+        expiresAt: r.expiresAt ? r.expiresAt.toISOString() : null,
+        createdAt: r.createdAt.toISOString(),
+        updatedAt: r.updatedAt.toISOString(),
+      })),
+      reminders: userReminders.map((r) => ({
+        id: r.id,
+        isPinned: r.isPinned,
+        isCompleted: r.isCompleted,
+        nextTriggerAt: r.nextTriggerAt.toISOString(),
+        advanceTriggerAt: r.advanceTriggerAt
+          ? r.advanceTriggerAt.toISOString()
+          : null,
+        advanceNotifiedAt: r.advanceNotifiedAt
+          ? r.advanceNotifiedAt.toISOString()
+          : null,
+        dueNotifiedAt: r.dueNotifiedAt ? r.dueNotifiedAt.toISOString() : null,
+        completedAt: r.completedAt ? r.completedAt.toISOString() : null,
         encryptedPayload: r.encryptedPayload,
         iv: r.iv,
         expiresAt: r.expiresAt ? r.expiresAt.toISOString() : null,

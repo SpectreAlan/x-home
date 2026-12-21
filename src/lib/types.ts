@@ -1,10 +1,23 @@
 import type { TotpAlgorithm } from "./crypto/totp";
+import type { AdvanceUnit, RepeatType } from "./reminder-schedule";
+
+export interface NoteAttachmentRef {
+  fileId: string;
+  originalName: string;
+  mimeType: string;
+  originalSize: number;
+  fileSize: number;
+  chunkCount: number;
+  /** Auto-generated 12-char alphanumeric ZIP password (stored ONLY inside DEK-encrypted NotePayload) */
+  archivePassword: string;
+}
 
 export interface NotePayload {
   title: string;
   content: string;
   tags: string[];
   color?: "default" | "orange" | "blue" | "green" | "purple";
+  attachments?: NoteAttachmentRef[];
 }
 
 export interface BookmarkTotpConfig {
@@ -33,6 +46,25 @@ export interface TotpPayload {
   period: number;
   category: string;
   note: string;
+}
+
+export interface ReminderPayload {
+  title: string;
+  note: string;
+  category: string;
+  repeatType: RepeatType;
+  customRepeatDays?: number;
+  hour: number;
+  minute: number;
+  timezoneOffsetMinutes: number;
+  anchorDay?: number;
+  anchorMonth?: number;
+  lunarMonth?: number;
+  lunarDay?: number;
+  lunarIsLeapMonth?: boolean;
+  advanceEnabled: boolean;
+  advanceValue?: number;
+  advanceUnit?: AdvanceUnit;
 }
 
 export interface FilePayload {
@@ -75,6 +107,21 @@ export interface DecryptedTotp {
   data: TotpPayload;
 }
 
+export interface DecryptedReminder {
+  id: string;
+  isPinned: boolean;
+  isCompleted: boolean;
+  nextTriggerAt: string;
+  advanceTriggerAt: string | null;
+  advanceNotifiedAt: string | null;
+  dueNotifiedAt: string | null;
+  completedAt: string | null;
+  expiresAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  data: ReminderPayload;
+}
+
 export interface DecryptedFile {
   id: string;
   isPinned: boolean;
@@ -99,6 +146,15 @@ export interface EncryptedRecordDto {
 export interface EncryptedFileDto extends EncryptedRecordDto {
   fileSize: number;
   chunkCount: number;
+}
+
+export interface EncryptedReminderDto extends EncryptedRecordDto {
+  isCompleted: boolean;
+  nextTriggerAt: string;
+  advanceTriggerAt: string | null;
+  advanceNotifiedAt: string | null;
+  dueNotifiedAt: string | null;
+  completedAt: string | null;
 }
 
 export interface UserProfile {
@@ -127,6 +183,7 @@ export interface AdminUserSummary {
   noteCount: number;
   bookmarkCount: number;
   totpCount: number;
+  reminderCount: number;
   fileCount: number;
   totalFileSize: number;
   createdAt: string;

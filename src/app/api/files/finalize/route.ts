@@ -17,6 +17,7 @@ const V2_IV_REGEX = /^v2:[A-Za-z0-9+/]{16}$/;
 
 const schema = z.object({
   fileId: z.string().uuid(),
+  noteId: z.string().uuid().optional(),
   targetUserId: z.string().uuid().optional(),
   isPinned: z.boolean().default(false),
   encryptedPayload: z.string().min(1).max(MAX_ENCRYPTED_METADATA_LEN),
@@ -140,6 +141,7 @@ export const POST = withEncryptedApi(
     // 2. Atomically re-check user status + file count quota, insert `files`, and consume claimed chunks
     const neonSql = getNeonSql();
     const chunksJson = JSON.stringify(verifiedChunks);
+    const noteId = data.noteId ? normalizeUuid(data.noteId) : null;
     const expiresIso = data.expiresAt
       ? new Date(data.expiresAt).toISOString()
       : null;
@@ -174,11 +176,11 @@ export const POST = withEncryptedApi(
           ),
           inserted_file AS (
             INSERT INTO files (
-              id, user_id, is_pinned, storage_chunks, file_size,
+              id, user_id, note_id, is_pinned, storage_chunks, file_size,
               encrypted_payload, iv, expires_at
             )
             SELECT
-              ${fileId}::uuid, ${ownerId}::uuid, ${data.isPinned}::boolean,
+              ${fileId}::uuid, ${ownerId}::uuid, ${noteId}::uuid, ${data.isPinned}::boolean,
               ${chunksJson}::jsonb, ${totalActualBytes}::bigint,
               ${data.encryptedPayload}::text, ${data.iv}::text, ${expiresIso}::timestamptz
             WHERE EXISTS (

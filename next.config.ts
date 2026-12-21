@@ -68,6 +68,13 @@ const nextConfig: NextConfig = {
             priority: 40,
             enforce: true,
           },
+          lunar: {
+            test: /[\\/]node_modules[\\/]lunar-javascript[\\/]/,
+            name: "lunar-vendor",
+            chunks: "all",
+            priority: 35,
+            enforce: true,
+          },
         };
       }
       config.plugins.push(
@@ -106,6 +113,7 @@ const nextConfig: NextConfig = {
             "static/chunks/vendors-*.js",
             "static/chunks/4bd1b696-*.js",
             "static/chunks/botid-sdk*.js",
+            "static/chunks/lunar-vendor*.js",
             "static/chunks/instrumentation-client*.js",
             "static/chunks/app/instrumentation-client*.js",
           ]

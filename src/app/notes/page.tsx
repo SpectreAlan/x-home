@@ -1,31 +1,58 @@
 "use client";
 
-import React, { Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import React, {
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useSearchParams } from "next/navigation";
-import { motion } from "framer-motion";
+import { AnimatePresence, motion } from "framer-motion";
 import {
   Copy,
+  Download,
+  Eye,
+  FileText,
+  Image as ImageIcon,
+  Loader2,
+  Paperclip,
   Pencil,
   Pin,
   Plus,
   Search,
   StickyNote,
   Trash2,
+  X,
 } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
+import { useConfirm } from "@/components/providers/ConfirmProvider";
 import { useToast } from "@/components/providers/ToastProvider";
 import { useVault } from "@/components/providers/VaultProvider";
 import { IosModal } from "@/components/ui/IosModal";
 import { IosSwitch } from "@/components/ui/IosSwitch";
 import { TtlBadge, TtlSelector } from "@/components/ui/TtlSelector";
 import { computeExpiresAt, type TtlPreset } from "@/lib/ttl";
-import type { DecryptedNote, NotePayload } from "@/lib/types";
+import type {
+  DecryptedNote,
+  NoteAttachmentRef,
+  NotePayload,
+} from "@/lib/types";
 import {
+  MAX_UPLOAD_SIZE_BYTES,
   createNote,
+  decryptNoteAttachmentBlob,
+  deleteFileRecord,
   deleteNote,
   fetchNotes,
+  formatFileSize,
+  triggerBrowserDownload,
   updateNote,
+  uploadNoteAttachment,
 } from "@/lib/vault-service";
+
+const MAX_ATTACHMENTS_PER_NOTE = 10;
 
 const COLOR_DOTS: { value: NotePayload["color"]; label: string; ring: string }[] = [
   { value: "default", label: "默认", ring: "bg-zinc-400" },
@@ -43,16 +70,44 @@ const ACCENT_BORDER: Record<string, string> = {
   purple: "border-l-4 border-l-[#AF52DE]",
 };
 
+interface PendingAttachment {
+  localId: string;
+  file: File;
+  previewUrl: string | null;
+}
+
+interface LightboxPreview {
+  url: string;
+  filename: string;
+  blob: Blob;
+}
+
+function isImageMime(mime: string, name: string): boolean {
+  if (mime?.startsWith("image/")) return true;
+  return /\.(png|jpe?g|gif|webp|bmp|avif|svg)$/i.test(name || "");
+}
+
+function makeScreenshotFilename(mimeType: string): string {
+  const now = new Date();
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+  const extRaw = (mimeType.split("/")[1] || "png").toLowerCase().replace(/[^a-z0-9]/g, "");
+  const ext = extRaw === "jpeg" ? "jpg" : extRaw || "png";
+  return `截图-${stamp}.${ext}`;
+}
+
 function NotesContent() {
   const searchParams = useSearchParams();
   const { user, dek, isUnlocked } = useVault();
   const { showToast } = useToast();
+  const { confirm } = useConfirm();
 
   const [notes, setNotes] = useState<DecryptedNote[]>([]);
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState("");
   const [selectedTag, setSelectedTag] = useState<string>("全部");
 
+  // Modal & form state
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<DecryptedNote | null>(null);
   const [title, setTitle] = useState("");
@@ -63,6 +118,55 @@ function NotesContent() {
   const [ttlPreset, setTtlPreset] = useState<TtlPreset>("permanent");
   const [customDate, setCustomDate] = useState("");
   const [saving, setSaving] = useState(false);
+  const [uploadStatus, setUploadStatus] = useState<string | null>(null);
+
+  // Attachment state inside editor modal
+  const [existingAttachments, setExistingAttachments] = useState<
+    NoteAttachmentRef[]
+  >([]);
+  const [removedAttachmentIds, setRemovedAttachmentIds] = useState<string[]>(
+    []
+  );
+  const [pendingAttachments, setPendingAttachments] = useState<
+    PendingAttachment[]
+  >([]);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Attachment decrypt / preview state on cards
+  const [busyAttachmentId, setBusyAttachmentId] = useState<string | null>(null);
+  const [lightbox, setLightbox] = useState<LightboxPreview | null>(null);
+
+  const revokePendingPreviews = useCallback((items: PendingAttachment[]) => {
+    items.forEach((item) => {
+      if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+    });
+  }, []);
+
+  const closeModal = useCallback(() => {
+    if (saving) return;
+    setPendingAttachments((prev) => {
+      revokePendingPreviews(prev);
+      return [];
+    });
+    setModalOpen(false);
+  }, [saving, revokePendingPreviews]);
+
+  const closeLightbox = useCallback(() => {
+    setLightbox((prev) => {
+      if (prev?.url) URL.revokeObjectURL(prev.url);
+      return null;
+    });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      // Cleanup any lingering object URLs on unmount
+      setPendingAttachments((prev) => {
+        revokePendingPreviews(prev);
+        return [];
+      });
+    };
+  }, [revokePendingPreviews]);
 
   const loadNotes = useCallback(async () => {
     if (!dek) return;
@@ -90,8 +194,15 @@ function NotesContent() {
     setIsPinned(false);
     setTtlPreset("permanent");
     setCustomDate("");
+    setExistingAttachments([]);
+    setRemovedAttachmentIds([]);
+    setPendingAttachments((prev) => {
+      revokePendingPreviews(prev);
+      return [];
+    });
+    setUploadStatus(null);
     setModalOpen(true);
-  }, []);
+  }, [revokePendingPreviews]);
 
   useEffect(() => {
     if (searchParams.get("new") === "1" && isUnlocked) {
@@ -106,6 +217,13 @@ function NotesContent() {
     setTagsText(note.data.tags.join(", "));
     setColor(note.data.color || "default");
     setIsPinned(note.isPinned);
+    setExistingAttachments(note.data.attachments || []);
+    setRemovedAttachmentIds([]);
+    setPendingAttachments((prev) => {
+      revokePendingPreviews(prev);
+      return [];
+    });
+    setUploadStatus(null);
     if (note.expiresAt) {
       setTtlPreset("custom");
       const localDt = new Date(
@@ -122,11 +240,109 @@ function NotesContent() {
     setModalOpen(true);
   };
 
+  const addFilesToPending = useCallback(
+    (incomingFiles: File[], source: "file" | "paste") => {
+      if (incomingFiles.length === 0) return;
+
+      const currentTotal =
+        existingAttachments.length + pendingAttachments.length;
+      const remainingSlots = MAX_ATTACHMENTS_PER_NOTE - currentTotal;
+      if (remainingSlots <= 0) {
+        showToast(
+          `单条便签最多添加 ${MAX_ATTACHMENTS_PER_NOTE} 个附件`,
+          "error"
+        );
+        return;
+      }
+
+      const validItems: PendingAttachment[] = [];
+      for (const file of incomingFiles.slice(0, remainingSlots)) {
+        if (file.size <= 0) {
+          showToast(`文件「${file.name}」为空，已跳过`, "error");
+          continue;
+        }
+        if (file.size > MAX_UPLOAD_SIZE_BYTES) {
+          showToast(`文件「${file.name}」超过 25 MB 上限`, "error");
+          continue;
+        }
+        const previewUrl = isImageMime(file.type, file.name)
+          ? URL.createObjectURL(file)
+          : null;
+        validItems.push({
+          localId: globalThis.crypto.randomUUID(),
+          file,
+          previewUrl,
+        });
+      }
+
+      if (validItems.length > 0) {
+        setPendingAttachments((prev) => [...prev, ...validItems]);
+        if (source === "paste") {
+          showToast(
+            `已粘贴 ${validItems.length} 张剪贴板截图，保存时将加密上传至 GitHub`,
+            "success"
+          );
+        }
+      }
+    },
+    [existingAttachments.length, pendingAttachments.length, showToast]
+  );
+
+  const handleContentPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+
+    const pastedImages: File[] = [];
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      if (item.kind === "file" && item.type.startsWith("image/")) {
+        const blob = item.getAsFile();
+        if (blob) {
+          const named = new File([blob], makeScreenshotFilename(blob.type), {
+            type: blob.type || "image/png",
+          });
+          pastedImages.push(named);
+        }
+      }
+    }
+
+    if (pastedImages.length > 0) {
+      e.preventDefault();
+      addFilesToPending(pastedImages, "paste");
+    }
+  };
+
+  const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const selected = Array.from(e.target.files || []);
+    addFilesToPending(selected, "file");
+    if (fileInputRef.current) {
+      fileInputRef.current.value = "";
+    }
+  };
+
+  const handleRemovePending = (localId: string) => {
+    setPendingAttachments((prev) => {
+      const target = prev.find((p) => p.localId === localId);
+      if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter((p) => p.localId !== localId);
+    });
+  };
+
+  const handleRemoveExisting = (fileId: string) => {
+    setExistingAttachments((prev) => prev.filter((a) => a.fileId !== fileId));
+    setRemovedAttachmentIds((prev) =>
+      prev.includes(fileId) ? prev : [...prev, fileId]
+    );
+  };
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!dek) return;
-    if (!title.trim() && !content.trim()) {
-      showToast("请填写便签标题或内容", "error");
+
+    const hasAttachments =
+      existingAttachments.length + pendingAttachments.length > 0;
+    if (!title.trim() && !content.trim() && !hasAttachments) {
+      showToast("请填写便签标题、内容或添加至少一个附件", "error");
       return;
     }
 
@@ -134,47 +350,95 @@ function NotesContent() {
       ttlPreset,
       customDate ? new Date(customDate).toISOString() : null
     );
-    if (ttlPreset === "custom" && (!expiresAt || new Date(expiresAt) <= new Date())) {
+    if (
+      ttlPreset === "custom" &&
+      (!expiresAt || new Date(expiresAt) <= new Date())
+    ) {
       showToast("自定义销毁时间必须晚于当前时间", "error");
       return;
     }
 
-    const payload: NotePayload = {
-      title: title.trim() || "未命名便签",
-      content: content.trim(),
-      tags: tagsText
-        .split(/[,，\s]+/)
-        .map((t) => t.trim())
-        .filter(Boolean),
-      color,
-    };
-
     setSaving(true);
+    const noteId = editing ? editing.id : globalThis.crypto.randomUUID();
+    const newlyUploadedRefs: NoteAttachmentRef[] = [];
+
     try {
+      // 1. Encrypt & upload all newly added files/screenshots to GitHub
+      for (let i = 0; i < pendingAttachments.length; i++) {
+        const pending = pendingAttachments[i];
+        setUploadStatus(
+          `正在加密上传附件 (${i + 1}/${pendingAttachments.length})：${pending.file.name}`
+        );
+        const ref = await uploadNoteAttachment({
+          dek,
+          file: pending.file,
+          noteId,
+          expiresAt,
+          ownerUserId: user?.id,
+          onStage: (stage, pct) => {
+            setUploadStatus(
+              `附件 ${i + 1}/${pendingAttachments.length}（${pct}%）：${stage}`
+            );
+          },
+        });
+        newlyUploadedRefs.push(ref);
+      }
+
+      setUploadStatus("正在加密保存便签内容...");
+      const finalAttachments = [...existingAttachments, ...newlyUploadedRefs];
+
+      const payload: NotePayload = {
+        title:
+          title.trim() ||
+          (finalAttachments.length > 0 ? finalAttachments[0].originalName : "未命名便签"),
+        content: content.trim(),
+        tags: tagsText
+          .split(/[,，\s]+/)
+          .map((t) => t.trim())
+          .filter(Boolean),
+        color,
+        attachments: finalAttachments.length > 0 ? finalAttachments : undefined,
+      };
+
       if (editing) {
         const updated = await updateNote(dek, editing.id, payload, {
           isPinned,
           expiresAt,
           ownerUserId: user?.id,
         });
+        // Purge removed old attachments from DB & GitHub in background
+        for (const removedId of removedAttachmentIds) {
+          deleteFileRecord(removedId).catch(() => {});
+        }
         setNotes((prev) =>
           prev.map((n) => (n.id === editing.id ? updated : n))
         );
-        showToast("便签已加密更新", "success");
+        showToast("便签及附件已加密更新", "success");
       } else {
         const created = await createNote(dek, payload, {
+          id: noteId,
           isPinned,
           expiresAt,
           ownerUserId: user?.id,
         });
         setNotes((prev) => [created, ...prev]);
-        showToast("便签已加密保存", "success");
+        showToast("便签及附件已加密保存", "success");
       }
+
+      setPendingAttachments((prev) => {
+        revokePendingPreviews(prev);
+        return [];
+      });
       setModalOpen(false);
     } catch (err) {
+      // Clean up any newly uploaded GitHub attachment files if note save failed
+      for (const orphan of newlyUploadedRefs) {
+        deleteFileRecord(orphan.fileId).catch(() => {});
+      }
       showToast(err instanceof Error ? err.message : "保存失败", "error");
     } finally {
       setSaving(false);
+      setUploadStatus(null);
     }
   };
 
@@ -197,13 +461,55 @@ function NotesContent() {
   };
 
   const handleDelete = async (note: DecryptedNote) => {
-    if (!window.confirm(`确定永久删除便签「${note.data.title}」吗？`)) return;
+    const attCount = note.data.attachments?.length || 0;
+    const ok = await confirm({
+      title: "删除便签",
+      itemName: note.data.title || "无标题便签",
+      description:
+        attCount > 0
+          ? `删除后该加密便签及所含 ${attCount} 个加密附件将同步从数据库与 GitHub 仓库永久移除，无法恢复。`
+          : "删除后该加密便签将永久移除，无法恢复。",
+      confirmText: "永久删除",
+    });
+    if (!ok) return;
     try {
       await deleteNote(note.id);
       setNotes((prev) => prev.filter((n) => n.id !== note.id));
-      showToast("便签已删除", "success");
+      showToast(
+        attCount > 0 ? "便签及 GitHub 附件已同步删除" : "便签已删除",
+        "success"
+      );
     } catch (err) {
       showToast(err instanceof Error ? err.message : "删除失败", "error");
+    }
+  };
+
+  const handlePreviewAttachment = async (att: NoteAttachmentRef) => {
+    setBusyAttachmentId(att.fileId);
+    try {
+      const { filename, blob } = await decryptNoteAttachmentBlob(att);
+      const url = URL.createObjectURL(blob);
+      setLightbox((prev) => {
+        if (prev?.url) URL.revokeObjectURL(prev.url);
+        return { url, filename, blob };
+      });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "解密预览失败", "error");
+    } finally {
+      setBusyAttachmentId(null);
+    }
+  };
+
+  const handleDownloadAttachment = async (att: NoteAttachmentRef) => {
+    setBusyAttachmentId(att.fileId);
+    try {
+      const { filename, blob } = await decryptNoteAttachmentBlob(att);
+      triggerBrowserDownload(blob, filename);
+      showToast(`已解密下载「${filename}」`, "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "解密下载失败", "error");
+    } finally {
+      setBusyAttachmentId(null);
     }
   };
 
@@ -224,7 +530,10 @@ function NotesContent() {
         return (
           n.data.title.toLowerCase().includes(q) ||
           n.data.content.toLowerCase().includes(q) ||
-          n.data.tags.some((t) => t.toLowerCase().includes(q))
+          n.data.tags.some((t) => t.toLowerCase().includes(q)) ||
+          (n.data.attachments || []).some((a) =>
+            a.originalName.toLowerCase().includes(q)
+          )
         );
       })
       .sort((a, b) => Number(b.isPinned) - Number(a.isPinned));
@@ -239,7 +548,7 @@ function NotesContent() {
               工作便签
             </h1>
             <p className="mt-0.5 text-xs text-[var(--ios-subtext)]">
-              所有内容本地 AES-256-GCM 加密后入库 · 共 {notes.length} 条
+              支持加密附件上传至 GitHub 与剪贴板直接粘贴截图 · 共 {notes.length} 条
             </p>
           </div>
           <button
@@ -260,7 +569,7 @@ function NotesContent() {
               aria-label="搜索便签"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="搜索便签标题、正文或标签..."
+              placeholder="搜索便签标题、正文、附件名或标签..."
               className="ios-input w-full rounded-2xl py-3 pl-10 pr-4 text-sm"
             />
           </div>
@@ -300,7 +609,7 @@ function NotesContent() {
               <StickyNote className="mb-3 h-10 w-10 text-[#FF9500]/60" />
               <p className="text-sm font-semibold">暂无便签记录</p>
               <p className="mt-1 text-xs text-[var(--ios-subtext)]">
-                点击右上角「新建便签」，随时安全记录工作备忘
+                点击右上角「新建便签」，支持粘贴截图与上传加密附件
               </p>
             </div>
           ) : (
@@ -324,104 +633,190 @@ function NotesContent() {
           )
         ) : (
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {filtered.map((note) => (
-              <motion.article
-                key={note.id}
-                layout
-                className={`ios-card flex flex-col justify-between rounded-[22px] p-4 ${
-                  ACCENT_BORDER[note.data.color || "default"] || ""
-                }`}
-              >
-                <div>
-                  <div className="flex items-start justify-between gap-2">
-                    <h3 className="line-clamp-1 text-[16px] font-bold">
-                      {note.data.title}
-                    </h3>
-                    <button
-                      type="button"
-                      onClick={() => handleTogglePin(note)}
-                      title={note.isPinned ? "取消常用置顶" : "置顶到常用区"}
-                      aria-label={note.isPinned ? "取消常用置顶" : "置顶到常用区"}
-                      className={`shrink-0 rounded-full p-1.5 transition ${
-                        note.isPinned
-                          ? "bg-[#FF9500]/15 text-[#FF9500]"
-                          : "text-[var(--ios-subtext)] hover:bg-zinc-500/12"
-                      }`}
-                    >
-                      <Pin className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-
-                  <p className="mt-2 line-clamp-5 whitespace-pre-wrap text-sm leading-relaxed text-[var(--ios-subtext)]">
-                    {note.data.content || "（空白便签）"}
-                  </p>
-
-                  <div className="mt-3 flex flex-wrap items-center gap-1.5">
-                    {note.data.tags.map((t) => (
-                      <span
-                        key={t}
-                        className="rounded-full bg-zinc-500/10 px-2 py-0.5 text-[11px] font-medium text-[var(--ios-subtext)]"
+            {filtered.map((note) => {
+              const attachments = note.data.attachments || [];
+              return (
+                <motion.article
+                  key={note.id}
+                  layout
+                  className={`ios-card flex flex-col justify-between rounded-[22px] p-4 ${
+                    ACCENT_BORDER[note.data.color || "default"] || ""
+                  }`}
+                >
+                  <div>
+                    <div className="flex items-start justify-between gap-2">
+                      <h3 className="line-clamp-1 text-[16px] font-bold">
+                        {note.data.title}
+                      </h3>
+                      <button
+                        type="button"
+                        onClick={() => handleTogglePin(note)}
+                        title={note.isPinned ? "取消常用置顶" : "置顶到常用区"}
+                        aria-label={note.isPinned ? "取消常用置顶" : "置顶到常用区"}
+                        className={`shrink-0 rounded-full p-1.5 transition ${
+                          note.isPinned
+                            ? "bg-[#FF9500]/15 text-[#FF9500]"
+                            : "text-[var(--ios-subtext)] hover:bg-zinc-500/12"
+                        }`}
                       >
-                        #{t}
-                      </span>
-                    ))}
-                    <TtlBadge expiresAt={note.expiresAt} />
-                  </div>
-                </div>
+                        <Pin className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
 
-                <div className="mt-4 flex items-center justify-between border-t border-[var(--ios-border)] pt-3">
-                  <span className="text-[11px] text-[var(--ios-subtext)]">
-                    {new Date(note.updatedAt).toLocaleString("zh-CN", {
-                      month: "2-digit",
-                      day: "2-digit",
-                      hour: "2-digit",
-                      minute: "2-digit",
-                    })}
-                  </span>
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        await navigator.clipboard.writeText(note.data.content);
-                        showToast("已复制便签内容", "success");
-                      }}
-                      className="rounded-lg p-1.5 text-[var(--ios-subtext)] transition hover:bg-zinc-500/12 hover:text-[var(--ios-text)]"
-                      title="复制内容"
-                      aria-label={`复制便签 ${note.data.title}`}
-                    >
-                      <Copy className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => openEditModal(note)}
-                      className="rounded-lg p-1.5 text-[var(--ios-subtext)] transition hover:bg-zinc-500/12 hover:text-[var(--ios-tint)]"
-                      title="编辑"
-                      aria-label={`编辑便签 ${note.data.title}`}
-                    >
-                      <Pencil className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDelete(note)}
-                      className="rounded-lg p-1.5 text-[var(--ios-subtext)] transition hover:bg-[#FF3B30]/12 hover:text-[#FF3B30]"
-                      title="删除"
-                      aria-label={`删除便签 ${note.data.title}`}
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
+                    {note.data.content ? (
+                      <p className="mt-2 line-clamp-5 whitespace-pre-wrap text-sm leading-relaxed text-[var(--ios-subtext)]">
+                        {note.data.content}
+                      </p>
+                    ) : attachments.length === 0 ? (
+                      <p className="mt-2 text-sm text-[var(--ios-subtext)]">
+                        （空白便签）
+                      </p>
+                    ) : null}
+
+                    {/* Encrypted Attachments List */}
+                    {attachments.length > 0 && (
+                      <div className="mt-3 space-y-1.5 rounded-2xl bg-zinc-500/8 p-2.5">
+                        <div className="flex items-center gap-1 px-1 text-[10px] font-semibold text-[var(--ios-subtext)]">
+                          <Paperclip className="h-3 w-3" />
+                          <span>加密附件（{attachments.length}）</span>
+                        </div>
+                        {attachments.map((att) => {
+                          const isImg = isImageMime(
+                            att.mimeType,
+                            att.originalName
+                          );
+                          const isBusy = busyAttachmentId === att.fileId;
+                          return (
+                            <div
+                              key={att.fileId}
+                              className="flex items-center justify-between gap-2 rounded-xl bg-white/70 px-2.5 py-1.5 text-xs dark:bg-zinc-900/60"
+                            >
+                              <div className="flex min-w-0 items-center gap-2">
+                                {isImg ? (
+                                  <ImageIcon className="h-3.5 w-3.5 shrink-0 text-[#0A84FF]" />
+                                ) : (
+                                  <FileText className="h-3.5 w-3.5 shrink-0 text-[#FF9500]" />
+                                )}
+                                <div className="min-w-0">
+                                  <p className="truncate text-[11px] font-medium">
+                                    {att.originalName}
+                                  </p>
+                                  <p className="text-[10px] text-[var(--ios-subtext)]">
+                                    {formatFileSize(att.originalSize)}
+                                  </p>
+                                </div>
+                              </div>
+
+                              <div className="flex shrink-0 items-center gap-1">
+                                {isImg && (
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() =>
+                                      void handlePreviewAttachment(att)
+                                    }
+                                    title="解密预览截图"
+                                    className="inline-flex items-center gap-0.5 rounded-lg bg-[#0A84FF]/12 px-2 py-1 text-[10px] font-semibold text-[#0A84FF] transition hover:bg-[#0A84FF]/20 disabled:opacity-50"
+                                  >
+                                    {isBusy ? (
+                                      <Loader2 className="h-3 w-3 animate-spin" />
+                                    ) : (
+                                      <Eye className="h-3 w-3" />
+                                    )}
+                                    预览
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() =>
+                                    void handleDownloadAttachment(att)
+                                  }
+                                  title="解密下载附件"
+                                  className="inline-flex items-center gap-0.5 rounded-lg bg-zinc-500/12 px-2 py-1 text-[10px] font-semibold text-[var(--ios-text)] transition hover:bg-zinc-500/20 disabled:opacity-50"
+                                >
+                                  {isBusy && !isImg ? (
+                                    <Loader2 className="h-3 w-3 animate-spin" />
+                                  ) : (
+                                    <Download className="h-3 w-3" />
+                                  )}
+                                  下载
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                      {note.data.tags.map((t) => (
+                        <span
+                          key={t}
+                          className="rounded-full bg-zinc-500/10 px-2 py-0.5 text-[11px] font-medium text-[var(--ios-subtext)]"
+                        >
+                          #{t}
+                        </span>
+                      ))}
+                      <TtlBadge expiresAt={note.expiresAt} />
+                    </div>
                   </div>
-                </div>
-              </motion.article>
-            ))}
+
+                  <div className="mt-4 flex items-center justify-between border-t border-[var(--ios-border)] pt-3">
+                    <span className="text-[11px] text-[var(--ios-subtext)]">
+                      {new Date(note.updatedAt).toLocaleString("zh-CN", {
+                        month: "2-digit",
+                        day: "2-digit",
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      })}
+                    </span>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await navigator.clipboard.writeText(note.data.content);
+                          showToast("已复制便签内容", "success");
+                        }}
+                        className="rounded-lg p-1.5 text-[var(--ios-subtext)] transition hover:bg-zinc-500/12 hover:text-[var(--ios-text)]"
+                        title="复制内容"
+                        aria-label={`复制便签 ${note.data.title}`}
+                      >
+                        <Copy className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openEditModal(note)}
+                        className="rounded-lg p-1.5 text-[var(--ios-subtext)] transition hover:bg-zinc-500/12 hover:text-[var(--ios-tint)]"
+                        title="编辑"
+                        aria-label={`编辑便签 ${note.data.title}`}
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDelete(note)}
+                        className="rounded-lg p-1.5 text-[var(--ios-subtext)] transition hover:bg-[#FF3B30]/12 hover:text-[#FF3B30]"
+                        title="删除"
+                        aria-label={`删除便签 ${note.data.title}`}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                </motion.article>
+              );
+            })}
           </div>
         )}
       </div>
 
+      {/* Create / Edit Note Modal */}
       <IosModal
         open={modalOpen}
-        onClose={() => setModalOpen(false)}
+        onClose={closeModal}
         title={editing ? "编辑便签" : "新建便签"}
-        subtitle="提交前将在本地使用你的个人密钥加密"
+        subtitle="正文用个人密钥本地加密，附件与截图经 AES-256 压缩加密后同步至 GitHub"
       >
         <form onSubmit={handleSave} className="space-y-4">
           <div>
@@ -443,21 +838,154 @@ function NotesContent() {
           </div>
 
           <div>
-            <label
-              htmlFor="note-content"
-              className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]"
-            >
-              内容
-            </label>
+            <div className="mb-1 flex items-center justify-between gap-2">
+              <label
+                htmlFor="note-content"
+                className="text-xs font-medium text-[var(--ios-subtext)]"
+              >
+                内容（支持直接 Ctrl+V / Cmd+V 粘贴剪贴板截图）
+              </label>
+            </div>
             <textarea
               id="note-content"
               name="content"
               rows={6}
               value={content}
               onChange={(e) => setContent(e.target.value)}
-              placeholder="随时记录工作便签、代码片段或临时信息..."
+              onPaste={handleContentPaste}
+              placeholder="随时记录工作便签、代码片段或临时信息，亦可直接在此粘贴剪贴板截图..."
               className="ios-input w-full resize-none rounded-2xl px-4 py-3 text-sm leading-relaxed"
             />
+          </div>
+
+          {/* Attachments & Pasted Screenshots Section */}
+          <div
+            onDragOver={(e) => e.preventDefault()}
+            onDrop={(e) => {
+              e.preventDefault();
+              const dropped = Array.from(e.dataTransfer.files || []);
+              addFilesToPending(dropped, "file");
+            }}
+            className="space-y-2.5 rounded-2xl border border-dashed border-[var(--ios-border)] bg-zinc-500/6 p-3.5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Paperclip className="h-4 w-4 text-[var(--ios-tint)]" />
+                <div>
+                  <span className="block text-xs font-semibold">
+                    加密附件与截图（
+                    {existingAttachments.length + pendingAttachments.length}/
+                    {MAX_ATTACHMENTS_PER_NOTE}）
+                  </span>
+                  <span className="block text-[11px] text-[var(--ios-subtext)]">
+                    支持拖拽文件、点击添加或在上方内容框粘贴截图（单文件 ≤25 MB）
+                  </span>
+                </div>
+              </div>
+
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                className="hidden"
+                onChange={handleFileInputChange}
+              />
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex items-center gap-1 rounded-xl bg-[var(--ios-tint)]/14 px-3 py-1.5 text-xs font-semibold text-[var(--ios-tint)] transition hover:bg-[var(--ios-tint)]/22 disabled:opacity-50"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                添加附件
+              </button>
+            </div>
+
+            {(existingAttachments.length > 0 ||
+              pendingAttachments.length > 0) && (
+              <div className="space-y-1.5 pt-1">
+                {existingAttachments.map((att) => {
+                  const isImg = isImageMime(att.mimeType, att.originalName);
+                  return (
+                    <div
+                      key={att.fileId}
+                      className="flex items-center justify-between gap-2 rounded-xl bg-[var(--ios-surface)] px-3 py-2 text-xs shadow-xs"
+                    >
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-zinc-500/10">
+                          {isImg ? (
+                            <ImageIcon className="h-4 w-4 text-[#0A84FF]" />
+                          ) : (
+                            <FileText className="h-4 w-4 text-[#FF9500]" />
+                          )}
+                        </span>
+                        <div className="min-w-0">
+                          <p className="truncate font-semibold">
+                            {att.originalName}
+                          </p>
+                          <p className="text-[10px] text-[var(--ios-subtext)]">
+                            {formatFileSize(att.originalSize)} · 已加密存至 GitHub
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() => handleRemoveExisting(att.fileId)}
+                        title="移除该附件"
+                        className="shrink-0 rounded-lg p-1.5 text-[var(--ios-subtext)] transition hover:bg-[#FF3B30]/12 hover:text-[#FF3B30]"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  );
+                })}
+
+                {pendingAttachments.map((p) => (
+                  <div
+                    key={p.localId}
+                    className="flex items-center justify-between gap-2 rounded-xl border border-[var(--ios-tint)]/25 bg-[var(--ios-surface)] px-3 py-2 text-xs shadow-xs"
+                  >
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      {p.previewUrl ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={p.previewUrl}
+                          alt={p.file.name}
+                          className="h-10 w-10 shrink-0 rounded-lg object-cover ring-1 ring-black/10"
+                        />
+                      ) : (
+                        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-[var(--ios-tint)]/12 text-[var(--ios-tint)]">
+                          <FileText className="h-4 w-4" />
+                        </span>
+                      )}
+                      <div className="min-w-0">
+                        <p className="truncate font-semibold">{p.file.name}</p>
+                        <p className="text-[10px] text-[var(--ios-tint)]">
+                          {formatFileSize(p.file.size)} · 保存时 AES-256 加密上传
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => handleRemovePending(p.localId)}
+                      title="取消该附件"
+                      className="shrink-0 rounded-lg p-1.5 text-[var(--ios-subtext)] transition hover:bg-[#FF3B30]/12 hover:text-[#FF3B30]"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {uploadStatus && (
+              <div className="flex items-center gap-2 rounded-xl bg-[var(--ios-tint)]/10 px-3 py-2 text-xs font-medium text-[var(--ios-tint)]">
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                <span className="truncate">{uploadStatus}</span>
+              </div>
+            )}
           </div>
 
           <div>
@@ -521,21 +1049,77 @@ function NotesContent() {
           <div className="flex gap-2.5 pt-2">
             <button
               type="button"
-              onClick={() => setModalOpen(false)}
-              className="flex-1 rounded-2xl bg-zinc-500/12 py-3 text-sm font-semibold transition hover:bg-zinc-500/20"
+              disabled={saving}
+              onClick={closeModal}
+              className="flex-1 rounded-2xl bg-zinc-500/12 py-3 text-sm font-semibold transition hover:bg-zinc-500/20 disabled:opacity-50"
             >
               取消
             </button>
             <button
               type="submit"
               disabled={saving}
-              className="ios-btn-primary flex-1 rounded-2xl py-3 text-sm font-semibold"
+              className="ios-btn-primary flex-1 rounded-2xl py-3 text-sm font-semibold disabled:opacity-50"
             >
-              {saving ? "加密保存中..." : "加密保存"}
+              {saving ? "加密上传保存中..." : "加密保存"}
             </button>
           </div>
         </form>
       </IosModal>
+
+      {/* iOS Fullscreen Decrypted Screenshot Lightbox */}
+      <AnimatePresence>
+        {lightbox && (
+          <div className="fixed inset-0 z-[75] flex items-center justify-center p-4">
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={closeLightbox}
+              className="absolute inset-0 bg-black/75 backdrop-blur-md"
+            />
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.95 }}
+              className="relative z-10 flex max-h-[90dvh] max-w-[92vw] flex-col overflow-hidden rounded-[24px] bg-[#1C1C1E]/95 shadow-2xl ring-1 ring-white/15"
+            >
+              <div className="flex items-center justify-between gap-4 border-b border-white/10 px-4 py-3 text-white">
+                <span className="truncate text-xs font-semibold">
+                  {lightbox.filename}
+                </span>
+                <div className="flex shrink-0 items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      triggerBrowserDownload(lightbox.blob, lightbox.filename)
+                    }
+                    className="inline-flex items-center gap-1 rounded-full bg-white/15 px-3 py-1 text-xs font-semibold text-white transition hover:bg-white/25"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    下载原图
+                  </button>
+                  <button
+                    type="button"
+                    onClick={closeLightbox}
+                    aria-label="关闭图片预览"
+                    className="rounded-full bg-white/15 p-1.5 text-white transition hover:bg-white/25"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+              <div className="flex items-center justify-center overflow-auto p-3">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={lightbox.url}
+                  alt={lightbox.filename}
+                  className="max-h-[78dvh] max-w-full rounded-xl object-contain"
+                />
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
     </AppShell>
   );
 }

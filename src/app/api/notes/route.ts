@@ -1,10 +1,15 @@
+import crypto from "node:crypto";
 import { and, desc, eq, isNull, or, sql } from "drizzle-orm";
 import { after } from "next/server";
 import { z } from "zod";
 import { getDb, getNeonSql } from "@/db";
-import { notes } from "@/db/schema";
+import { files, notes } from "@/db/schema";
 import { ApiError, withEncryptedApi } from "@/lib/api-wrapper";
 import { cleanupExpiredRecords } from "@/lib/cleanup";
+import {
+  drainClaimedOutboxTasks,
+  type ClaimedOutboxTask,
+} from "@/lib/github-storage";
 import { normalizeUuid } from "@/lib/uuid";
 
 export const dynamic = "force-dynamic";
@@ -232,6 +237,23 @@ export const POST = withEncryptedApi(
         throw new ApiError("便签不存在或已过期", 404);
       }
 
+      // Keep attached files' TTL synchronized with the parent note's expiration
+      if (data.expiresAt !== undefined) {
+        await db
+          .update(files)
+          .set({
+            expiresAt: data.expiresAt ? new Date(data.expiresAt) : null,
+            updatedAt: now,
+          })
+          .where(
+            and(
+              eq(files.userId, ownerId),
+              eq(files.noteId, normalizeUuid(data.id)),
+              isNull(files.deletingAt)
+            )
+          );
+      }
+
       return {
         item: {
           id: updated.id,
@@ -245,15 +267,76 @@ export const POST = withEncryptedApi(
       };
     }
 
-    const [deleted] = await db
-      .delete(notes)
-      .where(and(eq(notes.id, normalizeUuid(data.id)), eq(notes.userId, ownerId)))
-      .returning({ id: notes.id });
+    // action === "delete": atomically delete the note, delete any attached files,
+    // and enqueue all attached GitHub chunks into `pending_storage_deletions` in ONE transaction!
+    const noteId = normalizeUuid(data.id);
+    const claimToken = crypto.randomUUID();
+    const neonSql = getNeonSql();
 
-    if (!deleted) {
+    const delTxRes = await neonSql.transaction((tx) => [
+      tx`SELECT pg_advisory_xact_lock(hashtext(${`user-sec:${ownerId}`}))`,
+      tx`
+        WITH deleted_note AS (
+          DELETE FROM notes
+          WHERE id = ${noteId}::uuid AND user_id = ${ownerId}::uuid
+          RETURNING id
+        ),
+        deleted_attachments AS (
+          DELETE FROM files
+          WHERE note_id = ${noteId}::uuid
+            AND user_id = ${ownerId}::uuid
+            AND EXISTS (SELECT 1 FROM deleted_note)
+          RETURNING id, storage_chunks
+        ),
+        enqueued AS (
+          INSERT INTO pending_storage_deletions (
+            owner_user_id, storage_path, storage_sha, attempts,
+            claim_token, lease_expires_at, next_retry_at
+          )
+          SELECT
+            ${ownerId}::uuid,
+            elem->>'path',
+            elem->>'sha',
+            0,
+            ${claimToken}::text,
+            now() + interval '2 minutes',
+            now()
+          FROM deleted_attachments f,
+               jsonb_array_elements(f.storage_chunks) AS elem
+          WHERE elem->>'path' IS NOT NULL
+            AND elem->>'sha' IS NOT NULL
+            AND NOT EXISTS (
+              SELECT 1 FROM pending_storage_deletions p
+              WHERE p.storage_path = elem->>'path'
+            )
+          RETURNING id, storage_path, storage_sha
+        )
+        SELECT
+          (SELECT id FROM deleted_note LIMIT 1) AS deleted_id,
+          COALESCE(
+            (SELECT jsonb_agg(jsonb_build_object('id', id, 'storagePath', storage_path, 'storageSha', storage_sha)) FROM enqueued),
+            '[]'::jsonb
+          ) AS tasks
+      `,
+    ]);
+
+    const delSummary = (
+      delTxRes[1] as Array<{
+        deleted_id: string | null;
+        tasks: ClaimedOutboxTask[];
+      }>
+    )[0];
+
+    if (!delSummary?.deleted_id) {
       throw new ApiError("便签不存在或已被删除", 404);
     }
 
-    return { deletedId: deleted.id };
+    if (Array.isArray(delSummary.tasks) && delSummary.tasks.length > 0) {
+      await drainClaimedOutboxTasks(delSummary.tasks, claimToken, {
+        timeBudgetMs: 6_000,
+      });
+    }
+
+    return { deletedId: delSummary.deleted_id };
   }
 );

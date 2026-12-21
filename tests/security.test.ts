@@ -75,8 +75,18 @@ import {
 import {
   maskClientIp,
   sendPushDeerMessage,
+  sendReminderAlertViaPushDeer,
   sendSuspiciousLoginAlertViaPushDeer,
 } from "../src/lib/pushdeer";
+import {
+  computeAdvanceTriggerAt,
+  computeNextOccurrence,
+  expandReminderDaysInMonth,
+  formatAdvanceLabel,
+  formatRepeatLabel,
+  resolveLunarDateToGregorian,
+  wallClockToUtcDate,
+} from "../src/lib/reminder-schedule";
 import {
   checkIngressBurstLimit,
   getTrustedClientIp,
@@ -1635,6 +1645,213 @@ async function testTotpRfc6238AndOtpAuthAndAad() {
   );
 }
 
+async function testReminderSchedulingLunarRepeatAdvanceAndAad() {
+  const tzUtc8 = -480;
+
+  // 1. Non-repeating returns null on complete
+  const base = wallClockToUtcDate(2026, 1, 31, 9, 30, tzUtc8);
+  assert.equal(
+    computeNextOccurrence(base, {
+      repeatType: "none",
+      hour: 9,
+      minute: 30,
+      timezoneOffsetMinutes: tzUtc8,
+      advanceEnabled: false,
+    }),
+    null
+  );
+
+  // 2. Daily, Weekly, Custom Days
+  const nextDaily = computeNextOccurrence(base, {
+    repeatType: "daily",
+    hour: 9,
+    minute: 30,
+    timezoneOffsetMinutes: tzUtc8,
+    advanceEnabled: false,
+  });
+  assert.equal(
+    nextDaily?.toISOString(),
+    wallClockToUtcDate(2026, 2, 1, 9, 30, tzUtc8).toISOString()
+  );
+
+  const nextWeekly = computeNextOccurrence(base, {
+    repeatType: "weekly",
+    hour: 9,
+    minute: 30,
+    timezoneOffsetMinutes: tzUtc8,
+    advanceEnabled: false,
+  });
+  assert.equal(
+    nextWeekly?.toISOString(),
+    wallClockToUtcDate(2026, 2, 7, 9, 30, tzUtc8).toISOString()
+  );
+
+  const nextCustom = computeNextOccurrence(base, {
+    repeatType: "custom_days",
+    customRepeatDays: 5,
+    hour: 9,
+    minute: 30,
+    timezoneOffsetMinutes: tzUtc8,
+    advanceEnabled: false,
+  });
+  assert.equal(
+    nextCustom?.toISOString(),
+    wallClockToUtcDate(2026, 2, 5, 9, 30, tzUtc8).toISOString()
+  );
+
+  // 3. Monthly clamping (Jan 31 -> Feb 28 -> Mar 31 using anchorDay=31)
+  const monthlyCfg = {
+    repeatType: "monthly" as const,
+    anchorDay: 31,
+    hour: 9,
+    minute: 30,
+    timezoneOffsetMinutes: tzUtc8,
+    advanceEnabled: false,
+  };
+  const febMonthly = computeNextOccurrence(base, monthlyCfg)!;
+  assert.equal(
+    febMonthly.toISOString(),
+    wallClockToUtcDate(2026, 2, 28, 9, 30, tzUtc8).toISOString()
+  );
+  const marMonthly = computeNextOccurrence(febMonthly, monthlyCfg)!;
+  assert.equal(
+    marMonthly.toISOString(),
+    wallClockToUtcDate(2026, 3, 31, 9, 30, tzUtc8).toISOString()
+  );
+
+  // 4. Yearly Gregorian + Yearly Lunar (Chinese New Year 2026-02-17 -> 2027-02-06, plus 腊月三十 minor-month clamp)
+  const cny2026 = wallClockToUtcDate(2026, 2, 17, 8, 0, tzUtc8);
+  const cny2027 = computeNextOccurrence(cny2026, {
+    repeatType: "yearly_lunar",
+    lunarMonth: 1,
+    lunarDay: 1,
+    lunarIsLeapMonth: false,
+    hour: 8,
+    minute: 0,
+    timezoneOffsetMinutes: tzUtc8,
+    advanceEnabled: false,
+  })!;
+  assert.equal(
+    cny2027.toISOString(),
+    wallClockToUtcDate(2027, 2, 6, 8, 0, tzUtc8).toISOString()
+  );
+  // 2027 lunar month 12 has 29 days -> 腊月三十 must clamp cleanly without throwing
+  const clampedLunar = resolveLunarDateToGregorian(2027, 12, 30, false);
+  assert.ok(clampedLunar.year >= 2028 && clampedLunar.month >= 1);
+
+  // 5. Advance reminders (minutes / hours / days)
+  const advMin = computeAdvanceTriggerAt(base, {
+    advanceEnabled: true,
+    advanceValue: 15,
+    advanceUnit: "minutes",
+  });
+  assert.equal(base.getTime() - advMin!.getTime(), 15 * 60_000);
+
+  const advHours = computeAdvanceTriggerAt(base, {
+    advanceEnabled: true,
+    advanceValue: 2,
+    advanceUnit: "hours",
+  });
+  assert.equal(base.getTime() - advHours!.getTime(), 2 * 3600_000);
+
+  const advDays = computeAdvanceTriggerAt(base, {
+    advanceEnabled: true,
+    advanceValue: 3,
+    advanceUnit: "days",
+  });
+  assert.equal(base.getTime() - advDays!.getTime(), 3 * 86_400_000);
+
+  assert.equal(
+    formatAdvanceLabel({
+      advanceEnabled: true,
+      advanceValue: 2,
+      advanceUnit: "days",
+    }),
+    "提前 2 天"
+  );
+  assert.equal(
+    formatRepeatLabel({
+      repeatType: "yearly_lunar",
+      lunarMonth: 8,
+      lunarDay: 15,
+      hour: 9,
+      minute: 0,
+      timezoneOffsetMinutes: tzUtc8,
+      advanceEnabled: false,
+    }),
+    "每年农历 八月十五"
+  );
+
+  // 6. Calendar month expansion for lunar yearly & weekly reminders
+  const lunarDaysFeb2027 = expandReminderDaysInMonth(
+    cny2026.toISOString(),
+    {
+      repeatType: "yearly_lunar",
+      lunarMonth: 1,
+      lunarDay: 1,
+      hour: 8,
+      minute: 0,
+      timezoneOffsetMinutes: tzUtc8,
+      advanceEnabled: false,
+    },
+    2027,
+    2,
+    tzUtc8
+  );
+  assert.deepEqual(lunarDaysFeb2027, [6]);
+
+  // 7. PushDeer reminder alert formatting (advance & due)
+  let captured = "";
+  const mockFetch: typeof fetch = async (_input, init) => {
+    captured = decodeURIComponent(String(init?.body || ""));
+    return new Response(JSON.stringify({ code: 0, content: { result: [] } }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+  const advPush = await sendReminderAlertViaPushDeer(
+    "PDU_TEST",
+    {
+      title: "交房租",
+      phase: "advance",
+      advanceLabel: "提前 1 天",
+      repeatLabel: "每月 1 日",
+      eventTimeText: "2026/02/01 09:00",
+    },
+    { fetchImpl: mockFetch }
+  );
+  assert.equal(advPush.ok, true);
+  assert.ok(captured.includes("提前提醒"));
+  assert.ok(captured.includes("交房租"));
+
+  // 8. v2 AAD record binding for `reminder` rejects cross-type replay to `note`
+  const dek = await importDEK(generateRawDEK());
+  const remId = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+  const enc = await encryptPayload(
+    dek,
+    { title: "交房租", repeatType: "monthly" },
+    { recordType: "reminder", userId: USER_A, recordId: remId }
+  );
+  const dec = await decryptPayload<{ title: string }>(
+    dek,
+    enc.ciphertext,
+    enc.iv,
+    { recordType: "reminder", userId: USER_A, recordId: remId }
+  );
+  assert.equal(dec.title, "交房租");
+  await assert.rejects(() =>
+    decryptPayload(dek, enc.ciphertext, enc.iv, {
+      recordType: "note",
+      userId: USER_A,
+      recordId: remId,
+    })
+  );
+
+  console.log(
+    "[PASS] 24. Reminders scheduling (daily/weekly/monthly/yearly/lunar/custom), advance alerts, calendar projection & v2 AAD"
+  );
+}
+
 async function main() {
   await testGitHubStoragePathValidation();
   await testProdAdminCredentialsGuard();
@@ -1659,7 +1876,8 @@ async function main() {
   await testEncryptedLockPasswordDoubleEnvelopeAndRotation();
   await testBotIdRoutesTrustedDeviceAndSuspiciousAlert();
   await testTotpRfc6238AndOtpAuthAndAad();
-  console.log("\nALL 23 SECURITY TEST SUITES PASSED!");
+  await testReminderSchedulingLunarRepeatAdvanceAndAad();
+  console.log("\nALL 24 SECURITY TEST SUITES PASSED!");
 }
 
 main().catch((err) => {

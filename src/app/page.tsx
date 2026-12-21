@@ -5,11 +5,14 @@ import Link from "next/link";
 import { motion } from "framer-motion";
 import {
   ArrowRight,
+  Bell,
+  Check,
   Copy,
   ExternalLink,
   FolderArchive,
   Globe,
   KeyRound,
+  Paperclip,
   Pin,
   Plus,
   RefreshCw,
@@ -23,16 +26,27 @@ import { useToast } from "@/components/providers/ToastProvider";
 import { useVault } from "@/components/providers/VaultProvider";
 import { TotpCodeDisplay } from "@/components/ui/TotpCodeDisplay";
 import { TtlBadge } from "@/components/ui/TtlSelector";
+import {
+  HomeCalendarWidget,
+  HomeTodayRemindersWidget,
+} from "@/components/widgets/HomeReminderWidgets";
+import {
+  formatReminderDateTime,
+  formatRepeatLabel,
+} from "@/lib/reminder-schedule";
 import type {
   DecryptedBookmark,
   DecryptedFile,
   DecryptedNote,
+  DecryptedReminder,
   DecryptedTotp,
 } from "@/lib/types";
 import {
+  completeReminder,
   fetchBookmarks,
   fetchFiles,
   fetchNotes,
+  fetchReminders,
   fetchTotpEntries,
   formatFileSize,
 } from "@/lib/vault-service";
@@ -44,23 +58,29 @@ export default function HomePage() {
   const [notes, setNotes] = useState<DecryptedNote[]>([]);
   const [bookmarks, setBookmarks] = useState<DecryptedBookmark[]>([]);
   const [totps, setTotps] = useState<DecryptedTotp[]>([]);
+  const [reminders, setReminders] = useState<DecryptedReminder[]>([]);
   const [files, setFiles] = useState<DecryptedFile[]>([]);
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState("");
+  const [completingReminderId, setCompletingReminderId] = useState<
+    string | null
+  >(null);
 
   const loadAll = useCallback(async () => {
     if (!dek) return;
     setLoading(true);
     try {
-      const [n, b, t, f] = await Promise.all([
+      const [n, b, t, r, f] = await Promise.all([
         fetchNotes(dek, user?.id),
         fetchBookmarks(dek, user?.id),
         fetchTotpEntries(dek, user?.id),
+        fetchReminders(dek, user?.id),
         fetchFiles(dek, user?.id),
       ]);
       setNotes(n);
       setBookmarks(b);
       setTotps(t);
+      setReminders(r);
       setFiles(f);
     } catch (err) {
       showToast(err instanceof Error ? err.message : "加载数据失败", "error");
@@ -74,6 +94,44 @@ export default function HomePage() {
       loadAll();
     }
   }, [isUnlocked, loadAll]);
+
+  useEffect(() => {
+    const onRemindersChanged = () => {
+      if (!isUnlocked || !dek) return;
+      fetchReminders(dek, user?.id)
+        .then(setReminders)
+        .catch(() => {});
+    };
+    window.addEventListener("xhome:reminders-changed", onRemindersChanged);
+    return () =>
+      window.removeEventListener("xhome:reminders-changed", onRemindersChanged);
+  }, [isUnlocked, dek, user?.id]);
+
+  const handleCompleteReminder = useCallback(
+    async (reminder: DecryptedReminder) => {
+      if (!dek) return;
+      setCompletingReminderId(reminder.id);
+      try {
+        const res = await completeReminder(dek, reminder, {
+          ownerUserId: user?.id,
+        });
+        setReminders((prev) =>
+          prev.map((x) => (x.id === reminder.id ? res.item : x))
+        );
+        showToast(
+          res.advancedToNextCycle
+            ? `已完成本轮，下次提醒：${formatReminderDateTime(res.item.nextTriggerAt)}`
+            : `已完成并关闭「${reminder.data.title}」`,
+          "success"
+        );
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "操作失败", "error");
+      } finally {
+        setCompletingReminderId(null);
+      }
+    },
+    [dek, user?.id, showToast]
+  );
 
   const copyText = async (text: string, label: string) => {
     try {
@@ -125,6 +183,19 @@ export default function HomePage() {
     [totps, q]
   );
 
+  const pinnedReminders = useMemo(
+    () =>
+      reminders.filter(
+        (r) =>
+          r.isPinned &&
+          !r.isCompleted &&
+          (!q ||
+            r.data.title.toLowerCase().includes(q) ||
+            r.data.note.toLowerCase().includes(q))
+      ),
+    [reminders, q]
+  );
+
   const pinnedFiles = useMemo(
     () =>
       files.filter(
@@ -160,19 +231,31 @@ export default function HomePage() {
           t.data.category.toLowerCase().includes(q) ||
           t.data.note.toLowerCase().includes(q)
       ),
+      reminders: reminders.filter(
+        (r) =>
+          r.data.title.toLowerCase().includes(q) ||
+          r.data.note.toLowerCase().includes(q) ||
+          r.data.category.toLowerCase().includes(q)
+      ),
       files: files.filter(
         (f) =>
           f.data.originalName.toLowerCase().includes(q) ||
           f.data.note.toLowerCase().includes(q)
       ),
     };
-  }, [notes, bookmarks, totps, files, q]);
+  }, [notes, bookmarks, totps, reminders, files, q]);
 
   const totalPinned =
     pinnedNotes.length +
     pinnedBookmarks.length +
     pinnedTotps.length +
+    pinnedReminders.length +
     pinnedFiles.length;
+
+  const activeRemindersCount = useMemo(
+    () => reminders.filter((r) => !r.isCompleted).length,
+    [reminders]
+  );
 
   const expiringCount = useMemo(() => {
     const soon = Date.now() + 24 * 60 * 60 * 1000;
@@ -182,9 +265,10 @@ export default function HomePage() {
       notes.filter((x) => isSoon(x.expiresAt)).length +
       bookmarks.filter((x) => isSoon(x.expiresAt)).length +
       totps.filter((x) => isSoon(x.expiresAt)).length +
+      reminders.filter((x) => isSoon(x.expiresAt)).length +
       files.filter((x) => isSoon(x.expiresAt)).length
     );
-  }, [notes, bookmarks, totps, files]);
+  }, [notes, bookmarks, totps, reminders, files]);
 
   return (
     <AppShell>
@@ -226,7 +310,7 @@ export default function HomePage() {
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="全局搜索已解密的便签、收藏网站、2FA 令牌、用户名或备份文件..."
+            placeholder="全局搜索已解密的便签、收藏网站、2FA 令牌、提醒事项或备份文件..."
             className="ios-input w-full rounded-2xl py-3.5 pl-11 pr-4 text-sm"
           />
         </div>
@@ -239,12 +323,14 @@ export default function HomePage() {
               {searchResults.notes.length +
                 searchResults.bookmarks.length +
                 searchResults.totps.length +
+                searchResults.reminders.length +
                 searchResults.files.length}{" "}
               项）
             </h2>
             {searchResults.notes.length +
               searchResults.bookmarks.length +
               searchResults.totps.length +
+              searchResults.reminders.length +
               searchResults.files.length ===
             0 ? (
               <div className="ios-card rounded-[22px] p-8 text-center text-sm text-[var(--ios-subtext)]">
@@ -352,6 +438,44 @@ export default function HomePage() {
                     />
                   </div>
                 ))}
+                {searchResults.reminders.map((r) => (
+                  <div key={r.id} className="ios-card rounded-[20px] p-4">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#FF3B30]">
+                        <Bell className="h-3.5 w-3.5" /> 提醒事项
+                      </span>
+                      <span className="text-[11px] text-[var(--ios-subtext)]">
+                        {r.isCompleted ? "已完成" : formatRepeatLabel(r.data)}
+                      </span>
+                    </div>
+                    <h3 className="mt-2 truncate font-semibold">
+                      {r.data.title}
+                    </h3>
+                    <p className="mt-0.5 font-mono text-xs text-[var(--ios-subtext)]">
+                      {formatReminderDateTime(r.nextTriggerAt)}
+                    </p>
+                    <div className="mt-3 flex items-center justify-between">
+                      {!r.isCompleted ? (
+                        <button
+                          type="button"
+                          disabled={completingReminderId === r.id}
+                          onClick={() => void handleCompleteReminder(r)}
+                          className="inline-flex items-center gap-1 rounded-full bg-[#34C759]/14 px-2.5 py-1 text-xs font-semibold text-[#248A3D] dark:text-[#30D158]"
+                        >
+                          <Check className="h-3 w-3" /> 完成
+                        </button>
+                      ) : (
+                        <span className="text-xs text-[#34C759]">已关闭</span>
+                      )}
+                      <Link
+                        href="/reminders"
+                        className="text-xs font-medium text-[var(--ios-tint)]"
+                      >
+                        查看详情
+                      </Link>
+                    </div>
+                  </div>
+                ))}
                 {searchResults.files.map((f) => (
                   <div key={f.id} className="ios-card rounded-[20px] p-4">
                     <div className="flex items-center justify-between gap-2">
@@ -381,6 +505,21 @@ export default function HomePage() {
           </section>
         ) : (
           <>
+            {/* Section 0: 日历小组件 + 当日待办事项小组件 */}
+            <section className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+              <HomeCalendarWidget
+                reminders={reminders}
+                completingId={completingReminderId}
+                onComplete={handleCompleteReminder}
+              />
+              <HomeTodayRemindersWidget
+                reminders={reminders}
+                loading={loading}
+                completingId={completingReminderId}
+                onComplete={handleCompleteReminder}
+              />
+            </section>
+
             {/* Section A: 常用区 (Pinned Bento Grid) */}
             <section className="space-y-3.5">
               <div className="flex items-center justify-between">
@@ -433,6 +572,13 @@ export default function HomePage() {
                         <p className="mt-1 line-clamp-3 whitespace-pre-wrap text-xs leading-relaxed text-[var(--ios-subtext)]">
                           {note.data.content}
                         </p>
+                        {note.data.attachments &&
+                          note.data.attachments.length > 0 && (
+                            <p className="mt-1.5 inline-flex items-center gap-1 rounded-full bg-zinc-500/10 px-2 py-0.5 text-[10px] font-medium text-[var(--ios-subtext)]">
+                              <Paperclip className="h-2.5 w-2.5" />
+                              {note.data.attachments.length} 个加密附件
+                            </p>
+                          )}
                       </div>
                       <div className="mt-3.5 flex items-center justify-between border-t border-[var(--ios-border)] pt-2.5">
                         <button
@@ -567,6 +713,48 @@ export default function HomePage() {
                     </motion.div>
                   ))}
 
+                  {pinnedReminders.map((r) => (
+                    <motion.div
+                      key={`r-${r.id}`}
+                      whileHover={{ y: -2 }}
+                      className="ios-card flex flex-col justify-between rounded-[22px] p-4"
+                    >
+                      <div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 rounded-full bg-[#FF3B30]/12 px-2.5 py-0.5 text-[11px] font-semibold text-[#FF3B30]">
+                            <Bell className="h-3 w-3" /> 置顶提醒
+                          </span>
+                          <TtlBadge expiresAt={r.expiresAt} />
+                        </div>
+                        <h3 className="mt-2.5 truncate text-[15px] font-semibold">
+                          {r.data.title}
+                        </h3>
+                        <p className="mt-1 font-mono text-xs text-[var(--ios-subtext)]">
+                          {formatReminderDateTime(r.nextTriggerAt)}
+                        </p>
+                        <p className="mt-0.5 text-[11px] text-[var(--ios-tint)]">
+                          {formatRepeatLabel(r.data)}
+                        </p>
+                      </div>
+                      <div className="mt-3.5 flex items-center justify-between border-t border-[var(--ios-border)] pt-2.5">
+                        <button
+                          type="button"
+                          disabled={completingReminderId === r.id}
+                          onClick={() => void handleCompleteReminder(r)}
+                          className="inline-flex items-center gap-1 rounded-full bg-[#34C759]/14 px-3 py-1 text-xs font-semibold text-[#248A3D] transition hover:bg-[#34C759]/25 dark:text-[#30D158]"
+                        >
+                          <Check className="h-3 w-3" /> 完成
+                        </button>
+                        <Link
+                          href="/reminders"
+                          className="text-xs font-medium text-[var(--ios-tint)]"
+                        >
+                          管理
+                        </Link>
+                      </div>
+                    </motion.div>
+                  ))}
+
                   {pinnedFiles.map((f) => (
                     <motion.div
                       key={`f-${f.id}`}
@@ -623,7 +811,7 @@ export default function HomePage() {
                 )}
               </div>
 
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
                 <Link
                   href="/notes"
                   className="ios-card group flex flex-col justify-between rounded-[24px] p-5 transition hover:scale-[1.01] active:scale-[0.99]"
@@ -687,6 +875,29 @@ export default function HomePage() {
                       <h3 className="text-base font-bold">2FA 令牌</h3>
                       <p className="text-xs text-[var(--ios-subtext)]">
                         App 独立动态验证码，二维码导入一键复制
+                      </p>
+                    </div>
+                    <ArrowRight className="h-4 w-4 text-[var(--ios-subtext)] transition group-hover:translate-x-0.5 group-hover:text-[var(--ios-tint)]" />
+                  </div>
+                </Link>
+
+                <Link
+                  href="/reminders"
+                  className="ios-card group flex flex-col justify-between rounded-[24px] p-5 transition hover:scale-[1.01] active:scale-[0.99]"
+                >
+                  <div className="flex items-center justify-between">
+                    <div className="flex h-12 w-12 items-center justify-center rounded-[16px] bg-gradient-to-br from-[#FF3B30] to-[#FF2D55] text-white shadow-md shadow-rose-500/25">
+                      <Bell className="h-6 w-6" />
+                    </div>
+                    <span className="text-2xl font-bold tabular-nums">
+                      {activeRemindersCount}
+                    </span>
+                  </div>
+                  <div className="mt-5 flex items-center justify-between">
+                    <div>
+                      <h3 className="text-base font-bold">提醒事项</h3>
+                      <p className="text-xs text-[var(--ios-subtext)]">
+                        公历/农历重复、提前提醒、响铃与 PushDeer
                       </p>
                     </div>
                     <ArrowRight className="h-4 w-4 text-[var(--ios-subtext)] transition group-hover:translate-x-0.5 group-hover:text-[var(--ios-tint)]" />

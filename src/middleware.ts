@@ -7,6 +7,7 @@ const PROTECTED_PREFIXES = [
   "/notes",
   "/bookmarks",
   "/totp",
+  "/reminders",
   "/files",
   "/settings",
   "/admin",

@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import "./globals.css";
+import { ConfirmProvider } from "@/components/providers/ConfirmProvider";
 import { ThemeProvider } from "@/components/providers/ThemeProvider";
 import { ToastProvider } from "@/components/providers/ToastProvider";
 import { VaultProvider } from "@/components/providers/VaultProvider";
@@ -42,7 +43,9 @@ export default function RootLayout({
         <AntiDebugGuard />
         <ThemeProvider>
           <ToastProvider>
-            <VaultProvider>{children}</VaultProvider>
+            <ConfirmProvider>
+              <VaultProvider>{children}</VaultProvider>
+            </ConfirmProvider>
           </ToastProvider>
         </ThemeProvider>
       </body>

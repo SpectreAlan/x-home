@@ -19,6 +19,7 @@ import {
   User,
 } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
+import { useConfirm } from "@/components/providers/ConfirmProvider";
 import { useToast } from "@/components/providers/ToastProvider";
 import { useVault } from "@/components/providers/VaultProvider";
 import { IosModal } from "@/components/ui/IosModal";
@@ -68,6 +69,7 @@ function getDomainInitial(url: string, title: string): string {
 export default function BookmarksPage() {
   const { user, dek, isUnlocked } = useVault();
   const { showToast } = useToast();
+  const { confirm } = useConfirm();
 
   const [bookmarks, setBookmarks] = useState<DecryptedBookmark[]>([]);
   const [loading, setLoading] = useState(true);
@@ -296,7 +298,15 @@ export default function BookmarksPage() {
   };
 
   const handleDelete = async (bm: DecryptedBookmark) => {
-    if (!window.confirm(`确定删除收藏网站「${bm.data.title}」吗？`)) return;
+    const ok = await confirm({
+      title: "删除收藏网站",
+      itemName: bm.data.title,
+      description: bm.data.totp?.secret
+        ? "删除后该网站的账号密码及绑定的 2FA 令牌密钥将一并永久移除，无法恢复。"
+        : "删除后该网站的账号与密码记录将永久移除，无法恢复。",
+      confirmText: "删除",
+    });
+    if (!ok) return;
     try {
       await deleteBookmark(bm.id);
       setBookmarks((prev) => prev.filter((b) => b.id !== bm.id));

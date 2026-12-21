@@ -18,7 +18,7 @@ export interface EncryptedBlob {
 }
 
 export interface RecordAadContext {
-  recordType: "note" | "bookmark" | "file" | "totp";
+  recordType: "note" | "bookmark" | "file" | "totp" | "reminder";
   userId: string;
   recordId: string;
 }

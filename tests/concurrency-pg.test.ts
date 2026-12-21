@@ -117,6 +117,7 @@ async function setupIsolatedSchema(sql: SqlClient, schemaName: string) {
     CREATE TABLE "${schemaName}".files (
       id uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
       user_id uuid NOT NULL REFERENCES "${schemaName}".users(id) ON DELETE CASCADE,
+      note_id uuid,
       is_pinned boolean DEFAULT false NOT NULL,
       storage_chunks jsonb NOT NULL,
       file_size bigint NOT NULL,

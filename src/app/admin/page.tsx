@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import {
+  Bell,
   Copy,
   Download,
   FolderArchive,
@@ -17,6 +18,7 @@ import {
   Eye,
 } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
+import { useConfirm } from "@/components/providers/ConfirmProvider";
 import { useToast } from "@/components/providers/ToastProvider";
 import { useVault } from "@/components/providers/VaultProvider";
 import { IosModal } from "@/components/ui/IosModal";
@@ -24,23 +26,31 @@ import { IosSwitch } from "@/components/ui/IosSwitch";
 import { TotpCodeDisplay } from "@/components/ui/TotpCodeDisplay";
 import { TtlBadge } from "@/components/ui/TtlSelector";
 import { securePost } from "@/lib/api-client";
+import {
+  formatReminderDateTime,
+  formatRepeatLabel,
+} from "@/lib/reminder-schedule";
 import type {
   AdminUserSummary,
   DecryptedBookmark,
   DecryptedFile,
   DecryptedNote,
+  DecryptedReminder,
   DecryptedTotp,
   EncryptedFileDto,
   EncryptedRecordDto,
+  EncryptedReminderDto,
 } from "@/lib/types";
 import {
   decryptBookmarksList,
   decryptFilesList,
   decryptNotesList,
+  decryptRemindersList,
   decryptTotpList,
   deleteBookmark,
   deleteFileRecord,
   deleteNote,
+  deleteReminder,
   deleteTotpEntry,
   downloadEncryptedFileZip,
   formatFileSize,
@@ -50,6 +60,7 @@ import {
 export default function AdminPage() {
   const { user, isUnlocked, unwrapTargetUserDek } = useVault();
   const { showToast } = useToast();
+  const { confirm } = useConfirm();
 
   const [loading, setLoading] = useState(true);
   const [registrationEnabled, setRegistrationEnabled] = useState(true);
@@ -62,13 +73,16 @@ export default function AdminPage() {
   );
   const [inspectLoading, setInspectLoading] = useState(false);
   const [inspectTab, setInspectTab] = useState<
-    "notes" | "bookmarks" | "totps" | "files"
+    "notes" | "bookmarks" | "totps" | "reminders" | "files"
   >("notes");
   const [targetNotes, setTargetNotes] = useState<DecryptedNote[]>([]);
   const [targetBookmarks, setTargetBookmarks] = useState<DecryptedBookmark[]>(
     []
   );
   const [targetTotps, setTargetTotps] = useState<DecryptedTotp[]>([]);
+  const [targetReminders, setTargetReminders] = useState<DecryptedReminder[]>(
+    []
+  );
   const [targetFiles, setTargetFiles] = useState<DecryptedFile[]>([]);
 
   // Delete confirmation modal
@@ -144,6 +158,7 @@ export default function AdminPage() {
     setTargetNotes([]);
     setTargetBookmarks([]);
     setTargetTotps([]);
+    setTargetReminders([]);
     setTargetFiles([]);
 
     try {
@@ -152,6 +167,7 @@ export default function AdminPage() {
         notes: EncryptedRecordDto[];
         bookmarks: EncryptedRecordDto[];
         totps: EncryptedRecordDto[];
+        reminders: EncryptedReminderDto[];
         files: EncryptedFileDto[];
       }>("/api/admin", {
         action: "user-vault",
@@ -159,15 +175,17 @@ export default function AdminPage() {
       });
 
       const targetDek = await unwrapTargetUserDek(res.user.dekWrappedAdmin);
-      const [n, b, t, f] = await Promise.all([
+      const [n, b, t, r, f] = await Promise.all([
         decryptNotesList(res.notes, targetDek, target.id),
         decryptBookmarksList(res.bookmarks, targetDek, target.id),
         decryptTotpList(res.totps || [], targetDek, target.id),
+        decryptRemindersList(res.reminders || [], targetDek, target.id),
         decryptFilesList(res.files, targetDek, target.id),
       ]);
       setTargetNotes(n);
       setTargetBookmarks(b);
       setTargetTotps(t);
+      setTargetReminders(r);
       setTargetFiles(f);
     } catch (err) {
       showToast(
@@ -207,7 +225,15 @@ export default function AdminPage() {
   };
 
   const handleAdminDeleteNote = async (id: string) => {
-    if (!inspectTarget || !window.confirm("确定删除该用户的这条便签？")) return;
+    if (!inspectTarget) return;
+    const target = targetNotes.find((n) => n.id === id);
+    const ok = await confirm({
+      title: "删除用户便签",
+      itemName: target?.data.title || "无标题便签",
+      description: `将永久删除用户「${inspectTarget.username}」的这条便签，无法恢复。`,
+      confirmText: "删除",
+    });
+    if (!ok) return;
     try {
       await deleteNote(id, inspectTarget.id);
       setTargetNotes((prev) => prev.filter((n) => n.id !== id));
@@ -225,8 +251,15 @@ export default function AdminPage() {
   };
 
   const handleAdminDeleteBookmark = async (id: string) => {
-    if (!inspectTarget || !window.confirm("确定删除该用户的这条网站收藏？"))
-      return;
+    if (!inspectTarget) return;
+    const target = targetBookmarks.find((b) => b.id === id);
+    const ok = await confirm({
+      title: "删除用户收藏网站",
+      itemName: target?.data.title,
+      description: `将永久删除用户「${inspectTarget.username}」的这条网站收藏及密码，无法恢复。`,
+      confirmText: "删除",
+    });
+    if (!ok) return;
     try {
       await deleteBookmark(id, inspectTarget.id);
       setTargetBookmarks((prev) => prev.filter((b) => b.id !== id));
@@ -244,8 +277,15 @@ export default function AdminPage() {
   };
 
   const handleAdminDeleteTotp = async (id: string) => {
-    if (!inspectTarget || !window.confirm("确定删除该用户的这个 2FA 令牌？"))
-      return;
+    if (!inspectTarget) return;
+    const target = targetTotps.find((t) => t.id === id);
+    const ok = await confirm({
+      title: "删除用户 2FA 令牌",
+      itemName: target?.data.issuer,
+      description: `将永久删除用户「${inspectTarget.username}」的这个 2FA 令牌密钥，无法恢复。`,
+      confirmText: "删除",
+    });
+    if (!ok) return;
     try {
       await deleteTotpEntry(id, inspectTarget.id);
       setTargetTotps((prev) => prev.filter((t) => t.id !== id));
@@ -262,15 +302,41 @@ export default function AdminPage() {
     }
   };
 
-  const handleAdminDeleteFile = async (f: DecryptedFile) => {
-    if (
-      !inspectTarget ||
-      !window.confirm(
-        `确定删除「${f.data.originalName}」并同步从 GitHub 仓库移除？`
-      )
-    ) {
-      return;
+  const handleAdminDeleteReminder = async (id: string) => {
+    if (!inspectTarget) return;
+    const target = targetReminders.find((r) => r.id === id);
+    const ok = await confirm({
+      title: "删除用户提醒事项",
+      itemName: target?.data.title,
+      description: `将永久删除用户「${inspectTarget.username}」的这条提醒事项，无法恢复。`,
+      confirmText: "删除",
+    });
+    if (!ok) return;
+    try {
+      await deleteReminder(id, inspectTarget.id);
+      setTargetReminders((prev) => prev.filter((r) => r.id !== id));
+      setUsersList((prev) =>
+        prev.map((u) =>
+          u.id === inspectTarget.id
+            ? { ...u, reminderCount: Math.max(0, (u.reminderCount ?? 0) - 1) }
+            : u
+        )
+      );
+      showToast("已删除提醒事项", "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "删除失败", "error");
     }
+  };
+
+  const handleAdminDeleteFile = async (f: DecryptedFile) => {
+    if (!inspectTarget) return;
+    const ok = await confirm({
+      title: "删除用户加密文件",
+      itemName: f.data.originalName,
+      description: `将永久删除用户「${inspectTarget.username}」的该文件，并同步从 GitHub 仓库移除。`,
+      confirmText: "永久删除",
+    });
+    if (!ok) return;
     try {
       await deleteFileRecord(f.id, inspectTarget.id);
       setTargetFiles((prev) => prev.filter((x) => x.id !== f.id));
@@ -384,6 +450,7 @@ export default function AdminPage() {
                       <span>便签 {u.noteCount}</span>
                       <span>网站 {u.bookmarkCount}</span>
                       <span>2FA {u.totpCount ?? 0}</span>
+                      <span>提醒 {u.reminderCount ?? 0}</span>
                       <span>
                         文件 {u.fileCount} ({formatFileSize(u.totalFileSize)})
                       </span>
@@ -448,7 +515,7 @@ export default function AdminPage() {
         maxWidthClass="max-w-3xl"
       >
         <div className="space-y-4">
-          <div className="grid grid-cols-4 gap-1.5 rounded-2xl bg-zinc-500/10 p-1">
+          <div className="grid grid-cols-5 gap-1.5 rounded-2xl bg-zinc-500/10 p-1">
             {(
               [
                 { key: "notes", label: `便签 (${targetNotes.length})`, icon: StickyNote },
@@ -461,6 +528,11 @@ export default function AdminPage() {
                   key: "totps",
                   label: `2FA (${targetTotps.length})`,
                   icon: ShieldCheck,
+                },
+                {
+                  key: "reminders",
+                  label: `提醒 (${targetReminders.length})`,
+                  icon: Bell,
                 },
                 {
                   key: "files",
@@ -617,6 +689,42 @@ export default function AdminPage() {
                 ))}
               </div>
             )
+          ) : inspectTab === "reminders" ? (
+            targetReminders.length === 0 ? (
+              <p className="py-10 text-center text-xs text-[var(--ios-subtext)]">
+                该用户暂无提醒事项
+              </p>
+            ) : (
+              <div className="space-y-2.5">
+                {targetReminders.map((r) => (
+                  <div
+                    key={r.id}
+                    className="flex items-start justify-between gap-2 rounded-2xl border border-[var(--ios-border)] bg-zinc-500/5 p-3.5"
+                  >
+                    <div className="min-w-0">
+                      <h4 className="text-sm font-bold">{r.data.title}</h4>
+                      <p className="mt-0.5 font-mono text-xs text-[var(--ios-subtext)]">
+                        {formatReminderDateTime(r.nextTriggerAt)} ·{" "}
+                        {formatRepeatLabel(r.data)}
+                        {r.isCompleted ? " · 已完成" : ""}
+                      </p>
+                      {r.data.note && (
+                        <p className="mt-1 text-xs text-[var(--ios-subtext)]">
+                          {r.data.note}
+                        </p>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleAdminDeleteReminder(r.id)}
+                      className="shrink-0 rounded-lg p-1.5 text-[#FF3B30] hover:bg-[#FF3B30]/12"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )
           ) : targetFiles.length === 0 ? (
             <p className="py-10 text-center text-xs text-[var(--ios-subtext)]">
               该用户暂无备份文件
@@ -689,7 +797,8 @@ export default function AdminPage() {
           <div className="rounded-2xl bg-[#FF3B30]/10 p-3.5 text-xs text-[#FF3B30]">
             即将永久删除用户 <strong>{deleteTarget?.username}</strong>，以及其名下的{" "}
             {deleteTarget?.noteCount} 条便签、{deleteTarget?.bookmarkCount} 个网站、
-            {deleteTarget?.totpCount ?? 0} 个 2FA 令牌和{" "}
+            {deleteTarget?.totpCount ?? 0} 个 2FA 令牌、
+            {deleteTarget?.reminderCount ?? 0} 条提醒事项和{" "}
             {deleteTarget?.fileCount} 个 GitHub 备份文件。
           </div>
           <div>

@@ -4,6 +4,7 @@ import React from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
+  Bell,
   FolderArchive,
   Globe,
   Home,
@@ -19,6 +20,7 @@ import {
 import { motion } from "framer-motion";
 import { useTheme } from "@/components/providers/ThemeProvider";
 import { useVault } from "@/components/providers/VaultProvider";
+import { ReminderWatcher } from "@/components/ui/ReminderWatcher";
 import { VaultLockOverlay } from "@/components/ui/VaultLockOverlay";
 
 const NAV_ITEMS = [
@@ -26,6 +28,7 @@ const NAV_ITEMS = [
   { href: "/notes", label: "便签", icon: StickyNote, color: "text-[#FF9500]" },
   { href: "/bookmarks", label: "网站", icon: Globe, color: "text-[#5856D6]" },
   { href: "/totp", label: "2FA", icon: ShieldCheck, color: "text-[#00B8B0]" },
+  { href: "/reminders", label: "提醒", icon: Bell, color: "text-[#FF3B30]" },
   { href: "/files", label: "文件", icon: FolderArchive, color: "text-[#34C759]" },
 ];
 
@@ -71,6 +74,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="min-h-dvh bg-[var(--ios-bg)] text-[var(--ios-text)]">
+      <ReminderWatcher />
       {/* Desktop Frosted Sidebar */}
       <aside className="ios-glass fixed inset-y-0 left-0 z-30 hidden w-[252px] flex-col justify-between border-r border-[var(--ios-border)] p-4 md:flex">
         <div>

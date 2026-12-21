@@ -1,0 +1,315 @@
+"use client";
+
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { AnimatePresence, motion } from "framer-motion";
+import { BellRing, CheckCircle2, Clock, Volume2, X } from "lucide-react";
+import { useToast } from "@/components/providers/ToastProvider";
+import { useVault } from "@/components/providers/VaultProvider";
+import {
+  formatAdvanceLabel,
+  formatReminderDateTime,
+  formatRepeatLabel,
+} from "@/lib/reminder-schedule";
+import { playReminderChime, primeReminderAudio } from "@/lib/reminder-sound";
+import type { DecryptedReminder } from "@/lib/types";
+import {
+  completeReminder,
+  fetchReminders,
+  triggerReminderPush,
+} from "@/lib/vault-service";
+
+interface ActiveAlert {
+  key: string;
+  phase: "advance" | "due";
+  reminder: DecryptedReminder;
+  triggeredAt: number;
+}
+
+export function ReminderWatcher() {
+  const { user, dek, isUnlocked } = useVault();
+  const { showToast } = useToast();
+
+  const remindersRef = useRef<DecryptedReminder[]>([]);
+  const firedKeysRef = useRef<Set<string>>(new Set());
+  const [alerts, setAlerts] = useState<ActiveAlert[]>([]);
+  const [completingId, setCompletingId] = useState<string | null>(null);
+
+  useEffect(() => {
+    primeReminderAudio();
+  }, []);
+
+  const refreshReminders = useCallback(async () => {
+    if (!isUnlocked || !dek || !user?.id) return;
+    try {
+      const list = await fetchReminders(dek, user.id);
+      remindersRef.current = list;
+    } catch {
+      // Quietly ignore transient network blips during background sync
+    }
+  }, [isUnlocked, dek, user?.id]);
+
+  useEffect(() => {
+    if (!isUnlocked || !dek || !user?.id) {
+      remindersRef.current = [];
+      setAlerts([]);
+      return;
+    }
+    void refreshReminders();
+
+    const onChanged = () => {
+      void refreshReminders();
+    };
+    window.addEventListener("xhome:reminders-changed", onChanged);
+    const syncTimer = window.setInterval(() => {
+      void refreshReminders();
+    }, 60_000);
+
+    return () => {
+      window.removeEventListener("xhome:reminders-changed", onChanged);
+      window.clearInterval(syncTimer);
+    };
+  }, [isUnlocked, dek, user?.id, refreshReminders]);
+
+  useEffect(() => {
+    if (!isUnlocked || !dek || !user?.id) return;
+
+    const checkDue = () => {
+      const now = Date.now();
+      const list = remindersRef.current;
+
+      for (const r of list) {
+        if (r.isCompleted) continue;
+
+        const dueMs = new Date(r.nextTriggerAt).getTime();
+        const advMs = r.advanceTriggerAt
+          ? new Date(r.advanceTriggerAt).getTime()
+          : null;
+
+        const triggerPhase = (phase: "advance" | "due") => {
+          const triggerIso =
+            phase === "advance"
+              ? r.advanceTriggerAt || r.nextTriggerAt
+              : r.nextTriggerAt;
+          const fireKey = `${r.id}:${triggerIso}:${phase}`;
+          if (firedKeysRef.current.has(fireKey)) return;
+          firedKeysRef.current.add(fireKey);
+
+          const advanceLabel = formatAdvanceLabel(r.data);
+          const repeatLabel = formatRepeatLabel(r.data);
+          const eventTimeText = formatReminderDateTime(r.nextTriggerAt);
+
+          // 1. Play crisp iOS Web Audio chime
+          void playReminderChime(phase);
+
+          // 2. Pop in-app iOS reminder banner + Toast
+          setAlerts((prev) => {
+            if (prev.some((a) => a.key === fireKey)) return prev;
+            return [
+              { key: fireKey, phase, reminder: r, triggeredAt: now },
+              ...prev.slice(0, 4),
+            ];
+          });
+
+          showToast(
+            phase === "advance"
+              ? `⏰ 提前提醒：${r.data.title}（${advanceLabel || "即将开始"}）`
+              : `🔔 到点提醒：${r.data.title}`,
+            "info"
+          );
+
+          // 3. Optional native browser Notification if granted
+          if (
+            typeof window !== "undefined" &&
+            "Notification" in window &&
+            Notification.permission === "granted"
+          ) {
+            try {
+              new Notification(
+                phase === "advance"
+                  ? `⏰ xHome 提前提醒：${r.data.title}`
+                  : `🔔 xHome 到点提醒：${r.data.title}`,
+                {
+                  body:
+                    phase === "advance"
+                      ? `${advanceLabel || "即将到点"} · 计划时间 ${eventTimeText}`
+                      : `计划时间 ${eventTimeText} · ${repeatLabel}`,
+                  icon: "/icon.svg",
+                  tag: fireKey,
+                }
+              );
+            } catch {
+              // Ignore browser Notification exceptions
+            }
+          }
+
+          // 4. Push via PushDeer (server atomically CAS-deduplicates across tabs & Cron)
+          void triggerReminderPush({
+            id: r.id,
+            phase,
+            title: r.data.title,
+            advanceLabel,
+            repeatLabel,
+            eventTimeText,
+          })
+            .then(() => {
+              // Update local copy so we don't re-check before next 60s sync
+              if (phase === "advance") {
+                r.advanceNotifiedAt = new Date().toISOString();
+              } else {
+                r.dueNotifiedAt = new Date().toISOString();
+              }
+            })
+            .catch(() => {});
+        };
+
+        // Check due phase first
+        if (!Number.isNaN(dueMs) && now >= dueMs && !r.dueNotifiedAt) {
+          triggerPhase("due");
+          continue;
+        }
+
+        // Check advance phase when due hasn't passed yet
+        if (
+          advMs !== null &&
+          !Number.isNaN(advMs) &&
+          now >= advMs &&
+          now < dueMs &&
+          !r.advanceNotifiedAt
+        ) {
+          triggerPhase("advance");
+        }
+      }
+    };
+
+    checkDue();
+    const timer = window.setInterval(checkDue, 5_000);
+    return () => window.clearInterval(timer);
+  }, [isUnlocked, dek, user?.id, showToast]);
+
+  const handleCompleteFromAlert = async (alert: ActiveAlert) => {
+    if (!dek || !user?.id) return;
+    setCompletingId(alert.reminder.id);
+    try {
+      const res = await completeReminder(dek, alert.reminder, {
+        ownerUserId: user.id,
+      });
+      setAlerts((prev) =>
+        prev.filter((a) => a.reminder.id !== alert.reminder.id)
+      );
+      showToast(
+        res.advancedToNextCycle
+          ? `已完成本轮，下次提醒：${formatReminderDateTime(res.item.nextTriggerAt)}`
+          : `已完成「${alert.reminder.data.title}」`,
+        "success"
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "操作失败", "error");
+    } finally {
+      setCompletingId(null);
+    }
+  };
+
+  if (alerts.length === 0) return null;
+
+  return (
+    <div
+      aria-live="assertive"
+      className="pointer-events-none fixed right-4 top-4 z-[60] flex w-[calc(100vw-2rem)] max-w-sm flex-col gap-2.5 sm:right-6 sm:top-6"
+    >
+      <AnimatePresence>
+        {alerts.map((alert) => {
+          const isAdvance = alert.phase === "advance";
+          const advLabel = formatAdvanceLabel(alert.reminder.data);
+          return (
+            <motion.div
+              key={alert.key}
+              initial={{ opacity: 0, y: -16, scale: 0.96 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: -12, scale: 0.96 }}
+              className="ios-glass pointer-events-auto rounded-[24px] border border-[var(--ios-border)] p-4 shadow-2xl shadow-black/20"
+            >
+              <div className="flex items-start gap-3">
+                <div
+                  className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl text-white shadow-sm ${
+                    isAdvance
+                      ? "bg-gradient-to-br from-[#FF9F0A] to-[#FF9500]"
+                      : "bg-gradient-to-br from-[#FF3B30] to-[#FF2D55]"
+                  }`}
+                >
+                  <BellRing className="h-5 w-5 animate-bounce" />
+                </div>
+
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span
+                      className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                        isAdvance
+                          ? "bg-[#FF9500]/15 text-[#FF9500]"
+                          : "bg-[#FF3B30]/15 text-[#FF3B30]"
+                      }`}
+                    >
+                      <Clock className="h-3 w-3" />
+                      {isAdvance
+                        ? `提前提醒${advLabel ? ` · ${advLabel}` : ""}`
+                        : "到点提醒"}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setAlerts((prev) =>
+                          prev.filter((x) => x.key !== alert.key)
+                        )
+                      }
+                      aria-label="关闭提醒横幅"
+                      className="rounded-full p-1 text-[var(--ios-subtext)] hover:bg-zinc-500/15"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+
+                  <h4 className="mt-1 truncate text-sm font-bold">
+                    {alert.reminder.data.title}
+                  </h4>
+                  <p className="mt-0.5 text-[11px] text-[var(--ios-subtext)]">
+                    计划时间：{formatReminderDateTime(alert.reminder.nextTriggerAt)}
+                    {" · "}
+                    {formatRepeatLabel(alert.reminder.data)}
+                  </p>
+                  {alert.reminder.data.note && (
+                    <p className="mt-1 line-clamp-2 text-[11px] text-[var(--ios-subtext)]">
+                      {alert.reminder.data.note}
+                    </p>
+                  )}
+
+                  <div className="mt-3 flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={completingId === alert.reminder.id}
+                      onClick={() => void handleCompleteFromAlert(alert)}
+                      className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#34C759] px-3 py-1.5 text-xs font-semibold text-white transition hover:opacity-90 disabled:opacity-50"
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      {completingId === alert.reminder.id
+                        ? "处理中..."
+                        : alert.reminder.data.repeatType === "none"
+                          ? "完成并关闭"
+                          : "完成进入下轮"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void playReminderChime(alert.phase)}
+                      title="重播响铃"
+                      className="rounded-xl bg-zinc-500/12 p-1.5 text-[var(--ios-text)] transition hover:bg-zinc-500/20"
+                    >
+                      <Volume2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </motion.div>
+          );
+        })}
+      </AnimatePresence>
+    </div>
+  );
+}

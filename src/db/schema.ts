@@ -191,6 +191,40 @@ export const totpEntries = pgTable(
   ]
 );
 
+export const reminders = pgTable(
+  "reminders",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    isPinned: boolean("is_pinned").default(false).notNull(),
+    isCompleted: boolean("is_completed").default(false).notNull(),
+    nextTriggerAt: timestamp("next_trigger_at", { withTimezone: true }).notNull(),
+    advanceTriggerAt: timestamp("advance_trigger_at", { withTimezone: true }),
+    advanceNotifiedAt: timestamp("advance_notified_at", { withTimezone: true }),
+    dueNotifiedAt: timestamp("due_notified_at", { withTimezone: true }),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+    encryptedPayload: text("encrypted_payload").notNull(),
+    iv: text("iv").notNull(),
+    /** Server-key encrypted short push metadata (v2:<kid>) so offline Cron can deliver PushDeer without DB plaintext */
+    pushTitleEnc: text("push_title_enc"),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("reminders_user_idx").on(table.userId),
+    index("reminders_next_trigger_idx").on(table.nextTriggerAt),
+    index("reminders_advance_trigger_idx").on(table.advanceTriggerAt),
+    index("reminders_expires_idx").on(table.expiresAt),
+  ]
+);
+
 export const files = pgTable(
   "files",
   {
@@ -198,6 +232,8 @@ export const files = pgTable(
     userId: uuid("user_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
+    /** Non-null when this encrypted GitHub file belongs to a Note as an attachment */
+    noteId: uuid("note_id"),
     isPinned: boolean("is_pinned").default(false).notNull(),
     storageChunks: jsonb("storage_chunks")
       .$type<StorageChunkRef[]>()
@@ -220,6 +256,7 @@ export const files = pgTable(
   },
   (table) => [
     index("files_user_idx").on(table.userId),
+    index("files_note_idx").on(table.noteId),
     index("files_expires_idx").on(table.expiresAt),
   ]
 );

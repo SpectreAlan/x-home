@@ -6,22 +6,34 @@ import {
   OPAQUE_ZIP_ENTRY_NAME,
   compressAndEncryptFile,
   decryptAndExtractFile,
+  generateArchivePassword,
 } from "./crypto/file-crypto";
 import {
   decryptPayload,
   encryptPayload,
   type RecordAadContext,
 } from "./crypto/vault";
+import {
+  computeAdvanceTriggerAt,
+  computeNextOccurrence,
+  formatAdvanceLabel,
+  formatReminderDateTime,
+  formatRepeatLabel,
+} from "./reminder-schedule";
 import type {
   BookmarkPayload,
   DecryptedBookmark,
   DecryptedFile,
   DecryptedNote,
+  DecryptedReminder,
   DecryptedTotp,
   EncryptedFileDto,
   EncryptedRecordDto,
+  EncryptedReminderDto,
   FilePayload,
+  NoteAttachmentRef,
   NotePayload,
+  ReminderPayload,
   TotpPayload,
 } from "./types";
 
@@ -165,6 +177,63 @@ export async function decryptTotpList(
   );
 }
 
+export async function decryptRemindersList(
+  rows: EncryptedReminderDto[],
+  dek: CryptoKey,
+  ownerUserId?: string
+): Promise<DecryptedReminder[]> {
+  return Promise.all(
+    rows.map(async (r) => {
+      try {
+        const data = await decryptPayload<ReminderPayload>(
+          dek,
+          r.encryptedPayload,
+          r.iv,
+          requireAad("reminder", ownerUserId, r.id)
+        );
+        return {
+          id: r.id,
+          isPinned: r.isPinned,
+          isCompleted: r.isCompleted,
+          nextTriggerAt: r.nextTriggerAt,
+          advanceTriggerAt: r.advanceTriggerAt,
+          advanceNotifiedAt: r.advanceNotifiedAt,
+          dueNotifiedAt: r.dueNotifiedAt,
+          completedAt: r.completedAt,
+          expiresAt: r.expiresAt,
+          createdAt: r.createdAt,
+          updatedAt: r.updatedAt,
+          data,
+        };
+      } catch {
+        return {
+          id: r.id,
+          isPinned: r.isPinned,
+          isCompleted: r.isCompleted,
+          nextTriggerAt: r.nextTriggerAt,
+          advanceTriggerAt: r.advanceTriggerAt,
+          advanceNotifiedAt: r.advanceNotifiedAt,
+          dueNotifiedAt: r.dueNotifiedAt,
+          completedAt: r.completedAt,
+          expiresAt: r.expiresAt,
+          createdAt: r.createdAt,
+          updatedAt: r.updatedAt,
+          data: {
+            title: "[解密失败]",
+            note: "",
+            category: "",
+            repeatType: "none",
+            hour: 9,
+            minute: 0,
+            timezoneOffsetMinutes: -480,
+            advanceEnabled: false,
+          },
+        };
+      }
+    })
+  );
+}
+
 export async function decryptFilesList(
   rows: EncryptedFileDto[],
   dek: CryptoKey,
@@ -230,13 +299,14 @@ export async function createNote(
   dek: CryptoKey,
   payload: NotePayload,
   opts: {
+    id?: string;
     isPinned: boolean;
     expiresAt: string | null;
     ownerUserId?: string;
     targetUserId?: string;
   }
 ): Promise<DecryptedNote> {
-  const id = globalThis.crypto.randomUUID();
+  const id = opts.id || globalThis.crypto.randomUUID();
   const aadUserId = opts.targetUserId || opts.ownerUserId;
   const enc = await encryptPayload(
     dek,
@@ -482,6 +552,198 @@ export async function deleteTotpEntry(id: string, targetUserId?: string) {
   await securePost("/api/totp", { action: "delete", id, targetUserId });
 }
 
+// ---- Reminders CRUD ----
+
+export function emitRemindersChanged() {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event("xhome:reminders-changed"));
+  }
+}
+
+function buildReminderPushMeta(
+  payload: ReminderPayload,
+  nextTriggerAtIso: string
+) {
+  return {
+    title: payload.title.slice(0, 120),
+    advanceLabel: formatAdvanceLabel(payload),
+    repeatLabel: formatRepeatLabel(payload),
+    eventTimeText: formatReminderDateTime(nextTriggerAtIso),
+  };
+}
+
+export async function fetchReminders(
+  dek: CryptoKey,
+  ownerUserId?: string,
+  targetUserId?: string
+): Promise<DecryptedReminder[]> {
+  const res = await securePost<{ items: EncryptedReminderDto[] }>(
+    "/api/reminders",
+    { action: "list", targetUserId }
+  );
+  return decryptRemindersList(res.items, dek, targetUserId || ownerUserId);
+}
+
+export async function createReminder(
+  dek: CryptoKey,
+  payload: ReminderPayload,
+  opts: {
+    nextTriggerAt: Date;
+    isPinned: boolean;
+    expiresAt: string | null;
+    ownerUserId?: string;
+    targetUserId?: string;
+  }
+): Promise<DecryptedReminder> {
+  const id = globalThis.crypto.randomUUID();
+  const aadUserId = opts.targetUserId || opts.ownerUserId;
+  const nextTriggerAtIso = opts.nextTriggerAt.toISOString();
+  const advDate = computeAdvanceTriggerAt(opts.nextTriggerAt, payload);
+  const enc = await encryptPayload(
+    dek,
+    payload,
+    requireAad("reminder", aadUserId, id)
+  );
+  const res = await securePost<{ item: EncryptedReminderDto }>(
+    "/api/reminders",
+    {
+      action: "create",
+      id,
+      targetUserId: opts.targetUserId,
+      isPinned: opts.isPinned,
+      nextTriggerAt: nextTriggerAtIso,
+      advanceTriggerAt: advDate ? advDate.toISOString() : null,
+      encryptedPayload: enc.ciphertext,
+      iv: enc.iv,
+      pushMeta: buildReminderPushMeta(payload, nextTriggerAtIso),
+      expiresAt: opts.expiresAt,
+    }
+  );
+  emitRemindersChanged();
+  return {
+    ...res.item,
+    data: payload,
+  };
+}
+
+export async function updateReminder(
+  dek: CryptoKey,
+  id: string,
+  payload: ReminderPayload,
+  opts: {
+    nextTriggerAt: Date;
+    isPinned: boolean;
+    isCompleted?: boolean;
+    resetNotifications?: boolean;
+    expiresAt: string | null;
+    ownerUserId?: string;
+    targetUserId?: string;
+  }
+): Promise<DecryptedReminder> {
+  const aadUserId = opts.targetUserId || opts.ownerUserId;
+  const nextTriggerAtIso = opts.nextTriggerAt.toISOString();
+  const advDate = computeAdvanceTriggerAt(opts.nextTriggerAt, payload);
+  const enc = await encryptPayload(
+    dek,
+    payload,
+    requireAad("reminder", aadUserId, id)
+  );
+  const res = await securePost<{ item: EncryptedReminderDto }>(
+    "/api/reminders",
+    {
+      action: "update",
+      id,
+      targetUserId: opts.targetUserId,
+      isPinned: opts.isPinned,
+      isCompleted: opts.isCompleted,
+      nextTriggerAt: nextTriggerAtIso,
+      advanceTriggerAt: advDate ? advDate.toISOString() : null,
+      resetNotifications: opts.resetNotifications,
+      encryptedPayload: enc.ciphertext,
+      iv: enc.iv,
+      pushMeta: buildReminderPushMeta(payload, nextTriggerAtIso),
+      expiresAt: opts.expiresAt,
+    }
+  );
+  emitRemindersChanged();
+  return {
+    ...res.item,
+    data: payload,
+  };
+}
+
+/**
+ * Completes a reminder:
+ * - Single (`repeatType === "none"`): marks closed/completed.
+ * - Repeating: advances to the next cycle (`nextTriggerAt` + recalculated `advanceTriggerAt`) and clears notification locks.
+ */
+export async function completeReminder(
+  dek: CryptoKey,
+  reminder: DecryptedReminder,
+  opts?: { ownerUserId?: string; targetUserId?: string }
+): Promise<{ item: DecryptedReminder; advancedToNextCycle: boolean }> {
+  const currentTrigger = new Date(reminder.nextTriggerAt);
+  const nextDate = computeNextOccurrence(currentTrigger, reminder.data);
+  const nextIso = nextDate ? nextDate.toISOString() : null;
+  const nextAdv = nextDate
+    ? computeAdvanceTriggerAt(nextDate, reminder.data)
+    : null;
+
+  const aadUserId = opts?.targetUserId || opts?.ownerUserId;
+  const enc = await encryptPayload(
+    dek,
+    reminder.data,
+    requireAad("reminder", aadUserId, reminder.id)
+  );
+
+  const res = await securePost<{
+    item: EncryptedReminderDto;
+    advancedToNextCycle: boolean;
+  }>("/api/reminders", {
+    action: "complete",
+    id: reminder.id,
+    targetUserId: opts?.targetUserId,
+    nextTriggerAt: nextIso,
+    advanceTriggerAt: nextAdv ? nextAdv.toISOString() : null,
+    encryptedPayload: enc.ciphertext,
+    iv: enc.iv,
+    pushMeta: nextIso
+      ? buildReminderPushMeta(reminder.data, nextIso)
+      : undefined,
+  });
+
+  emitRemindersChanged();
+  return {
+    item: {
+      ...res.item,
+      data: reminder.data,
+    },
+    advancedToNextCycle: res.advancedToNextCycle,
+  };
+}
+
+export async function triggerReminderPush(params: {
+  id: string;
+  phase: "advance" | "due";
+  title: string;
+  advanceLabel?: string | null;
+  repeatLabel?: string | null;
+  eventTimeText?: string | null;
+}): Promise<{ sent: boolean; alreadyNotified?: boolean }> {
+  return securePost<{ sent: boolean; alreadyNotified?: boolean }>(
+    "/api/reminders",
+    {
+      action: "trigger-push",
+      ...params,
+    }
+  );
+}
+
+export async function deleteReminder(id: string, targetUserId?: string) {
+  await securePost("/api/reminders", { action: "delete", id, targetUserId });
+  emitRemindersChanged();
+}
+
 // ---- Files CRUD (Client AES-256 ZIP + Chunked GitHub Upload) ----
 
 export async function fetchFiles(
@@ -504,6 +766,7 @@ export async function uploadEncryptedFile(params: {
   tags: string[];
   isPinned: boolean;
   expiresAt: string | null;
+  noteId?: string;
   ownerUserId?: string;
   targetUserId?: string;
   onStage?: (stage: string, percent: number) => void;
@@ -569,6 +832,7 @@ export async function uploadEncryptedFile(params: {
     "/api/files/finalize",
     {
       fileId,
+      noteId: params.noteId,
       targetUserId: params.targetUserId,
       isPinned: params.isPinned,
       encryptedPayload: enc.ciphertext,
@@ -632,6 +896,60 @@ export { OPAQUE_ZIP_ENTRY_NAME };
 
 export async function deleteFileRecord(id: string, targetUserId?: string) {
   await securePost("/api/files", { action: "delete", id, targetUserId });
+}
+
+export async function uploadNoteAttachment(params: {
+  dek: CryptoKey;
+  file: File;
+  noteId: string;
+  expiresAt: string | null;
+  ownerUserId?: string;
+  targetUserId?: string;
+  onStage?: (stage: string, percent: number) => void;
+}): Promise<NoteAttachmentRef> {
+  const archivePassword = generateArchivePassword();
+  const uploaded = await uploadEncryptedFile({
+    dek: params.dek,
+    file: params.file,
+    archivePassword,
+    note: "便签加密附件",
+    tags: ["便签附件"],
+    isPinned: false,
+    expiresAt: params.expiresAt,
+    noteId: params.noteId,
+    ownerUserId: params.ownerUserId,
+    targetUserId: params.targetUserId,
+    onStage: params.onStage,
+  });
+
+  return {
+    fileId: uploaded.id,
+    originalName: params.file.name,
+    mimeType: params.file.type || "application/octet-stream",
+    originalSize: params.file.size,
+    fileSize: uploaded.fileSize,
+    chunkCount: uploaded.chunkCount,
+    archivePassword,
+  };
+}
+
+export async function decryptNoteAttachmentBlob(
+  att: NoteAttachmentRef,
+  targetUserId?: string
+): Promise<{ filename: string; blob: Blob }> {
+  const extracted = await downloadAndDecryptFile({
+    fileId: att.fileId,
+    chunkCount: att.chunkCount,
+    archivePassword: att.archivePassword,
+    targetUserId,
+  });
+  const typedBlob = new Blob([extracted.blob], {
+    type: att.mimeType || extracted.blob.type || "application/octet-stream",
+  });
+  return {
+    filename: att.originalName || extracted.filename,
+    blob: typedBlob,
+  };
 }
 
 export async function downloadEncryptedFileZip(params: {

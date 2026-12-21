@@ -3,10 +3,14 @@ import dotenv from "dotenv";
 dotenv.config({ path: ".env.local" });
 dotenv.config();
 
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNotNull, isNull } from "drizzle-orm";
 import { getDb } from "./index";
-import { users } from "./schema";
-import { runServerKeyRotationEngine } from "@/lib/crypto/server-crypto";
+import { reminders, users } from "./schema";
+import {
+  canDecryptWithPrimaryKeyOnly,
+  reencryptWithActiveServerKey,
+  runServerKeyRotationEngine,
+} from "@/lib/crypto/server-crypto";
 
 const MAX_CONCURRENT_RETRY_PASSES = 3;
 
@@ -78,8 +82,33 @@ async function main() {
     { maxPasses: MAX_CONCURRENT_RETRY_PASSES }
   );
 
+  // Also rotate server-encrypted reminder offline push titles (`reminders.push_title_enc`)
+  const reminderRows = await db
+    .select({ id: reminders.id, pushTitleEnc: reminders.pushTitleEnc })
+    .from(reminders)
+    .where(isNotNull(reminders.pushTitleEnc));
+
+  let rotatedReminders = 0;
+  for (const row of reminderRows) {
+    if (!row.pushTitleEnc || canDecryptWithPrimaryKeyOnly(row.pushTitleEnc)) {
+      continue;
+    }
+    const nextEnc = reencryptWithActiveServerKey(row.pushTitleEnc);
+    const updated = await db
+      .update(reminders)
+      .set({ pushTitleEnc: nextEnc })
+      .where(
+        and(
+          eq(reminders.id, row.id),
+          eq(reminders.pushTitleEnc, row.pushTitleEnc)
+        )
+      )
+      .returning({ id: reminders.id });
+    if (updated.length > 0) rotatedReminders++;
+  }
+
   console.log(
-    `[rotate-server-key] VERIFIED 100% (${result.totalRows}/${result.totalRows} rows decryptable with ONLY kid="${result.primaryKid}", rotated=${result.rotatedCount}, passes=${result.passesUsed}). Safe to remove previous key after rolling deploy completes.`
+    `[rotate-server-key] VERIFIED 100% (${result.totalRows}/${result.totalRows} user rows + ${rotatedReminders}/${reminderRows.length} reminder push metadata decryptable with ONLY kid="${result.primaryKid}", rotatedUsers=${result.rotatedCount}, passes=${result.passesUsed}). Safe to remove previous key after rolling deploy completes.`
   );
 }
 

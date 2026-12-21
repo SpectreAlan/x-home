@@ -80,6 +80,7 @@ export const POST = withEncryptedApi(
         .where(
           and(
             eq(files.userId, ownerId),
+            isNull(files.noteId),
             isNull(files.deletingAt),
             or(isNull(files.expiresAt), sql`${files.expiresAt} > now()`)
           )

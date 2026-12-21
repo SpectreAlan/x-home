@@ -15,6 +15,7 @@ import {
   User,
 } from "lucide-react";
 import { useToast } from "@/components/providers/ToastProvider";
+import { XHomeLogo } from "@/components/ui/XHomeLogo";
 import { securePost } from "@/lib/api-client";
 import { generateArchivePassword } from "@/lib/crypto/file-crypto";
 import {
@@ -169,6 +170,9 @@ export default function RegisterPage() {
         className="ios-glass relative z-10 w-full max-w-[460px] rounded-[30px] p-7 shadow-2xl sm:p-8"
       >
         <div className="mb-5 text-center">
+          <div className="mb-3 flex justify-center">
+            <XHomeLogo size={56} />
+          </div>
           <h1 className="text-2xl font-bold tracking-tight">创建 xHome 空间</h1>
           <p className="mt-1 text-xs text-[var(--ios-subtext)]">
             个人密钥仅用于本地加解密，服务器永不保存你的密钥明文

@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { useToast } from "@/components/providers/ToastProvider";
 import { useVault } from "@/components/providers/VaultProvider";
+import { XHomeLogo } from "@/components/ui/XHomeLogo";
 
 export function VaultLockOverlay() {
   const {
@@ -125,8 +126,8 @@ export function VaultLockOverlay() {
         transition={{ duration: 0.42 }}
         className="ios-glass relative z-10 w-full max-w-[420px] rounded-[30px] p-7 shadow-2xl"
       >
-        <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-[18px] bg-gradient-to-br from-[#0A84FF] to-[#5856D6] text-white shadow-lg shadow-blue-500/25">
-          <Lock className="h-7 w-7" />
+        <div className="mb-4 flex justify-center">
+          <XHomeLogo size={60} showLockBadge />
         </div>
         <h1 className="text-center text-2xl font-bold tracking-tight">
           解锁 xHome 保险库

@@ -22,6 +22,7 @@ import { useTheme } from "@/components/providers/ThemeProvider";
 import { useVault } from "@/components/providers/VaultProvider";
 import { ReminderWatcher } from "@/components/ui/ReminderWatcher";
 import { VaultLockOverlay } from "@/components/ui/VaultLockOverlay";
+import { XHomeLogo, XHomeWordmark } from "@/components/ui/XHomeLogo";
 
 const NAV_ITEMS = [
   { href: "/", label: "首页", icon: Home, color: "text-[#007AFF]" },
@@ -83,12 +84,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             href="/"
             className="mb-6 flex items-center gap-3 rounded-2xl px-2.5 py-2 transition hover:bg-zinc-500/8"
           >
-            <div className="flex h-10 w-10 items-center justify-center rounded-[14px] bg-gradient-to-br from-[#0A84FF] via-[#5856D6] to-[#AF52DE] text-lg font-bold text-white shadow-md shadow-indigo-500/25">
-              x
-            </div>
+            <XHomeLogo size={42} />
             <div className="min-w-0">
-              <div className="truncate text-[17px] font-bold tracking-tight">
-                xHome
+              <div className="truncate">
+                <XHomeWordmark className="text-[18px]" />
               </div>
               <div className="truncate text-[11px] text-[var(--ios-subtext)]">
                 {user?.username || "加密空间"}

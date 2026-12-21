@@ -1,17 +1,76 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
   <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#0A84FF"/>
-      <stop offset="50%" stop-color="#5856D6"/>
-      <stop offset="100%" stop-color="#AF52DE"/>
+    <linearGradient id="xh-bg" x1="36" y1="24" x2="476" y2="488" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E9BFF"/>
+      <stop offset="48%" stop-color="#4E5BF2"/>
+      <stop offset="100%" stop-color="#9B4DFF"/>
     </linearGradient>
-    <linearGradient id="glass" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="rgba(255,255,255,0.45)"/>
-      <stop offset="100%" stop-color="rgba(255,255,255,0.12)"/>
+    <radialGradient id="xh-glow" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(132 96) rotate(48) scale(360 320)">
+      <stop offset="0%" stop-color="#8CE0FF" stop-opacity="0.58"/>
+      <stop offset="55%" stop-color="#5AC8FA" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#5AC8FA" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="xh-house" x1="256" y1="126" x2="256" y2="404" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.12"/>
     </linearGradient>
+    <linearGradient id="xh-house-stroke" x1="256" y1="120" x2="256" y2="406" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.82"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.22"/>
+    </linearGradient>
+    <linearGradient id="xh-x1" x1="184" y1="224" x2="328" y2="352" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#E5F1FF"/>
+    </linearGradient>
+    <linearGradient id="xh-x2" x1="328" y1="224" x2="184" y2="352" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#D6E6FF" stop-opacity="0.92"/>
+    </linearGradient>
+    <filter id="xh-shadow" x="62" y="82" width="388" height="366" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="14" stdDeviation="16" flood-color="#1A154D" flood-opacity="0.28"/>
+    </filter>
   </defs>
-  <rect width="512" height="512" rx="116" fill="url(#bg)"/>
-  <rect x="76" y="76" width="360" height="360" rx="84" fill="url(#glass)" stroke="rgba(255,255,255,0.4)" stroke-width="4"/>
-  <path d="M172 178L340 334M340 178L172 334" stroke="#FFFFFF" stroke-width="38" stroke-linecap="round"/>
-  <circle cx="256" cy="256" r="24" fill="#FFFFFF"/>
+
+  <!-- iOS Squircle App Icon Base -->
+  <rect width="512" height="512" rx="116" fill="url(#xh-bg)"/>
+  <rect width="512" height="512" rx="116" fill="url(#xh-glow)"/>
+  <rect x="6" y="6" width="500" height="500" rx="110" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="4"/>
+
+  <!-- Frosted Glass Home Body -->
+  <g filter="url(#xh-shadow)">
+    <path
+      d="M256 126L392 234V366C392 387 375 404 354 404H158C137 404 120 387 120 366V234L256 126Z"
+      fill="url(#xh-house)"
+      stroke="url(#xh-house-stroke)"
+      stroke-width="6"
+      stroke-linejoin="round"
+    />
+
+    <!-- Crisp iOS Pitched Roof Arc (Home) -->
+    <path
+      d="M96 238L240.5 121.5C249.6 114.2 262.4 114.2 271.5 121.5L416 238"
+      stroke="#FFFFFF"
+      stroke-width="32"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    />
+
+    <!-- Sculptural Interlocking X inside Home (xHome) -->
+    <path
+      d="M198 238L314 344"
+      stroke="url(#xh-x1)"
+      stroke-width="34"
+      stroke-linecap="round"
+    />
+    <path
+      d="M314 238L198 344"
+      stroke="url(#xh-x2)"
+      stroke-width="34"
+      stroke-linecap="round"
+    />
+
+    <!-- Subtle Vault Core Jewel at Center of X -->
+    <circle cx="256" cy="291" r="14" fill="#FFFFFF"/>
+    <circle cx="256" cy="291" r="6" fill="#4E5BF2"/>
+  </g>
 </svg>

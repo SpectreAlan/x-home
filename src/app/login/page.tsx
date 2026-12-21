@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { useToast } from "@/components/providers/ToastProvider";
 import { useVault } from "@/components/providers/VaultProvider";
+import { XHomeLogo, XHomeWordmark } from "@/components/ui/XHomeLogo";
 import { securePost } from "@/lib/api-client";
 import { sanitizeSafeRedirectPath } from "@/lib/safe-redirect";
 import type { UserProfile } from "@/lib/types";
@@ -206,12 +207,14 @@ export default function LoginPage() {
         className="ios-glass relative z-10 w-full max-w-[420px] rounded-[30px] p-7 shadow-2xl sm:p-8"
       >
         <div className="mb-6 text-center">
-          <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-[20px] bg-gradient-to-br from-[#0A84FF] via-[#5856D6] to-[#AF52DE] text-3xl font-bold text-white shadow-lg shadow-indigo-500/30">
-            x
+          <div className="mb-4 flex justify-center">
+            <XHomeLogo size={68} />
           </div>
-          <h1 className="text-[26px] font-bold tracking-tight">xHome</h1>
+          <h1>
+            <XHomeWordmark className="text-[28px]" />
+          </h1>
           <p className="mt-1 text-sm text-[var(--ios-subtext)]">
-            端到端加密个人主页 · 便签 / 密码库 / 文件备份
+            端到端加密个人主页 · 便签 / 密码 / 2FA / 提醒 / 文件
           </p>
         </div>
 

@@ -35,8 +35,6 @@ export const users = pgTable("users", {
   passwordHash: text("password_hash").notNull(),
   vaultSalt: text("vault_salt").notNull(),
   dekWrappedUser: text("dek_wrapped_user").notNull(),
-  dekWrappedAdmin: text("dek_wrapped_admin").notNull(),
-  adminPrivateKeyEnc: text("admin_private_key_enc"),
   pushdeerKeyEnc: text("pushdeer_key_enc").notNull(),
   dekProofHash: text("dek_proof_hash").notNull(),
   credentialVersion: integer("credential_version").default(1).notNull(),
@@ -45,7 +43,6 @@ export const users = pgTable("users", {
   lockPasswordHash: text("lock_password_hash"),
   lockSalt: text("lock_salt"),
   dekWrappedLockEnc: text("dek_wrapped_lock_enc"),
-  adminPrivateKeyLockEnc: text("admin_private_key_lock_enc"),
   isActive: boolean("is_active").default(true).notNull(),
   deletingAt: timestamp("deleting_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true })

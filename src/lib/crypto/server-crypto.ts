@@ -411,7 +411,6 @@ export interface ServerKeyRotationRow {
   username: string;
   pushdeerKeyEnc: string;
   dekWrappedLockEnc?: string | null;
-  adminPrivateKeyLockEnc?: string | null;
 }
 
 export interface ServerKeyRotationAdapter {
@@ -423,8 +422,6 @@ export interface ServerKeyRotationAdapter {
     extra?: {
       expectedDekWrappedLockEnc?: string | null;
       newDekWrappedLockEnc?: string | null;
-      expectedAdminPrivateKeyLockEnc?: string | null;
-      newAdminPrivateKeyLockEnc?: string | null;
     }
   ) => Promise<boolean>;
   onRotated?: (pass: number, username: string) => void;
@@ -442,19 +439,13 @@ function rowDecryptableWithPrimaryOnly(
   ) {
     return false;
   }
-  if (
-    row.adminPrivateKeyLockEnc &&
-    !canDecryptWithPrimaryKeyOnly(row.adminPrivateKeyLockEnc, env)
-  ) {
-    return false;
-  }
   return true;
 }
 
 /**
  * Reusable, strictly verified key-rotation engine shared by `src/db/rotate-server-key.ts` and tests:
  * 1. Validates unique non-reserved `kid` config before touching any row.
- * 2. Tests EVERY row (PushDeer + optional lock-wrapped DEK & admin key) via `canDecryptWithPrimaryKeyOnly`.
+ * 2. Tests EVERY row (PushDeer + optional lock-wrapped DEK) via `canDecryptWithPrimaryKeyOnly`.
  * 3. Uses CAS updates and retries concurrently modified rows up to `maxPasses`.
  * 4. Runs a mandatory full-table post-rotation primary-only verification pass and throws if ANY row fails.
  */
@@ -492,11 +483,6 @@ export async function runServerKeyRotationEngine(
         !canDecryptWithPrimaryKeyOnly(row.dekWrappedLockEnc, env)
           ? reencryptWithActiveServerKey(row.dekWrappedLockEnc, env)
           : row.dekWrappedLockEnc ?? null;
-      const nextLockAdmin =
-        row.adminPrivateKeyLockEnc &&
-        !canDecryptWithPrimaryKeyOnly(row.adminPrivateKeyLockEnc, env)
-          ? reencryptWithActiveServerKey(row.adminPrivateKeyLockEnc, env)
-          : row.adminPrivateKeyLockEnc ?? null;
 
       if (
         !rowDecryptableWithPrimaryOnly(
@@ -504,7 +490,6 @@ export async function runServerKeyRotationEngine(
             ...row,
             pushdeerKeyEnc: nextPushKey,
             dekWrappedLockEnc: nextLockDek,
-            adminPrivateKeyLockEnc: nextLockAdmin,
           },
           env
         )
@@ -521,8 +506,6 @@ export async function runServerKeyRotationEngine(
         {
           expectedDekWrappedLockEnc: row.dekWrappedLockEnc ?? null,
           newDekWrappedLockEnc: nextLockDek,
-          expectedAdminPrivateKeyLockEnc: row.adminPrivateKeyLockEnc ?? null,
-          newAdminPrivateKeyLockEnc: nextLockAdmin,
         }
       );
       if (swapped) {

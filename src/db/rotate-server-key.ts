@@ -18,7 +18,7 @@ const MAX_CONCURRENT_RETRY_PASSES = 3;
  * Controlled server-side data key rotation script (`pnpm db:rotate-server-key`).
  * 1. Strictly validates unique non-reserved `SERVER_DATA_KEY_ID` (rejects `"master"`, missing/default kid,
  *    or conflicting previous/next kid).
- * 2. Tests EVERY row (PushDeer + optional lock-wrapped DEK & admin key) against `canDecryptWithPrimaryKeyOnly`,
+ * 2. Tests EVERY row (PushDeer + optional lock-wrapped DEK) against `canDecryptWithPrimaryKeyOnly`,
  *    re-encrypts under the active primary key with conditional CAS, and retries concurrently modified rows.
  * 3. Runs a mandatory final full-table verification pass confirming 100% of rows decrypt using ONLY the
  *    active primary key. Exits non-zero if ANY row fails or remains unmigrated!
@@ -35,7 +35,6 @@ async function main() {
             username: users.username,
             pushdeerKeyEnc: users.pushdeerKeyEnc,
             dekWrappedLockEnc: users.dekWrappedLockEnc,
-            adminPrivateKeyLockEnc: users.adminPrivateKeyLockEnc,
           })
           .from(users),
       compareAndSwap: async (id, expectedCiphertext, newCiphertext, extra) => {
@@ -43,26 +42,17 @@ async function main() {
           extra?.expectedDekWrappedLockEnc == null
             ? isNull(users.dekWrappedLockEnc)
             : eq(users.dekWrappedLockEnc, extra.expectedDekWrappedLockEnc);
-        const lockAdminGuard =
-          extra?.expectedAdminPrivateKeyLockEnc == null
-            ? isNull(users.adminPrivateKeyLockEnc)
-            : eq(
-                users.adminPrivateKeyLockEnc,
-                extra.expectedAdminPrivateKeyLockEnc
-              );
         const updated = await db
           .update(users)
           .set({
             pushdeerKeyEnc: newCiphertext,
             dekWrappedLockEnc: extra?.newDekWrappedLockEnc ?? null,
-            adminPrivateKeyLockEnc: extra?.newAdminPrivateKeyLockEnc ?? null,
           })
           .where(
             and(
               eq(users.id, id),
               eq(users.pushdeerKeyEnc, expectedCiphertext),
-              lockDekGuard,
-              lockAdminGuard
+              lockDekGuard
             )
           )
           .returning({ id: users.id });

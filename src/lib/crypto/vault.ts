@@ -172,10 +172,10 @@ function constantTimeBytesEqual(a: Uint8Array, b: Uint8Array): boolean {
 
 /**
  * Client-side pre-submit cryptographic self-verification before rotating a user's Vault Key.
- * Re-derives the new KEK from `(newVaultKey, newVaultSalt)`, unwraps `newDekWrappedUser`
- * (and `newAdminPrivateKeyEnc` for admins), verifies byte-for-byte identity with the original
- * unwrapped DEK / RSA private key, verifies `newDekProof` matches `computeDekProof(unwrappedDek, newVaultSalt)`,
- * and ensures WebCrypto key import succeeds. Prevents broken wrapping from ever locking out an account!
+ * Re-derives the new KEK from `(newVaultKey, newVaultSalt)`, unwraps `newDekWrappedUser`,
+ * verifies byte-for-byte identity with the original unwrapped DEK, verifies `newDekProof`
+ * matches `computeDekProof(unwrappedDek, newVaultSalt)`, and ensures WebCrypto key import succeeds.
+ * Prevents broken wrapping from ever locking out an account!
  */
 export async function verifyRotatedVaultMaterial(params: {
   newVaultKey: string;
@@ -183,12 +183,9 @@ export async function verifyRotatedVaultMaterial(params: {
   expectedRawDek: Uint8Array;
   newDekWrappedUser: string;
   newDekProof: string;
-  expectedAdminPrivBytes?: Uint8Array | null;
-  newAdminPrivateKeyEnc?: string | null;
 }): Promise<void> {
   const verifyKek = await deriveKEK(params.newVaultKey, params.newVaultSalt);
   let unwrappedDek: Uint8Array | null = null;
-  let unwrappedAdminPriv: Uint8Array | null = null;
 
   try {
     try {
@@ -213,54 +210,24 @@ export async function verifyRotatedVaultMaterial(params: {
     if (recomputedProof !== params.newDekProof) {
       throw new Error("新个人密钥封装自检失败：新解锁 proof 与新盐/DEK 不匹配");
     }
-
-    if (params.expectedAdminPrivBytes) {
-      if (!params.newAdminPrivateKeyEnc) {
-        throw new Error("新个人密钥封装自检失败：缺少重新封装的管理员私钥");
-      }
-      try {
-        unwrappedAdminPriv = await unwrapBytesWithKEK(
-          params.newAdminPrivateKeyEnc,
-          verifyKek
-        );
-      } catch {
-        throw new Error("新个人密钥封装自检失败：无法使用新密钥解包管理员私钥");
-      }
-      if (
-        !constantTimeBytesEqual(
-          unwrappedAdminPriv,
-          params.expectedAdminPrivBytes
-        )
-      ) {
-        throw new Error(
-          "新个人密钥封装自检失败：解包后的管理员私钥与原始私钥不一致"
-        );
-      }
-      await importAdminPrivateKey(unwrappedAdminPriv);
-    }
   } finally {
     unwrappedDek?.fill(0);
-    unwrappedAdminPriv?.fill(0);
   }
 }
 
 /**
  * Client-side pre-submit cryptographic self-verification before saving a custom Lock Password.
- * Re-derives the lock KEK from `(lockPassword, lockSalt)`, unwraps `dekWrappedLock` (and
- * `adminPrivateKeyLockEnc` for admins), verifies constant-time byte identity with the original
- * DEK / RSA private key, and confirms WebCrypto import succeeds.
+ * Re-derives the lock KEK from `(lockPassword, lockSalt)`, unwraps `dekWrappedLock`,
+ * verifies constant-time byte identity with the original DEK, and confirms WebCrypto import succeeds.
  */
 export async function verifyLockPasswordMaterial(params: {
   lockPassword: string;
   lockSalt: string;
   expectedRawDek: Uint8Array;
   dekWrappedLock: string;
-  expectedAdminPrivBytes?: Uint8Array | null;
-  adminPrivateKeyLockEnc?: string | null;
 }): Promise<void> {
   const verifyKek = await deriveKEK(params.lockPassword, params.lockSalt);
   let unwrappedDek: Uint8Array | null = null;
-  let unwrappedAdminPriv: Uint8Array | null = null;
 
   try {
     try {
@@ -274,34 +241,8 @@ export async function verifyLockPasswordMaterial(params: {
     }
 
     await importDEK(unwrappedDek);
-
-    if (params.expectedAdminPrivBytes) {
-      if (!params.adminPrivateKeyLockEnc) {
-        throw new Error("锁屏密码封装自检失败：缺少重新封装的管理员私钥");
-      }
-      try {
-        unwrappedAdminPriv = await unwrapBytesWithKEK(
-          params.adminPrivateKeyLockEnc,
-          verifyKek
-        );
-      } catch {
-        throw new Error("锁屏密码封装自检失败：无法使用锁屏密码解包管理员私钥");
-      }
-      if (
-        !constantTimeBytesEqual(
-          unwrappedAdminPriv,
-          params.expectedAdminPrivBytes
-        )
-      ) {
-        throw new Error(
-          "锁屏密码封装自检失败：解包后的管理员私钥与原始私钥不一致"
-        );
-      }
-      await importAdminPrivateKey(unwrappedAdminPriv);
-    }
   } finally {
     unwrappedDek?.fill(0);
-    unwrappedAdminPriv?.fill(0);
   }
 }
 
@@ -339,90 +280,6 @@ export async function unwrapBytesWithKEK(
     toArrayBuffer(base64ToBytes(cipherB64))
   );
   return new Uint8Array(plain);
-}
-
-/**
- * Wrap raw DEK bytes with Admin xHome's RSA-OAEP-2048 Public Key (SPKI base64).
- */
-export async function wrapDEKWithAdminPublicKey(
-  rawDek: Uint8Array,
-  adminPublicKeySpkiBase64: string
-): Promise<string> {
-  const subtle = globalThis.crypto.subtle;
-  const pubKey = await subtle.importKey(
-    "spki",
-    toArrayBuffer(base64ToBytes(adminPublicKeySpkiBase64)),
-    { name: "RSA-OAEP", hash: "SHA-256" },
-    false,
-    ["encrypt"]
-  );
-  const encrypted = await subtle.encrypt(
-    { name: "RSA-OAEP" },
-    pubKey,
-    toArrayBuffer(rawDek)
-  );
-  return bytesToBase64(new Uint8Array(encrypted));
-}
-
-/**
- * Import Admin xHome's RSA-OAEP-2048 Private Key as a non-extractable CryptoKey.
- */
-export async function importAdminPrivateKey(
-  adminPrivateKeyPkcs8: Uint8Array
-): Promise<CryptoKey> {
-  return globalThis.crypto.subtle.importKey(
-    "pkcs8",
-    toArrayBuffer(adminPrivateKeyPkcs8),
-    { name: "RSA-OAEP", hash: "SHA-256" },
-    false,
-    ["decrypt"]
-  );
-}
-
-/**
- * Unwrap user's DEK using Admin xHome's non-extractable RSA-OAEP-2048 Private Key (or raw PKCS8 bytes).
- */
-export async function unwrapDEKWithAdminPrivateKey(
-  wrappedBase64: string,
-  adminPrivateKey: CryptoKey | Uint8Array
-): Promise<Uint8Array> {
-  const subtle = globalThis.crypto.subtle;
-  const privKey =
-    adminPrivateKey instanceof Uint8Array
-      ? await importAdminPrivateKey(adminPrivateKey)
-      : adminPrivateKey;
-  const plain = await subtle.decrypt(
-    { name: "RSA-OAEP" },
-    privKey,
-    toArrayBuffer(base64ToBytes(wrappedBase64))
-  );
-  return new Uint8Array(plain);
-}
-
-/**
- * Generate Admin RSA-OAEP-2048 keypair (exported as SPKI + PKCS8).
- */
-export async function generateAdminRSAKeyPair(): Promise<{
-  publicKeySpkiBase64: string;
-  privateKeyPkcs8Bytes: Uint8Array;
-}> {
-  const subtle = globalThis.crypto.subtle;
-  const keyPair = await subtle.generateKey(
-    {
-      name: "RSA-OAEP",
-      modulusLength: 2048,
-      publicExponent: new Uint8Array([1, 0, 1]),
-      hash: "SHA-256",
-    },
-    true,
-    ["encrypt", "decrypt"]
-  );
-  const spki = await subtle.exportKey("spki", keyPair.publicKey);
-  const pkcs8 = await subtle.exportKey("pkcs8", keyPair.privateKey);
-  return {
-    publicKeySpkiBase64: bytesToBase64(new Uint8Array(spki)),
-    privateKeyPkcs8Bytes: new Uint8Array(pkcs8),
-  };
 }
 
 /**

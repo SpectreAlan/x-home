@@ -13,6 +13,7 @@ import {
   RefreshCw,
   ShieldCheck,
   User,
+  ArrowRightCircle
 } from "lucide-react";
 import { useToast } from "@/components/providers/ToastProvider";
 import { useVault } from "@/components/providers/VaultProvider";
@@ -78,7 +79,7 @@ export default function LoginPage() {
       setLogoutFailedWarning(false);
       setStep(2);
       setCooldown(45);
-      showToast("验证码已通过 PushDeer 推送至你的设备", "success");
+      showToast("验证码已推送至你的设备", "success");
     } catch (err) {
       showToast(err instanceof Error ? err.message : "发送验证码失败", "error");
     } finally {
@@ -127,7 +128,7 @@ export default function LoginPage() {
       return;
     }
     if (!/^\d{6}$/.test(otpCode.trim())) {
-      showToast("请输入 6 位 PushDeer 验证码", "error");
+      showToast("请输入 6 位数字验证码", "error");
       return;
     }
     if (!vaultKey.trim()) {
@@ -244,7 +245,7 @@ export default function LoginPage() {
                     autoComplete="username"
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
-                    placeholder="输入用户名 (如 xHome)"
+                    placeholder="请输入用户名"
                     className="ios-input w-full rounded-2xl py-3.5 pl-10 pr-4 text-sm"
                   />
                 </div>
@@ -266,7 +267,7 @@ export default function LoginPage() {
                     autoComplete="current-password"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="输入登录密码"
+                    placeholder="请输入登录密码"
                     className="ios-input w-full rounded-2xl py-3.5 pl-10 pr-4 text-sm"
                   />
                 </div>
@@ -277,8 +278,8 @@ export default function LoginPage() {
                 disabled={loading}
                 className="ios-btn-primary mt-2 flex w-full items-center justify-center gap-2 rounded-2xl py-3.5 text-[15px] font-semibold"
               >
-                <BellRing className="h-4 w-4" />
-                {loading ? "正在验证并推送验证码..." : "获取 PushDeer 登录验证码"}
+                <ArrowRightCircle className="h-4 w-4" />
+                {loading ? "正在验证,请稍后..." : "下一步"}
               </button>
             </motion.form>
           ) : (
@@ -351,7 +352,7 @@ export default function LoginPage() {
                     htmlFor="login-otp"
                     className="text-xs font-medium text-[var(--ios-subtext)]"
                   >
-                    PushDeer 6 位验证码
+                    验证码
                   </label>
                   <button
                     type="button"
@@ -362,23 +363,26 @@ export default function LoginPage() {
                     {cooldown > 0 ? `${cooldown}s 后重发` : "重新发送"}
                   </button>
                 </div>
-                <input
-                  id="login-otp"
-                  name="otpCode"
-                  type="text"
-                  inputMode="numeric"
-                  autoComplete="one-time-code"
-                  maxLength={6}
-                  value={otpCode}
-                  onChange={(e) =>
-                    setOtpCode(e.target.value.replace(/\D/g, "").slice(0, 6))
-                  }
-                  placeholder={
-                    challengeId ? "输入 6 位数字验证码" : "请先重新发送获取新验证码"
-                  }
-                  autoFocus
-                  className="ios-input w-full rounded-2xl px-4 py-3.5 text-center font-mono text-xl tracking-[0.45em]"
-                />
+                <div className="relative">
+                  <BellRing className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ios-subtext)]" />
+                  <input
+                    id="login-otp"
+                    name="otpCode"
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    maxLength={6}
+                    value={otpCode}
+                    onChange={(e) =>
+                      setOtpCode(e.target.value.replace(/\D/g, "").slice(0, 6))
+                    }
+                    placeholder={
+                      challengeId ? "请输入验证码" : "请先重新发送获取新验证码"
+                    }
+                    autoFocus
+                    className="ios-input w-full rounded-2xl py-3.5 pl-10 pr-4 font-mono text-sm tracking-[0.45em] placeholder:font-sans placeholder:tracking-normal"
+                  />
+                </div>
               </div>
 
               <div>
@@ -386,7 +390,7 @@ export default function LoginPage() {
                   htmlFor="login-vault-key"
                   className="mb-1.5 block text-xs font-medium text-[var(--ios-subtext)]"
                 >
-                  个人数据密钥 (Vault Key，仅在本地解密数据库)
+                  个人数据密钥
                 </label>
                 <div className="relative">
                   <KeyRound className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ios-subtext)]" />
@@ -396,7 +400,7 @@ export default function LoginPage() {
                     type="password"
                     value={vaultKey}
                     onChange={(e) => setVaultKey(e.target.value)}
-                    placeholder="输入注册时设置的个人密钥"
+                    placeholder="请输入注册时设置的个人密钥"
                     className="ios-input w-full rounded-2xl py-3.5 pl-10 pr-4 text-sm"
                   />
                 </div>

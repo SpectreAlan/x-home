@@ -26,6 +26,7 @@ import { useToast } from "@/components/providers/ToastProvider";
 import { useVault } from "@/components/providers/VaultProvider";
 import { TotpCodeDisplay } from "@/components/ui/TotpCodeDisplay";
 import { TtlBadge } from "@/components/ui/TtlSelector";
+import { XHomeLogo, XHomeWordmark } from "@/components/ui/XHomeLogo";
 import {
   HomeCalendarWidget,
   HomeTodayRemindersWidget,
@@ -274,16 +275,56 @@ export default function HomePage() {
     <AppShell>
       <div className="space-y-7">
         {/* Top iOS Large Title + Quick Actions */}
-        <header className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
-          <div>
+        <header className="space-y-3 md:flex md:items-end md:justify-between md:space-y-0">
+          {/* Mobile Header: Row 1 = Logo + Quick Actions, Row 2 = "你好，xxx" (large) + "xHome 端到端加密工作台" (small right) */}
+          <div className="space-y-3 md:hidden">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <XHomeLogo size={36} />
+                <XHomeWordmark className="text-[18px]" />
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={loadAll}
+                  disabled={loading}
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-zinc-500/12 text-[var(--ios-text)] transition hover:bg-zinc-500/20 active:scale-90"
+                  title="刷新数据"
+                >
+                  <RefreshCw
+                    className={`h-4 w-4 ${loading ? "animate-spin" : ""}`}
+                  />
+                </button>
+                <Link
+                  href="/notes?new=1"
+                  className="ios-btn-primary inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-3.5 py-2 text-xs font-semibold"
+                >
+                  <Plus className="h-3.5 w-3.5 shrink-0" />
+                  记一条便签
+                </Link>
+              </div>
+            </div>
+
+            <div className="flex items-baseline justify-between gap-2">
+              <h1 className="truncate text-[26px] font-bold leading-tight tracking-tight">
+                你好，{user?.username || "朋友"}
+              </h1>
+              <span className="shrink-0 whitespace-nowrap text-[11px] font-semibold tracking-wide text-[var(--ios-tint)]">
+                xHome 端到端加密工作台
+              </span>
+            </div>
+          </div>
+
+          {/* Desktop Header */}
+          <div className="hidden md:block">
             <p className="text-xs font-semibold uppercase tracking-wider text-[var(--ios-tint)]">
               xHome 端到端加密工作台
             </p>
-            <h1 className="mt-1 text-3xl font-bold tracking-tight sm:text-[34px]">
+            <h1 className="mt-1 text-[34px] font-bold tracking-tight">
               你好，{user?.username || "朋友"}
             </h1>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="hidden items-center gap-2 md:flex">
             <button
               type="button"
               onClick={loadAll}
@@ -295,7 +336,7 @@ export default function HomePage() {
             </button>
             <Link
               href="/notes?new=1"
-              className="ios-btn-primary inline-flex items-center gap-1.5 rounded-full px-4 py-2.5 text-sm font-semibold"
+              className="ios-btn-primary inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-4 py-2.5 text-sm font-semibold"
             >
               <Plus className="h-4 w-4" />
               记一条便签

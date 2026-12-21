@@ -525,52 +525,54 @@ export default function RemindersPage() {
   return (
     <AppShell>
       <div className="space-y-5">
-        <header className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">
+        <header className="space-y-2">
+          <div className="flex items-center justify-between gap-3">
+            <h1 className="truncate text-2xl font-bold tracking-tight sm:text-3xl">
               提醒事项
             </h1>
-            <p className="mt-0.5 text-xs text-[var(--ios-subtext)]">
-              到点与提前提醒自动弹窗 + 响铃 + PushDeer 推送 · 支持公历与农历重复 · 进行中{" "}
-              {activeCount} 项
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {notifPermission === "default" && (
+            <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+              {notifPermission === "default" && (
+                <button
+                  type="button"
+                  onClick={() => void handleRequestBrowserNotification()}
+                  title="允许桌面通知"
+                  className="hidden items-center gap-1.5 whitespace-nowrap rounded-full bg-zinc-500/12 px-3 py-2 text-xs font-semibold text-[var(--ios-text)] transition hover:bg-zinc-500/20 sm:inline-flex"
+                >
+                  <Bell className="h-3.5 w-3.5 text-[var(--ios-tint)]" />
+                  允许桌面通知
+                </button>
+              )}
               <button
                 type="button"
-                onClick={() => void handleRequestBrowserNotification()}
-                className="inline-flex items-center gap-1.5 rounded-full bg-zinc-500/12 px-3.5 py-2 text-xs font-semibold text-[var(--ios-text)] transition hover:bg-zinc-500/20"
+                onClick={async () => {
+                  const ok = await playReminderChime("due");
+                  showToast(
+                    ok
+                      ? "已播放提醒响铃（浏览器音频已就绪）"
+                      : "当前浏览器不支持响铃播放",
+                    ok ? "info" : "error"
+                  );
+                }}
+                title="试听响铃"
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-zinc-500/12 px-3 py-2 text-xs font-semibold text-[var(--ios-text)] transition hover:bg-zinc-500/20"
               >
-                <Bell className="h-3.5 w-3.5 text-[var(--ios-tint)]" />
-                允许桌面通知
+                <Volume2 className="h-3.5 w-3.5 text-[#FF9500]" />
+                <span className="hidden sm:inline">试听响铃</span>
               </button>
-            )}
-            <button
-              type="button"
-              onClick={async () => {
-                const ok = await playReminderChime("due");
-                showToast(
-                  ok
-                    ? "已播放提醒响铃（浏览器音频已就绪）"
-                    : "当前浏览器不支持响铃播放",
-                  ok ? "info" : "error"
-                );
-              }}
-              className="inline-flex items-center gap-1.5 rounded-full bg-zinc-500/12 px-3.5 py-2 text-xs font-semibold text-[var(--ios-text)] transition hover:bg-zinc-500/20"
-            >
-              <Volume2 className="h-3.5 w-3.5 text-[#FF9500]" />
-              试听响铃
-            </button>
-            <button
-              type="button"
-              onClick={openCreate}
-              className="ios-btn-primary inline-flex items-center gap-1.5 rounded-full px-4 py-2.5 text-sm font-semibold"
-            >
-              <Plus className="h-4 w-4" />
-              新建提醒
-            </button>
+              <button
+                type="button"
+                onClick={openCreate}
+                className="ios-btn-primary inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-3.5 py-2 text-xs font-semibold sm:gap-1.5 sm:px-4 sm:py-2.5 sm:text-sm"
+              >
+                <Plus className="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" />
+                新建提醒
+              </button>
+            </div>
           </div>
+          <p className="text-xs leading-relaxed text-[var(--ios-subtext)]">
+            到点与提前提醒自动弹窗 + 响铃 + PushDeer 推送 · 支持公历与农历重复 · 进行中{" "}
+            {activeCount} 项
+          </p>
         </header>
 
         <div className="space-y-3">

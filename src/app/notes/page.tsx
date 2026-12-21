@@ -542,23 +542,23 @@ function NotesContent() {
   return (
     <AppShell>
       <div className="space-y-5">
-        <header className="flex items-center justify-between gap-3">
-          <div>
-            <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">
+        <header className="space-y-1">
+          <div className="flex items-center justify-between gap-3">
+            <h1 className="truncate text-2xl font-bold tracking-tight sm:text-3xl">
               工作便签
             </h1>
-            <p className="mt-0.5 text-xs text-[var(--ios-subtext)]">
-              支持加密附件上传至 GitHub 与剪贴板直接粘贴截图 · 共 {notes.length} 条
-            </p>
+            <button
+              type="button"
+              onClick={openCreateModal}
+              className="ios-btn-primary inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-3.5 py-2 text-xs font-semibold sm:gap-1.5 sm:px-4 sm:py-2.5 sm:text-sm"
+            >
+              <Plus className="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" />
+              新建便签
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={openCreateModal}
-            className="ios-btn-primary inline-flex items-center gap-1.5 rounded-full px-4 py-2.5 text-sm font-semibold"
-          >
-            <Plus className="h-4 w-4" />
-            新建便签
-          </button>
+          <p className="text-xs leading-relaxed text-[var(--ios-subtext)]">
+            支持加密附件上传至 GitHub 与剪贴板直接粘贴截图 · 共 {notes.length} 条
+          </p>
         </header>
 
         <div className="space-y-3">

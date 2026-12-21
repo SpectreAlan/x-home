@@ -38,26 +38,24 @@ export function IosModal({
         <Drawer.Portal>
           <Drawer.Overlay className="fixed inset-0 z-50 bg-black/40 backdrop-blur-sm" />
           <Drawer.Content className="fixed inset-x-0 bottom-0 z-50 flex max-h-[90dvh] flex-col rounded-t-[26px] bg-[var(--ios-surface)] outline-none">
-            <div className="mx-auto mt-2.5 h-1.5 w-10 shrink-0 rounded-full bg-zinc-300 dark:bg-zinc-600" />
-            <div className="flex items-center justify-between border-b border-[var(--ios-border)] px-5 py-3.5">
-              <div>
-                <Drawer.Title className="text-[17px] font-semibold tracking-tight">
-                  {title}
-                </Drawer.Title>
-                {subtitle && (
-                  <p className="mt-0.5 text-xs text-[var(--ios-subtext)]">
-                    {subtitle}
-                  </p>
-                )}
-              </div>
+            <div className="relative shrink-0 border-b border-[var(--ios-border)] pb-3.5 pl-5 pr-14 pt-2.5">
+              <div className="mx-auto mb-2.5 h-1.5 w-10 rounded-full bg-zinc-300 dark:bg-zinc-600" />
               <button
                 type="button"
                 aria-label="关闭弹窗"
                 onClick={onClose}
-                className="flex h-8 w-8 items-center justify-center rounded-full bg-zinc-500/15 text-[var(--ios-subtext)] active:scale-90"
+                className="absolute right-3.5 top-3.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-zinc-500/15 text-[var(--ios-subtext)] transition active:scale-90"
               >
                 <X className="h-4 w-4" />
               </button>
+              <Drawer.Title className="text-[17px] font-semibold tracking-tight">
+                {title}
+              </Drawer.Title>
+              {subtitle && (
+                <p className="mt-0.5 text-xs leading-relaxed text-[var(--ios-subtext)]">
+                  {subtitle}
+                </p>
+              )}
             </div>
             <div className="overflow-y-auto px-5 py-4 pb-safe">{children}</div>
           </Drawer.Content>
@@ -84,13 +82,13 @@ export function IosModal({
             transition={{ type: "spring", stiffness: 400, damping: 32 }}
             className={`relative z-10 flex max-h-[88vh] w-full flex-col overflow-hidden rounded-[24px] ios-glass shadow-2xl ${maxWidthClass}`}
           >
-            <div className="flex items-center justify-between border-b border-[var(--ios-border)] px-6 py-4">
-              <div>
+            <div className="flex items-start justify-between gap-3 border-b border-[var(--ios-border)] px-6 py-4">
+              <div className="min-w-0">
                 <h2 className="text-[18px] font-semibold tracking-tight">
                   {title}
                 </h2>
                 {subtitle && (
-                  <p className="mt-0.5 text-xs text-[var(--ios-subtext)]">
+                  <p className="mt-0.5 text-xs leading-relaxed text-[var(--ios-subtext)]">
                     {subtitle}
                   </p>
                 )}
@@ -99,7 +97,7 @@ export function IosModal({
                 type="button"
                 aria-label="关闭弹窗"
                 onClick={onClose}
-                className="flex h-8 w-8 items-center justify-center rounded-full bg-zinc-500/15 text-[var(--ios-subtext)] transition hover:bg-zinc-500/25 active:scale-90"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-zinc-500/15 text-[var(--ios-subtext)] transition hover:bg-zinc-500/25 active:scale-90"
               >
                 <X className="h-4 w-4" />
               </button>

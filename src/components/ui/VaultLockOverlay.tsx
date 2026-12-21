@@ -5,7 +5,6 @@ import { motion } from "framer-motion";
 import {
   AlertTriangle,
   KeyRound,
-  Lock,
   LogOut,
   RefreshCw,
   ShieldCheck,
@@ -21,22 +20,17 @@ export function VaultLockOverlay() {
     serverLockSyncFailed,
     serverLogoutFailed,
     unlockWithVaultKey,
-    unlockWithLockPassword,
     retryServerLock,
     logout,
   } = useVault();
   const { showToast } = useToast();
 
-  const hasLockPassword = Boolean(user?.hasLockPassword);
-  const [useVaultKeyFallback, setUseVaultKeyFallback] = useState(false);
   const [inputSecret, setInputSecret] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [retryingLock, setRetryingLock] = useState(false);
   const [shakeCount, setShakeCount] = useState(0);
   const [clock, setClock] = useState("");
   const [dateLabel, setDateLabel] = useState("");
-
-  const usingLockPassword = hasLockPassword && !useVaultKeyFallback;
 
   useEffect(() => {
     const updateClock = () => {
@@ -65,18 +59,13 @@ export function VaultLockOverlay() {
     e.preventDefault();
     if (redirectingToLogin) return;
     if (!inputSecret.trim()) {
-      showToast(
-        usingLockPassword ? "请输入锁屏密码" : "请输入个人数据密钥",
-        "error"
-      );
+      showToast("请输入个人数据密钥", "error");
       return;
     }
     setSubmitting(true);
     let redirected = false;
     try {
-      const unlocked = usingLockPassword
-        ? await unlockWithLockPassword(inputSecret)
-        : await unlockWithVaultKey(inputSecret);
+      const unlocked = await unlockWithVaultKey(inputSecret);
       if (!unlocked) {
         redirected = true;
         setInputSecret("");
@@ -88,11 +77,7 @@ export function VaultLockOverlay() {
       setInputSecret("");
       setShakeCount((c) => c + 1);
       showToast(
-        err instanceof Error
-          ? err.message
-          : usingLockPassword
-            ? "锁屏密码不正确"
-            : "个人密钥不正确",
+        err instanceof Error ? err.message : "个人密钥不正确",
         "error"
       );
     } finally {
@@ -140,10 +125,7 @@ export function VaultLockOverlay() {
           {user?.autoLockEnabled
             ? ` · 已开启 ${user.autoLockMinutes} 分钟自动锁定`
             : ""}
-          。
-          {usingLockPassword
-            ? "请输入锁屏密码快速解锁保险库。"
-            : "请输入个人数据密钥解除锁定并在本地解密资料。"}
+          。请输入个人数据密钥（Vault Key）解除锁定并在本地解密资料。
         </p>
 
         {serverLogoutFailed && (
@@ -193,21 +175,14 @@ export function VaultLockOverlay() {
 
         <form onSubmit={handleUnlock} className="mt-5 space-y-4">
           <div className="relative">
-            {usingLockPassword ? (
-              <Lock className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ios-subtext)]" />
-            ) : (
-              <KeyRound className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ios-subtext)]" />
-            )}
+            <KeyRound className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ios-subtext)]" />
             <input
               type="password"
               value={inputSecret}
               disabled={submitting || redirectingToLogin}
               onChange={(e) => setInputSecret(e.target.value)}
-              placeholder={
-                usingLockPassword
-                  ? "输入锁屏密码"
-                  : "输入个人数据密钥 (Vault Key)"
-              }
+              placeholder="输入个人数据密钥 (Vault Key)"
+              autoComplete="current-password"
               autoFocus
               className="ios-input w-full rounded-2xl py-3.5 pl-10 pr-4 text-sm disabled:opacity-60"
             />
@@ -227,29 +202,10 @@ export function VaultLockOverlay() {
           </button>
         </form>
 
-        {hasLockPassword ? (
-          <button
-            type="button"
-            onClick={() => {
-              setUseVaultKeyFallback((v) => !v);
-              setInputSecret("");
-            }}
-            className="mt-3 flex w-full items-center justify-center rounded-xl py-1.5 text-xs font-medium text-[var(--ios-tint)] transition hover:underline"
-          >
-            {usingLockPassword
-              ? "改用个人数据密钥解锁"
-              : "返回使用锁屏密码解锁"}
-          </button>
-        ) : (
-          <p className="mt-3 text-center text-[11px] text-[var(--ios-subtext)]">
-            可在「安全与设置」中自定义 4 位以上锁屏密码以便快速解锁
-          </p>
-        )}
-
         <button
           type="button"
           onClick={() => logout()}
-          className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-medium text-[var(--ios-subtext)] transition hover:text-[#FF3B30]"
+          className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-medium text-[var(--ios-subtext)] transition hover:text-[#FF3B30]"
         >
           <LogOut className="h-3.5 w-3.5" />
           切换账号 / 退出登录

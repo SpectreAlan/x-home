@@ -184,9 +184,6 @@ export const POST = withEncryptedApi(
         vaultSalt: user.vaultSalt,
         dekWrappedUser: user.dekWrappedUser,
         hasPushKey: true,
-        hasLockPassword: Boolean(
-          user.lockPasswordHash && user.lockSalt && user.dekWrappedLockEnc
-        ),
         autoLockEnabled: user.autoLockEnabled,
         autoLockMinutes: user.autoLockMinutes,
         isLocked: true,

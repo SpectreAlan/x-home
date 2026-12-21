@@ -2,6 +2,8 @@ const ALLOWED_REDIRECT_PREFIXES = [
   "/",
   "/notes",
   "/bookmarks",
+  "/totp",
+  "/reminders",
   "/files",
   "/settings",
   "/admin",

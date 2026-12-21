@@ -17,7 +17,6 @@ import {
   generateVersionedVaultSalt,
   importDEK,
   unwrapBytesWithKEK,
-  verifyLockPasswordMaterial,
   verifyRotatedVaultMaterial,
   wrapBytesWithKEK,
 } from "@/lib/crypto/vault";
@@ -42,7 +41,6 @@ interface VaultContextValue {
     vaultKey: string,
     opts?: UnlockOptions
   ) => Promise<boolean>;
-  unlockWithLockPassword: (lockPassword: string) => Promise<boolean>;
   lockVault: (reason?: "manual" | "timeout") => Promise<void>;
   retryServerLock: () => Promise<boolean>;
   updateAutoLock: (
@@ -50,12 +48,6 @@ interface VaultContextValue {
     minutes: number,
     currentPassword?: string
   ) => Promise<void>;
-  updateLockPassword: (params: {
-    currentPassword: string;
-    currentVaultKey: string;
-    newLockPassword: string;
-  }) => Promise<void>;
-  clearLockPassword: (currentPassword: string) => Promise<void>;
   updatePushDeerKey: (params: {
     currentPassword: string;
     currentVaultKey: string;
@@ -469,81 +461,6 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
     [user, redirectToLoginImmediately]
   );
 
-  const unlockWithLockPassword = useCallback(
-    async (lockPassword: string): Promise<boolean> => {
-      if (!user) {
-        throw new Error("未获取到用户信息，请重新登录");
-      }
-
-      const unlockRes = await securePost<{
-        unlocked: boolean;
-        loggedOut?: boolean;
-        failedAttempts?: number;
-        lockSalt?: string;
-        dekWrappedLock?: string;
-      }>("/api/auth/lock-state", {
-        action: "unlock-lock-password",
-        lockPassword,
-      });
-
-      if (!unlockRes.unlocked) {
-        if (unlockRes.loggedOut) {
-          redirectToLoginImmediately();
-          return false;
-        }
-        if (typeof unlockRes.failedAttempts === "number") {
-          setUser((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  isLocked: true,
-                  lockFailedAttempts: unlockRes.failedAttempts!,
-                }
-              : prev
-          );
-        }
-        throw new Error("锁屏密码不正确");
-      }
-
-      if (!unlockRes.lockSalt || !unlockRes.dekWrappedLock) {
-        throw new Error("解锁数据异常，请改用个人数据密钥解锁");
-      }
-
-      const lockKek = await deriveKEK(lockPassword, unlockRes.lockSalt);
-      let rawDek: Uint8Array | null = null;
-
-      try {
-        try {
-          rawDek = await unwrapBytesWithKEK(unlockRes.dekWrappedLock, lockKek);
-        } catch {
-          throw new Error("本地密钥解包失败，请改用个人数据密钥解锁");
-        }
-
-        const importedDek = await importDEK(rawDek);
-
-        const unlockedProfile: UserProfile = {
-          ...user,
-          isLocked: false,
-          lockFailedAttempts: 0,
-        };
-
-        dekRef.current = importedDek;
-        setServerLockSyncFailed(false);
-        setServerLogoutFailed(false);
-        setRedirectingToLogin(false);
-        setUser(unlockedProfile);
-        setDek(importedDek);
-        const now = Date.now();
-        lastActivityRef.current = now;
-        lastHeartbeatRef.current = now;
-        return true;
-      } finally {
-        rawDek?.fill(0);
-      }
-    },
-    [user, redirectToLoginImmediately]
-  );
-
   const updateAutoLock = useCallback(
     async (enabled: boolean, minutes: number, currentPassword?: string) => {
       const res = await securePost<{
@@ -571,75 +488,6 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
     },
     []
   );
-
-  const updateLockPassword = useCallback(
-    async (params: {
-      currentPassword: string;
-      currentVaultKey: string;
-      newLockPassword: string;
-    }) => {
-      if (!user) throw new Error("未获取到当前账号信息");
-      if (params.newLockPassword.length < 4) {
-        throw new Error("锁屏密码至少需要 4 位");
-      }
-      if (params.newLockPassword.length > 64) {
-        throw new Error("锁屏密码最多 64 位");
-      }
-
-      const vaultKek = await deriveKEK(params.currentVaultKey, user.vaultSalt);
-      let rawDek: Uint8Array | null = null;
-
-      try {
-        try {
-          rawDek = await unwrapBytesWithKEK(user.dekWrappedUser, vaultKek);
-        } catch {
-          throw new Error("当前个人数据密钥不正确");
-        }
-
-        const lockSalt = generateVersionedVaultSalt();
-        const lockKek = await deriveKEK(params.newLockPassword, lockSalt);
-        const [dekWrappedLock, dekProof] = await Promise.all([
-          wrapBytesWithKEK(rawDek, lockKek),
-          computeDekProof(rawDek, user.vaultSalt),
-        ]);
-
-        await verifyLockPasswordMaterial({
-          lockPassword: params.newLockPassword,
-          lockSalt,
-          expectedRawDek: rawDek,
-          dekWrappedLock,
-        });
-
-        await securePost<{ updated: boolean; hasLockPassword: boolean }>(
-          "/api/auth/update-settings",
-          {
-            action: "update-lock-password",
-            currentPassword: params.currentPassword,
-            dekProof,
-            lockPassword: params.newLockPassword,
-            lockSalt,
-            dekWrappedLock,
-          }
-        );
-
-        setUser((prev) => (prev ? { ...prev, hasLockPassword: true } : prev));
-      } finally {
-        rawDek?.fill(0);
-      }
-    },
-    [user]
-  );
-
-  const clearLockPassword = useCallback(async (currentPassword: string) => {
-    await securePost<{ updated: boolean; hasLockPassword: boolean }>(
-      "/api/auth/update-settings",
-      {
-        action: "clear-lock-password",
-        currentPassword,
-      }
-    );
-    setUser((prev) => (prev ? { ...prev, hasLockPassword: false } : prev));
-  }, []);
 
   const updatePushDeerKey = useCallback(
     async (params: {
@@ -759,12 +607,9 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
         serverLockSyncFailed,
         serverLogoutFailed,
         unlockWithVaultKey,
-        unlockWithLockPassword,
         lockVault,
         retryServerLock,
         updateAutoLock,
-        updateLockPassword,
-        clearLockPassword,
         updatePushDeerKey,
         changeVaultKey,
         logout,

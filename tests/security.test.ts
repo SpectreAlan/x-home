@@ -55,7 +55,6 @@ import {
   isValidStrictVaultSalt,
   parseVaultSalt,
   unwrapBytesWithKEK,
-  verifyLockPasswordMaterial,
   verifyRotatedVaultMaterial,
   wrapBytesWithKEK,
 } from "../src/lib/crypto/vault";
@@ -90,6 +89,8 @@ import {
 } from "../src/lib/rate-limit";
 import { sanitizeSafeRedirectPath } from "../src/lib/safe-redirect";
 import {
+  isSafeInlinePreviewImage,
+  sanitizeDownloadMimeType,
   toSafeBookmarkHref,
   validateAndNormalizeBookmarkUrl,
 } from "../src/lib/safe-url";
@@ -1300,110 +1301,50 @@ async function testVaultKeyRotationSelfCheck() {
   );
 }
 
-async function testEncryptedLockPasswordDoubleEnvelopeAndRotation() {
-  const rawDek = generateRawDEK();
-  const lockPassword = "2580"; // minimum 4-char custom lock password
-  const lockSalt = generateVersionedVaultSalt();
-  const lockKek = await deriveKEK(lockPassword, lockSalt);
+async function testHardeningMimeSanitizationRedirectsAndBotId() {
+  // 1. Active/scriptable attachment MIME types MUST downgrade to application/octet-stream
+  for (const dangerous of [
+    "image/svg+xml",
+    "image/svg+xml; charset=utf-8",
+    "text/html",
+    "application/xhtml+xml",
+    "text/javascript",
+    "application/javascript",
+    "text/xml",
+    "application/xml",
+    "",
+  ]) {
+    assert.equal(sanitizeDownloadMimeType(dangerous), "application/octet-stream");
+  }
+  assert.equal(sanitizeDownloadMimeType("image/png"), "image/png");
+  assert.equal(sanitizeDownloadMimeType("application/pdf"), "application/pdf");
 
-  const clientDekWrappedLock = await wrapBytesWithKEK(rawDek, lockKek);
+  // 2. Inline image preview MUST reject SVG by both MIME type and file extension
+  assert.equal(isSafeInlinePreviewImage("image/svg+xml", "vector.svg"), false);
+  assert.equal(isSafeInlinePreviewImage("application/octet-stream", "icon.SVG"), false);
+  assert.equal(isSafeInlinePreviewImage("image/png", "icon.svg"), false);
+  assert.equal(isSafeInlinePreviewImage("image/png", "shot.png"), true);
+  assert.equal(isSafeInlinePreviewImage("", "photo.webp"), true);
 
-  // 1. Pre-submit self-check passes for valid lock wrapping
-  await verifyLockPasswordMaterial({
-    lockPassword,
-    lockSalt,
-    expectedRawDek: rawDek,
-    dekWrappedLock: clientDekWrappedLock,
-  });
-
-  // Wrong lock password / mismatched DEK MUST fail self-check
-  await assert.rejects(
-    () =>
-      verifyLockPasswordMaterial({
-        lockPassword: "9999",
-        lockSalt,
-        expectedRawDek: rawDek,
-        dekWrappedLock: clientDekWrappedLock,
-      }),
-    /无法使用锁屏密码解包 DEK/
-  );
-  await assert.rejects(
-    () =>
-      verifyLockPasswordMaterial({
-        lockPassword,
-        lockSalt,
-        expectedRawDek: generateRawDEK(),
-        dekWrappedLock: clientDekWrappedLock,
-      }),
-    /原始 DEK 不一致/
-  );
-
-  // 2. Server-side scrypt hash + double-layer AES-GCM encryption protects 4-char PIN from offline DB dump brute-force
-  const lockHash = await hashPasswordAsync(lockPassword);
-  assert.ok(lockHash.startsWith("scrypt:"));
-  assert.equal(await verifyPasswordAsync(lockPassword, lockHash), true);
-  assert.equal(await verifyPasswordAsync("0000", lockHash), false);
-
-  const keyV1 = "1".repeat(64);
-  const keyV2 = "2".repeat(64);
-  const envV1 = { nodeEnv: "production", serverDataKey: keyV1, serverDataKeyId: "data-v1" };
-  const envRotate = {
-    nodeEnv: "production",
-    serverDataKey: keyV2,
-    serverDataKeyId: "data-v2",
-    serverDataKeyPrevious: keyV1,
-    serverDataKeyPreviousId: "data-v1",
-  };
-  const envV2Only = { nodeEnv: "production", serverDataKey: keyV2, serverDataKeyId: "data-v2" };
-
-  const serverEncDekLock = encryptWithServerKey(clientDekWrappedLock, envV1);
-  assert.ok(serverEncDekLock.startsWith("v2:data-v1:"));
-
-  // 3. Server key rotation engine rotates BOTH pushdeerKeyEnc AND lock-wrapped DEK!
-  const rows = [
-    {
-      id: USER_A,
-      username: "admin",
-      pushdeerKeyEnc: encryptWithServerKey("PDU_ADMIN_KEY", envV1),
-      dekWrappedLockEnc: serverEncDekLock,
-    },
-  ];
-
-  const rot = await runServerKeyRotationEngine(
-    {
-      fetchAllRows: async () => rows.map((r) => ({ ...r })),
-      compareAndSwap: async (id, expectedPush, nextPush, extra) => {
-        const target = rows.find((r) => r.id === id);
-        if (!target || target.pushdeerKeyEnc !== expectedPush) return false;
-        if (target.dekWrappedLockEnc !== extra?.expectedDekWrappedLockEnc) return false;
-        target.pushdeerKeyEnc = nextPush;
-        target.dekWrappedLockEnc = extra?.newDekWrappedLockEnc ?? "";
-        return true;
-      },
-    },
-    { env: envRotate, maxPasses: 2 }
-  );
-  assert.equal(rot.rotatedCount, 1);
-  assert.equal(decryptWithServerKey(rows[0].dekWrappedLockEnc, envV2Only), clientDekWrappedLock);
-
-  // Full end-to-end unwrap after server key rotation recovers exact DEK!
-  const recoveredDek = await unwrapBytesWithKEK(
-    decryptWithServerKey(rows[0].dekWrappedLockEnc, envV2Only),
-    await deriveKEK(lockPassword, lockSalt)
-  );
-  assert.deepEqual(recoveredDek, rawDek);
+  // 3. Post-login redirect whitelist covers /totp and /reminders while blocking external/bypass paths
+  const origin = "https://x.vercelpro.com";
+  assert.equal(sanitizeSafeRedirectPath("/totp", origin), "/totp");
+  assert.equal(sanitizeSafeRedirectPath("/reminders?new=1", origin), "/reminders?new=1");
+  assert.equal(sanitizeSafeRedirectPath("//evil.com/totp", origin), "/");
+  assert.equal(sanitizeSafeRedirectPath("/\\evil.com", origin), "/");
 
   console.log(
-    "[PASS] 21. Encrypted 4+ char lock password double-envelope, self-check & server key rotation"
+    "[PASS] 21. SVG/HTML MIME downgrade, inline preview guard & /totp+/reminders safe redirect"
   );
 }
 
 async function testBotIdRoutesTrustedDeviceAndSuspiciousAlert() {
-  // 1. BotID protected routes must cover public auth mutation endpoints and exclude cron endpoints
+  // 1. BotID protected routes must cover public auth mutation endpoints (including test-pushdeer) and exclude cron endpoints
   const routeKeys = PROTECTED_BOTID_ROUTES.map((r) => `${r.method}:${r.path}`);
   assert.ok(routeKeys.includes("POST:/api/auth/login-init"));
   assert.ok(routeKeys.includes("POST:/api/auth/login-verify"));
   assert.ok(routeKeys.includes("POST:/api/auth/register"));
+  assert.ok(routeKeys.includes("POST:/api/auth/test-pushdeer"));
   assert.ok(
     !PROTECTED_BOTID_ROUTES.some((r) => r.path.includes("/api/cron")),
     "Cron routes must never be gated by browser BotID"
@@ -1824,7 +1765,7 @@ async function main() {
   await testVersionedServerDataKeyRotation();
   await testStrictKeyRotationEngineAndRollingDeployOtp();
   await testVaultKeyRotationSelfCheck();
-  await testEncryptedLockPasswordDoubleEnvelopeAndRotation();
+  await testHardeningMimeSanitizationRedirectsAndBotId();
   await testBotIdRoutesTrustedDeviceAndSuspiciousAlert();
   await testTotpRfc6238AndOtpAuthAndAad();
   await testReminderSchedulingLunarRepeatAdvanceAndAad();

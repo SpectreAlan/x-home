@@ -11,4 +11,5 @@ export const PROTECTED_BOTID_ROUTES: BotIdProtectedRoute[] = [
   { path: "/api/auth/login-init", method: "POST" },
   { path: "/api/auth/login-verify", method: "POST" },
   { path: "/api/auth/register", method: "POST" },
+  { path: "/api/auth/test-pushdeer", method: "POST" },
 ];

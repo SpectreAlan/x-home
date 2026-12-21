@@ -20,6 +20,7 @@ import {
   formatReminderDateTime,
   formatRepeatLabel,
 } from "./reminder-schedule";
+import { sanitizeDownloadMimeType } from "./safe-url";
 import type {
   BookmarkPayload,
   DecryptedBookmark,
@@ -898,8 +899,11 @@ export async function decryptNoteAttachmentBlob(
     chunkCount: att.chunkCount,
     archivePassword: att.archivePassword,
   });
+  const safeMime = sanitizeDownloadMimeType(
+    att.mimeType || extracted.blob.type
+  );
   const typedBlob = new Blob([extracted.blob], {
-    type: att.mimeType || extracted.blob.type || "application/octet-stream",
+    type: safeMime,
   });
   return {
     filename: att.originalName || extracted.filename,
@@ -957,7 +961,10 @@ export async function downloadAndDecryptFile(params: {
 }
 
 export function triggerBrowserDownload(blob: Blob, filename: string) {
-  const url = URL.createObjectURL(blob);
+  const safeBlob = new Blob([blob], {
+    type: sanitizeDownloadMimeType(blob.type),
+  });
+  const url = URL.createObjectURL(safeBlob);
   const a = document.createElement("a");
   a.href = url;
   a.download = filename;

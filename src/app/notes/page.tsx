@@ -33,6 +33,7 @@ import { useVault } from "@/components/providers/VaultProvider";
 import { IosModal } from "@/components/ui/IosModal";
 import { IosSwitch } from "@/components/ui/IosSwitch";
 import { TtlBadge, TtlSelector } from "@/components/ui/TtlSelector";
+import { isSafeInlinePreviewImage } from "@/lib/safe-url";
 import { computeExpiresAt, type TtlPreset } from "@/lib/ttl";
 import type {
   DecryptedNote,
@@ -83,8 +84,7 @@ interface LightboxPreview {
 }
 
 function isImageMime(mime: string, name: string): boolean {
-  if (mime?.startsWith("image/")) return true;
-  return /\.(png|jpe?g|gif|webp|bmp|avif|svg)$/i.test(name || "");
+  return isSafeInlinePreviewImage(mime, name);
 }
 
 function makeScreenshotFilename(mimeType: string): string {

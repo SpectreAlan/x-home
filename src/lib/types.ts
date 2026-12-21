@@ -164,7 +164,6 @@ export interface UserProfile {
   vaultSalt: string;
   dekWrappedUser: string;
   hasPushKey: boolean;
-  hasLockPassword: boolean;
   autoLockEnabled: boolean;
   autoLockMinutes: number;
   isLocked: boolean;

@@ -35,6 +35,7 @@ import {
   formatReminderDateTime,
   formatRepeatLabel,
 } from "@/lib/reminder-schedule";
+import { toSafeBookmarkHref } from "@/lib/safe-url";
 import type {
   DecryptedBookmark,
   DecryptedFile,
@@ -654,20 +655,19 @@ export default function HomePage() {
                         )}
                       </div>
                       <div className="mt-3.5 flex flex-wrap items-center gap-1.5 border-t border-[var(--ios-border)] pt-2.5">
-                        {bm.data.url && (
-                          <a
-                            href={
-                              bm.data.url.startsWith("http")
-                                ? bm.data.url
-                                : `https://${bm.data.url}`
-                            }
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 rounded-full bg-[var(--ios-tint)]/12 px-2.5 py-1 text-xs font-medium text-[var(--ios-tint)]"
-                          >
-                            <ExternalLink className="h-3 w-3" /> 打开
-                          </a>
-                        )}
+                        {(() => {
+                          const safeHref = toSafeBookmarkHref(bm.data.url);
+                          return safeHref ? (
+                            <a
+                              href={safeHref}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 rounded-full bg-[var(--ios-tint)]/12 px-2.5 py-1 text-xs font-medium text-[var(--ios-tint)]"
+                            >
+                              <ExternalLink className="h-3 w-3" /> 打开
+                            </a>
+                          ) : null;
+                        })()}
                         {bm.data.username && (
                           <button
                             type="button"

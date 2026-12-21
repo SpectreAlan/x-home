@@ -27,9 +27,6 @@ export const POST = withEncryptedApi(
         vaultSalt: user.vaultSalt,
         dekWrappedUser: user.dekWrappedUser,
         hasPushKey: Boolean(user.pushdeerKeyEnc),
-        hasLockPassword: Boolean(
-          user.lockPasswordHash && user.lockSalt && user.dekWrappedLockEnc
-        ),
         autoLockEnabled: user.autoLockEnabled,
         autoLockMinutes: user.autoLockMinutes,
         // Per-session lock status from authoritative sessions table

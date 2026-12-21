@@ -216,37 +216,6 @@ export async function verifyRotatedVaultMaterial(params: {
 }
 
 /**
- * Client-side pre-submit cryptographic self-verification before saving a custom Lock Password.
- * Re-derives the lock KEK from `(lockPassword, lockSalt)`, unwraps `dekWrappedLock`,
- * verifies constant-time byte identity with the original DEK, and confirms WebCrypto import succeeds.
- */
-export async function verifyLockPasswordMaterial(params: {
-  lockPassword: string;
-  lockSalt: string;
-  expectedRawDek: Uint8Array;
-  dekWrappedLock: string;
-}): Promise<void> {
-  const verifyKek = await deriveKEK(params.lockPassword, params.lockSalt);
-  let unwrappedDek: Uint8Array | null = null;
-
-  try {
-    try {
-      unwrappedDek = await unwrapBytesWithKEK(params.dekWrappedLock, verifyKek);
-    } catch {
-      throw new Error("锁屏密码封装自检失败：无法使用锁屏密码解包 DEK");
-    }
-
-    if (!constantTimeBytesEqual(unwrappedDek, params.expectedRawDek)) {
-      throw new Error("锁屏密码封装自检失败：解包后的 DEK 与原始 DEK 不一致");
-    }
-
-    await importDEK(unwrappedDek);
-  } finally {
-    unwrappedDek?.fill(0);
-  }
-}
-
-/**
  * Wrap raw DEK bytes with user's KEK -> "ivBase64.cipherBase64"
  */
 export async function wrapBytesWithKEK(

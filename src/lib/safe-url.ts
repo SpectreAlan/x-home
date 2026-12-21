@@ -87,3 +87,41 @@ export function toSafeBookmarkHref(raw: string): string | null {
   const res = validateAndNormalizeBookmarkUrl(raw);
   return res.ok ? res.url : null;
 }
+
+const DANGEROUS_INLINE_MIMES = new Set([
+  "image/svg+xml",
+  "text/html",
+  "application/xhtml+xml",
+  "text/javascript",
+  "application/javascript",
+  "application/x-javascript",
+  "text/xml",
+  "application/xml",
+]);
+
+/**
+ * Forces scriptable/active MIME types (SVG, HTML, XHTML, JS, XML) to `application/octet-stream`
+ * so decrypted attachment Blobs can never execute scripts if opened in a same-origin tab.
+ */
+export function sanitizeDownloadMimeType(rawMime?: string): string {
+  const normalized = (rawMime || "").split(";")[0].trim().toLowerCase();
+  if (!normalized || DANGEROUS_INLINE_MIMES.has(normalized)) {
+    return "application/octet-stream";
+  }
+  return normalized;
+}
+
+/**
+ * Returns true ONLY for raster image attachments safe for inline `blob:` preview (explicitly blocks SVG).
+ */
+export function isSafeInlinePreviewImage(mime?: string, name?: string): boolean {
+  const lowerMime = (mime || "").split(";")[0].trim().toLowerCase();
+  const lowerName = (name || "").trim().toLowerCase();
+  if (lowerMime.includes("svg") || lowerName.endsWith(".svg")) {
+    return false;
+  }
+  if (lowerMime.startsWith("image/")) {
+    return true;
+  }
+  return /\.(png|jpe?g|gif|webp|bmp|avif)$/i.test(lowerName);
+}

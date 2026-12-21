@@ -410,7 +410,6 @@ export interface ServerKeyRotationRow {
   id: string;
   username: string;
   pushdeerKeyEnc: string;
-  dekWrappedLockEnc?: string | null;
 }
 
 export interface ServerKeyRotationAdapter {
@@ -418,11 +417,7 @@ export interface ServerKeyRotationAdapter {
   compareAndSwap: (
     id: string,
     expectedCiphertext: string,
-    newCiphertext: string,
-    extra?: {
-      expectedDekWrappedLockEnc?: string | null;
-      newDekWrappedLockEnc?: string | null;
-    }
+    newCiphertext: string
   ) => Promise<boolean>;
   onRotated?: (pass: number, username: string) => void;
   onConcurrentSkip?: (pass: number, username: string) => void;
@@ -432,22 +427,15 @@ function rowDecryptableWithPrimaryOnly(
   row: ServerKeyRotationRow,
   env?: ServerDataKeyEnv
 ): boolean {
-  if (!canDecryptWithPrimaryKeyOnly(row.pushdeerKeyEnc, env)) return false;
-  if (
-    row.dekWrappedLockEnc &&
-    !canDecryptWithPrimaryKeyOnly(row.dekWrappedLockEnc, env)
-  ) {
-    return false;
-  }
-  return true;
+  return canDecryptWithPrimaryKeyOnly(row.pushdeerKeyEnc, env);
 }
 
 /**
  * Reusable, strictly verified key-rotation engine shared by `src/db/rotate-server-key.ts` and tests:
  * 1. Validates unique non-reserved `kid` config before touching any row.
- * 2. Tests EVERY row (PushDeer + optional lock-wrapped DEK) via `canDecryptWithPrimaryKeyOnly`.
- * 3. Uses CAS updates and retries concurrently modified rows up to `maxPasses`.
- * 4. Runs a mandatory full-table post-rotation primary-only verification pass and throws if ANY row fails.
+ * 2. Tests EVERY row via `canDecryptWithPrimaryKeyOnly`, re-encrypts under active primary key with CAS,
+ *    and retries concurrently modified rows up to `maxPasses`.
+ * 3. Runs a mandatory full-table post-rotation primary-only verification pass and throws if ANY row fails.
  */
 export async function runServerKeyRotationEngine(
   adapter: ServerKeyRotationAdapter,
@@ -475,21 +463,13 @@ export async function runServerKeyRotationEngine(
         continue;
       }
 
-      const nextPushKey = canDecryptWithPrimaryKeyOnly(row.pushdeerKeyEnc, env)
-        ? row.pushdeerKeyEnc
-        : reencryptWithActiveServerKey(row.pushdeerKeyEnc, env);
-      const nextLockDek =
-        row.dekWrappedLockEnc &&
-        !canDecryptWithPrimaryKeyOnly(row.dekWrappedLockEnc, env)
-          ? reencryptWithActiveServerKey(row.dekWrappedLockEnc, env)
-          : row.dekWrappedLockEnc ?? null;
+      const nextPushKey = reencryptWithActiveServerKey(row.pushdeerKeyEnc, env);
 
       if (
         !rowDecryptableWithPrimaryOnly(
           {
             ...row,
             pushdeerKeyEnc: nextPushKey,
-            dekWrappedLockEnc: nextLockDek,
           },
           env
         )
@@ -502,11 +482,7 @@ export async function runServerKeyRotationEngine(
       const swapped = await adapter.compareAndSwap(
         row.id,
         row.pushdeerKeyEnc,
-        nextPushKey,
-        {
-          expectedDekWrappedLockEnc: row.dekWrappedLockEnc ?? null,
-          newDekWrappedLockEnc: nextLockDek,
-        }
+        nextPushKey
       );
       if (swapped) {
         totalRotated++;

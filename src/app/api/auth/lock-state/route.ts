@@ -4,11 +4,10 @@ import { getDb, getNeonSql } from "@/db";
 import { sessions, users } from "@/db/schema";
 import { ApiError, withEncryptedApi } from "@/lib/api-wrapper";
 import {
-  decryptWithServerKey,
   isCurrentStoredDekProofFormat,
-  verifyPasswordAsync,
   verifyStoredDekProof,
 } from "@/lib/crypto/server-crypto";
+import { consumeRateLimit } from "@/lib/rate-limit";
 import {
   SESSION_COOKIE_NAME,
   getSessionCookieOptions,
@@ -26,10 +25,6 @@ const schema = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("unlock"),
     dekProof: z.string().min(40).max(128).regex(BASE64_REGEX),
-  }),
-  z.object({
-    action: z.literal("unlock-lock-password"),
-    lockPassword: z.string().min(1).max(64),
   }),
   z.object({ action: z.literal("unlock-failed") }),
 ]);
@@ -113,6 +108,19 @@ export const POST = withEncryptedApi(
       };
     }
 
+    // Per-session burst guard on unlock / unlock-failed to prevent parallel DB hammering
+    const unlockBurst = await consumeRateLimit({
+      key: `lock-unlock-sess:${sid}`,
+      maxRequests: 15,
+      windowSeconds: 600,
+    });
+    if (!unlockBurst.allowed) {
+      throw new ApiError(
+        `解锁请求过于频繁，请 ${unlockBurst.retryAfterSeconds} 秒后再试`,
+        429
+      );
+    }
+
     const recordFailure = async () => {
       const txRes = await neonSql.transaction((tx) => [
         tx`SELECT pg_advisory_xact_lock(hashtext(${`user-sec:${uid}`}))`,
@@ -124,7 +132,10 @@ export const POST = withEncryptedApi(
                 WHEN lock_failed_attempts + 1 >= ${MAX_LOCK_ATTEMPTS}::int THEN COALESCE(revoked_at, now())
                 ELSE revoked_at
               END
-          WHERE id = ${sid}::uuid AND user_id = ${uid}::uuid AND revoked_at IS NULL
+          WHERE id = ${sid}::uuid
+            AND user_id = ${uid}::uuid
+            AND revoked_at IS NULL
+            AND lock_failed_attempts < ${MAX_LOCK_ATTEMPTS}::int
           RETURNING lock_failed_attempts
         `,
       ]);
@@ -154,78 +165,23 @@ export const POST = withEncryptedApi(
       return recordFailure();
     }
 
-    if (parsed.data.action === "unlock-lock-password") {
-      if (
-        !user.lockPasswordHash ||
-        !user.lockSalt ||
-        !user.dekWrappedLockEnc
-      ) {
-        throw new ApiError("尚未设置锁屏密码，请使用个人数据密钥解锁", 400);
-      }
-
-      const lockPwdOk = await verifyPasswordAsync(
-        parsed.data.lockPassword,
-        user.lockPasswordHash
-      );
-      if (!lockPwdOk) {
-        return recordFailure();
-      }
-
-      let dekWrappedLock: string;
-      try {
-        dekWrappedLock = decryptWithServerKey(user.dekWrappedLockEnc);
-      } catch {
-        throw new ApiError("锁屏密钥数据异常，请改用个人数据密钥解锁", 500);
-      }
-
-      const unlockRes = await neonSql.transaction((tx) => [
-        tx`SELECT pg_advisory_xact_lock(hashtext(${`user-sec:${uid}`}))`,
-        tx`
-          UPDATE sessions
-          SET is_locked = false,
-              lock_failed_attempts = 0,
-              last_seen_at = now()
-          WHERE id = ${sid}::uuid
-            AND user_id = ${uid}::uuid
-            AND revoked_at IS NULL
-            AND expires_at > now()
-            AND EXISTS (
-              SELECT 1 FROM users
-              WHERE id = ${uid}::uuid
-                AND is_active = true
-                AND deleting_at IS NULL
-                AND credential_version = sessions.credential_version
-            )
-          RETURNING id
-        `,
-      ]);
-      if ((unlockRes[1] as Array<{ id: string }>).length === 0) {
-        throw new ApiError("会话已失效或已被撤销，请重新登录", 401, {
-          clearSessionCookie: true,
-        });
-      }
-
-      return {
-        unlocked: true,
-        loggedOut: false,
-        isLocked: false,
-        failedAttempts: 0,
-        remaining: MAX_LOCK_ATTEMPTS,
-        lockSalt: user.lockSalt,
-        dekWrappedLock,
-      };
-    }
-
     // action === "unlock": strictly require current `v2s:` stored proof format;
     // reject malformed/corrupted stored proof cleanly without leaking internal details.
     if (!isCurrentStoredDekProofFormat(user.dekProofHash)) {
       throw new ApiError("账号安全凭证异常，请重新登录或联系管理员处理", 403);
     }
 
-    if (!verifyStoredDekProof(parsed.data.dekProof, user.dekProofHash)) {
+    const proofMatched = verifyStoredDekProof(
+      parsed.data.dekProof,
+      user.dekProofHash
+    );
+    if (!proofMatched) {
       return recordFailure();
     }
 
+    // Atomically serialize unlock under `user-sec` advisory lock and enforce
+    // `lock_failed_attempts < MAX_LOCK_ATTEMPTS` + `dek_proof_hash` equality
+    // so parallel wrong-attempt storms or concurrent key rotations can never race past revocation.
     const unlockRes = await neonSql.transaction((tx) => [
       tx`SELECT pg_advisory_xact_lock(hashtext(${`user-sec:${uid}`}))`,
       tx`
@@ -236,6 +192,7 @@ export const POST = withEncryptedApi(
         WHERE id = ${sid}::uuid
           AND user_id = ${uid}::uuid
           AND revoked_at IS NULL
+          AND lock_failed_attempts < ${MAX_LOCK_ATTEMPTS}::int
           AND expires_at > now()
           AND EXISTS (
             SELECT 1 FROM users
@@ -243,6 +200,7 @@ export const POST = withEncryptedApi(
               AND is_active = true
               AND deleting_at IS NULL
               AND credential_version = sessions.credential_version
+              AND dek_proof_hash = ${user.dekProofHash}::text
           )
         RETURNING id
       `,

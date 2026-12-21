@@ -15,6 +15,7 @@ const schema = z.object({
 export const POST = withEncryptedApi(
   {
     requireAuth: false,
+    requireBotId: true,
     sharedIngressLimit: {
       keyPrefix: "test-push-ingress",
       maxPerIp: 10,

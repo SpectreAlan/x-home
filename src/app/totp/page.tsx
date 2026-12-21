@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { motion } from "framer-motion";
 import {
   ChevronDown,
@@ -18,6 +18,7 @@ import {
 import { AppShell } from "@/components/layout/AppShell";
 import { useConfirm } from "@/components/providers/ConfirmProvider";
 import { useToast } from "@/components/providers/ToastProvider";
+import { useVaultData } from "@/components/providers/VaultDataProvider";
 import { useVault } from "@/components/providers/VaultProvider";
 import { IosModal } from "@/components/ui/IosModal";
 import { IosSwitch } from "@/components/ui/IosSwitch";
@@ -34,7 +35,6 @@ import type { DecryptedTotp, TotpPayload } from "@/lib/types";
 import {
   createTotpEntry,
   deleteTotpEntry,
-  fetchTotpEntries,
   updateTotpEntry,
 } from "@/lib/vault-service";
 
@@ -45,11 +45,16 @@ function getIssuerInitial(issuer: string): string {
 
 export default function TotpPage() {
   const { user, dek, isUnlocked } = useVault();
+  const {
+    totps: entries,
+    totpsLoaded,
+    setTotps: setEntries,
+    refreshTotps,
+  } = useVaultData();
   const { showToast } = useToast();
   const { confirm } = useConfirm();
 
-  const [entries, setEntries] = useState<DecryptedTotp[]>([]);
-  const [loading, setLoading] = useState(true);
+  const loading = !totpsLoaded;
   const [query, setQuery] = useState("");
   const [selectedCat, setSelectedCat] = useState("全部");
 
@@ -70,22 +75,16 @@ export default function TotpPage() {
   const [customDate, setCustomDate] = useState("");
   const [saving, setSaving] = useState(false);
 
-  const loadEntries = useCallback(async () => {
-    if (!dek) return;
-    setLoading(true);
-    try {
-      const list = await fetchTotpEntries(dek, user?.id);
-      setEntries(list);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : "加载 2FA 令牌失败", "error");
-    } finally {
-      setLoading(false);
-    }
-  }, [dek, user?.id, showToast]);
-
   useEffect(() => {
-    if (isUnlocked) loadEntries();
-  }, [isUnlocked, loadEntries]);
+    if (isUnlocked) {
+      refreshTotps({ silent: true }).catch((err) => {
+        showToast(
+          err instanceof Error ? err.message : "加载 2FA 令牌失败",
+          "error"
+        );
+      });
+    }
+  }, [isUnlocked, refreshTotps, showToast]);
 
   const openCreate = () => {
     setEditing(null);

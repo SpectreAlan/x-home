@@ -1,9 +1,10 @@
 "use client";
 
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { BellRing, CheckCircle2, Clock, Volume2, X } from "lucide-react";
 import { useToast } from "@/components/providers/ToastProvider";
+import { useVaultData } from "@/components/providers/VaultDataProvider";
 import { useVault } from "@/components/providers/VaultProvider";
 import {
   formatAdvanceLabel,
@@ -12,11 +13,7 @@ import {
 } from "@/lib/reminder-schedule";
 import { playReminderChime, primeReminderAudio } from "@/lib/reminder-sound";
 import type { DecryptedReminder } from "@/lib/types";
-import {
-  completeReminder,
-  fetchReminders,
-  triggerReminderPush,
-} from "@/lib/vault-service";
+import { completeReminder, triggerReminderPush } from "@/lib/vault-service";
 
 interface ActiveAlert {
   key: string;
@@ -27,6 +24,7 @@ interface ActiveAlert {
 
 export function ReminderWatcher() {
   const { user, dek, isUnlocked } = useVault();
+  const { reminders, setReminders, refreshReminders } = useVaultData();
   const { showToast } = useToast();
 
   const remindersRef = useRef<DecryptedReminder[]>([]);
@@ -35,18 +33,12 @@ export function ReminderWatcher() {
   const [completingId, setCompletingId] = useState<string | null>(null);
 
   useEffect(() => {
+    remindersRef.current = reminders;
+  }, [reminders]);
+
+  useEffect(() => {
     primeReminderAudio();
   }, []);
-
-  const refreshReminders = useCallback(async () => {
-    if (!isUnlocked || !dek || !user?.id) return;
-    try {
-      const list = await fetchReminders(dek, user.id);
-      remindersRef.current = list;
-    } catch {
-      // Quietly ignore transient network blips during background sync
-    }
-  }, [isUnlocked, dek, user?.id]);
 
   useEffect(() => {
     if (!isUnlocked || !dek || !user?.id) {
@@ -54,18 +46,13 @@ export function ReminderWatcher() {
       setAlerts([]);
       return;
     }
-    void refreshReminders();
+    void refreshReminders({ silent: true }).catch(() => {});
 
-    const onChanged = () => {
-      void refreshReminders();
-    };
-    window.addEventListener("xhome:reminders-changed", onChanged);
     const syncTimer = window.setInterval(() => {
-      void refreshReminders();
+      void refreshReminders({ force: true, silent: true }).catch(() => {});
     }, 60_000);
 
     return () => {
-      window.removeEventListener("xhome:reminders-changed", onChanged);
       window.clearInterval(syncTimer);
     };
   }, [isUnlocked, dek, user?.id, refreshReminders]);
@@ -152,12 +139,17 @@ export function ReminderWatcher() {
             eventTimeText,
           })
             .then(() => {
-              // Update local copy so we don't re-check before next 60s sync
-              if (phase === "advance") {
-                r.advanceNotifiedAt = new Date().toISOString();
-              } else {
-                r.dueNotifiedAt = new Date().toISOString();
-              }
+              // Immutably mark notified in shared store so we don't re-check before next 60s sync
+              const notifiedAt = new Date().toISOString();
+              setReminders((prev) =>
+                prev.map((item) =>
+                  item.id === r.id
+                    ? phase === "advance"
+                      ? { ...item, advanceNotifiedAt: notifiedAt }
+                      : { ...item, dueNotifiedAt: notifiedAt }
+                    : item
+                )
+              );
             })
             .catch(() => {});
         };
@@ -184,7 +176,7 @@ export function ReminderWatcher() {
     checkDue();
     const timer = window.setInterval(checkDue, 5_000);
     return () => window.clearInterval(timer);
-  }, [isUnlocked, dek, user?.id, showToast]);
+  }, [isUnlocked, dek, user?.id, setReminders, showToast]);
 
   const handleCompleteFromAlert = async (alert: ActiveAlert) => {
     if (!dek || !user?.id) return;
@@ -193,6 +185,9 @@ export function ReminderWatcher() {
       const res = await completeReminder(dek, alert.reminder, {
         ownerUserId: user.id,
       });
+      setReminders((prev) =>
+        prev.map((x) => (x.id === alert.reminder.id ? res.item : x))
+      );
       setAlerts((prev) =>
         prev.filter((a) => a.reminder.id !== alert.reminder.id)
       );

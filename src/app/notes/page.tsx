@@ -29,6 +29,7 @@ import {
 import { AppShell } from "@/components/layout/AppShell";
 import { useConfirm } from "@/components/providers/ConfirmProvider";
 import { useToast } from "@/components/providers/ToastProvider";
+import { useVaultData } from "@/components/providers/VaultDataProvider";
 import { useVault } from "@/components/providers/VaultProvider";
 import { IosModal } from "@/components/ui/IosModal";
 import { IosSwitch } from "@/components/ui/IosSwitch";
@@ -46,7 +47,6 @@ import {
   decryptNoteAttachmentBlob,
   deleteFileRecord,
   deleteNote,
-  fetchNotes,
   formatFileSize,
   triggerBrowserDownload,
   updateNote,
@@ -99,11 +99,11 @@ function makeScreenshotFilename(mimeType: string): string {
 function NotesContent() {
   const searchParams = useSearchParams();
   const { user, dek, isUnlocked } = useVault();
+  const { notes, notesLoaded, setNotes, refreshNotes } = useVaultData();
   const { showToast } = useToast();
   const { confirm } = useConfirm();
 
-  const [notes, setNotes] = useState<DecryptedNote[]>([]);
-  const [loading, setLoading] = useState(true);
+  const loading = !notesLoaded;
   const [query, setQuery] = useState("");
   const [selectedTag, setSelectedTag] = useState<string>("全部");
 
@@ -168,22 +168,13 @@ function NotesContent() {
     };
   }, [revokePendingPreviews]);
 
-  const loadNotes = useCallback(async () => {
-    if (!dek) return;
-    setLoading(true);
-    try {
-      const list = await fetchNotes(dek, user?.id);
-      setNotes(list);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : "加载便签失败", "error");
-    } finally {
-      setLoading(false);
-    }
-  }, [dek, user?.id, showToast]);
-
   useEffect(() => {
-    if (isUnlocked) loadNotes();
-  }, [isUnlocked, loadNotes]);
+    if (isUnlocked) {
+      refreshNotes({ silent: true }).catch((err) => {
+        showToast(err instanceof Error ? err.message : "加载便签失败", "error");
+      });
+    }
+  }, [isUnlocked, refreshNotes, showToast]);
 
   const openCreateModal = useCallback(() => {
     setEditing(null);

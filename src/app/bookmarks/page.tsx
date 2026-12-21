@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { motion } from "framer-motion";
 import {
   Copy,
@@ -21,6 +21,7 @@ import {
 import { AppShell } from "@/components/layout/AppShell";
 import { useConfirm } from "@/components/providers/ConfirmProvider";
 import { useToast } from "@/components/providers/ToastProvider";
+import { useVaultData } from "@/components/providers/VaultDataProvider";
 import { useVault } from "@/components/providers/VaultProvider";
 import { IosModal } from "@/components/ui/IosModal";
 import { IosSwitch } from "@/components/ui/IosSwitch";
@@ -45,7 +46,6 @@ import type {
 import {
   createBookmark,
   deleteBookmark,
-  fetchBookmarks,
   updateBookmark,
 } from "@/lib/vault-service";
 
@@ -68,11 +68,12 @@ function getDomainInitial(url: string, title: string): string {
 
 export default function BookmarksPage() {
   const { user, dek, isUnlocked } = useVault();
+  const { bookmarks, bookmarksLoaded, setBookmarks, refreshBookmarks } =
+    useVaultData();
   const { showToast } = useToast();
   const { confirm } = useConfirm();
 
-  const [bookmarks, setBookmarks] = useState<DecryptedBookmark[]>([]);
-  const [loading, setLoading] = useState(true);
+  const loading = !bookmarksLoaded;
   const [query, setQuery] = useState("");
   const [selectedCat, setSelectedCat] = useState("全部");
   const [revealedIds, setRevealedIds] = useState<Record<string, boolean>>({});
@@ -97,22 +98,13 @@ export default function BookmarksPage() {
   const [customDate, setCustomDate] = useState("");
   const [saving, setSaving] = useState(false);
 
-  const loadBookmarks = useCallback(async () => {
-    if (!dek) return;
-    setLoading(true);
-    try {
-      const list = await fetchBookmarks(dek, user?.id);
-      setBookmarks(list);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : "加载网站失败", "error");
-    } finally {
-      setLoading(false);
-    }
-  }, [dek, user?.id, showToast]);
-
   useEffect(() => {
-    if (isUnlocked) loadBookmarks();
-  }, [isUnlocked, loadBookmarks]);
+    if (isUnlocked) {
+      refreshBookmarks({ silent: true }).catch((err) => {
+        showToast(err instanceof Error ? err.message : "加载网站失败", "error");
+      });
+    }
+  }, [isUnlocked, refreshBookmarks, showToast]);
 
   const openCreate = () => {
     setEditing(null);

@@ -3,6 +3,7 @@ import "./globals.css";
 import { ConfirmProvider } from "@/components/providers/ConfirmProvider";
 import { ThemeProvider } from "@/components/providers/ThemeProvider";
 import { ToastProvider } from "@/components/providers/ToastProvider";
+import { VaultDataProvider } from "@/components/providers/VaultDataProvider";
 import { VaultProvider } from "@/components/providers/VaultProvider";
 import { AntiDebugGuard } from "@/components/security/AntiDebugGuard";
 
@@ -44,7 +45,9 @@ export default function RootLayout({
         <ThemeProvider>
           <ToastProvider>
             <ConfirmProvider>
-              <VaultProvider>{children}</VaultProvider>
+              <VaultProvider>
+                <VaultDataProvider>{children}</VaultDataProvider>
+              </VaultProvider>
             </ConfirmProvider>
           </ToastProvider>
         </ThemeProvider>

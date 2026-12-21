@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { useToast } from "@/components/providers/ToastProvider";
+import { useVaultData } from "@/components/providers/VaultDataProvider";
 import { useVault } from "@/components/providers/VaultProvider";
 import { TotpCodeDisplay } from "@/components/ui/TotpCodeDisplay";
 import { TtlBadge } from "@/components/ui/TtlSelector";
@@ -36,78 +37,46 @@ import {
   formatRepeatLabel,
 } from "@/lib/reminder-schedule";
 import { toSafeBookmarkHref } from "@/lib/safe-url";
-import type {
-  DecryptedBookmark,
-  DecryptedFile,
-  DecryptedNote,
-  DecryptedReminder,
-  DecryptedTotp,
-} from "@/lib/types";
-import {
-  completeReminder,
-  fetchBookmarks,
-  fetchFiles,
-  fetchNotes,
-  fetchReminders,
-  fetchTotpEntries,
-  formatFileSize,
-} from "@/lib/vault-service";
+import type { DecryptedReminder } from "@/lib/types";
+import { completeReminder, formatFileSize } from "@/lib/vault-service";
 
 export default function HomePage() {
   const { user, dek, isUnlocked } = useVault();
+  const {
+    notes,
+    bookmarks,
+    totps,
+    reminders,
+    files,
+    allVaultLoaded,
+    allVaultRefreshing,
+    setReminders,
+    refreshAllVault,
+  } = useVaultData();
   const { showToast } = useToast();
 
-  const [notes, setNotes] = useState<DecryptedNote[]>([]);
-  const [bookmarks, setBookmarks] = useState<DecryptedBookmark[]>([]);
-  const [totps, setTotps] = useState<DecryptedTotp[]>([]);
-  const [reminders, setReminders] = useState<DecryptedReminder[]>([]);
-  const [files, setFiles] = useState<DecryptedFile[]>([]);
-  const [loading, setLoading] = useState(true);
+  const loading = !allVaultLoaded;
   const [query, setQuery] = useState("");
   const [completingReminderId, setCompletingReminderId] = useState<
     string | null
   >(null);
 
-  const loadAll = useCallback(async () => {
+  const handleManualRefresh = useCallback(async () => {
     if (!dek) return;
-    setLoading(true);
     try {
-      const [n, b, t, r, f] = await Promise.all([
-        fetchNotes(dek, user?.id),
-        fetchBookmarks(dek, user?.id),
-        fetchTotpEntries(dek, user?.id),
-        fetchReminders(dek, user?.id),
-        fetchFiles(dek, user?.id),
-      ]);
-      setNotes(n);
-      setBookmarks(b);
-      setTotps(t);
-      setReminders(r);
-      setFiles(f);
+      await refreshAllVault({ force: true });
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "加载数据失败", "error");
-    } finally {
-      setLoading(false);
+      showToast(err instanceof Error ? err.message : "刷新数据失败", "error");
     }
-  }, [dek, user?.id, showToast]);
+  }, [dek, refreshAllVault, showToast]);
 
   useEffect(() => {
     if (isUnlocked) {
-      loadAll();
+      refreshAllVault({ silent: true }).catch((err) => {
+        showToast(err instanceof Error ? err.message : "加载数据失败", "error");
+      });
     }
-  }, [isUnlocked, loadAll]);
-
-  useEffect(() => {
-    const onRemindersChanged = () => {
-      if (!isUnlocked || !dek) return;
-      fetchReminders(dek, user?.id)
-        .then(setReminders)
-        .catch(() => {});
-    };
-    window.addEventListener("xhome:reminders-changed", onRemindersChanged);
-    return () =>
-      window.removeEventListener("xhome:reminders-changed", onRemindersChanged);
-  }, [isUnlocked, dek, user?.id]);
+  }, [isUnlocked, refreshAllVault, showToast]);
 
   const handleCompleteReminder = useCallback(
     async (reminder: DecryptedReminder) => {
@@ -132,7 +101,7 @@ export default function HomePage() {
         setCompletingReminderId(null);
       }
     },
-    [dek, user?.id, showToast]
+    [dek, user?.id, setReminders, showToast]
   );
 
   const copyText = async (text: string, label: string) => {
@@ -287,13 +256,13 @@ export default function HomePage() {
               <div className="flex shrink-0 items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={loadAll}
-                  disabled={loading}
+                  onClick={handleManualRefresh}
+                  disabled={allVaultRefreshing}
                   className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-zinc-500/12 text-[var(--ios-text)] transition hover:bg-zinc-500/20 active:scale-90"
                   title="刷新数据"
                 >
                   <RefreshCw
-                    className={`h-4 w-4 ${loading ? "animate-spin" : ""}`}
+                    className={`h-4 w-4 ${allVaultRefreshing ? "animate-spin" : ""}`}
                   />
                 </button>
                 <Link
@@ -317,12 +286,14 @@ export default function HomePage() {
           <div className="hidden items-center gap-2 md:flex">
             <button
               type="button"
-              onClick={loadAll}
-              disabled={loading}
+              onClick={handleManualRefresh}
+              disabled={allVaultRefreshing}
               className="flex h-10 w-10 items-center justify-center rounded-full bg-zinc-500/12 text-[var(--ios-text)] transition hover:bg-zinc-500/20 active:scale-90"
               title="刷新数据"
             >
-              <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
+              <RefreshCw
+                className={`h-4 w-4 ${allVaultRefreshing ? "animate-spin" : ""}`}
+              />
             </button>
             <Link
               href="/notes?new=1"

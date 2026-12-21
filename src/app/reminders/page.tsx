@@ -20,6 +20,7 @@ import {
 import { AppShell } from "@/components/layout/AppShell";
 import { useConfirm } from "@/components/providers/ConfirmProvider";
 import { useToast } from "@/components/providers/ToastProvider";
+import { useVaultData } from "@/components/providers/VaultDataProvider";
 import { useVault } from "@/components/providers/VaultProvider";
 import { IosModal } from "@/components/ui/IosModal";
 import { IosSwitch } from "@/components/ui/IosSwitch";
@@ -44,7 +45,6 @@ import {
   completeReminder,
   createReminder,
   deleteReminder,
-  fetchReminders,
   updateReminder,
 } from "@/lib/vault-service";
 
@@ -73,11 +73,12 @@ function toLocalTimeStr(d: Date): string {
 
 export default function RemindersPage() {
   const { user, dek, isUnlocked } = useVault();
+  const { reminders, remindersLoaded, setReminders, refreshReminders } =
+    useVaultData();
   const { showToast } = useToast();
   const { confirm } = useConfirm();
 
-  const [reminders, setReminders] = useState<DecryptedReminder[]>([]);
-  const [loading, setLoading] = useState(true);
+  const loading = !remindersLoaded;
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<
     "active" | "today" | "completed" | "all"
@@ -112,30 +113,16 @@ export default function RemindersPage() {
     }
   }, []);
 
-  const loadReminders = useCallback(async () => {
-    if (!dek) return;
-    setLoading(true);
-    try {
-      const list = await fetchReminders(dek, user?.id);
-      setReminders(list);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : "加载提醒事项失败", "error");
-    } finally {
-      setLoading(false);
+  useEffect(() => {
+    if (isUnlocked) {
+      refreshReminders({ silent: true }).catch((err) => {
+        showToast(
+          err instanceof Error ? err.message : "加载提醒事项失败",
+          "error"
+        );
+      });
     }
-  }, [dek, user?.id, showToast]);
-
-  useEffect(() => {
-    if (isUnlocked) loadReminders();
-  }, [isUnlocked, loadReminders]);
-
-  useEffect(() => {
-    const onChanged = () => {
-      if (isUnlocked && dek) void loadReminders();
-    };
-    window.addEventListener("xhome:reminders-changed", onChanged);
-    return () => window.removeEventListener("xhome:reminders-changed", onChanged);
-  }, [isUnlocked, dek, loadReminders]);
+  }, [isUnlocked, refreshReminders, showToast]);
 
   const openCreate = useCallback(() => {
     const soon = new Date(Date.now() + 30 * 60_000);

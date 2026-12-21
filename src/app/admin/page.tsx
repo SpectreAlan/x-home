@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { useToast } from "@/components/providers/ToastProvider";
+import { useVaultData } from "@/components/providers/VaultDataProvider";
 import { useVault } from "@/components/providers/VaultProvider";
 import { IosModal } from "@/components/ui/IosModal";
 import { IosSwitch } from "@/components/ui/IosSwitch";
@@ -24,12 +25,19 @@ const DEFAULT_QUOTA_BYTES = 200 * 1024 * 1024;
 
 export default function AdminPage() {
   const { user, isUnlocked } = useVault();
+  const {
+    adminOverview,
+    adminLoaded,
+    adminRefreshing,
+    setAdminOverview,
+    refreshAdminOverview,
+  } = useVaultData();
   const { showToast } = useToast();
 
-  const [loading, setLoading] = useState(true);
-  const [registrationEnabled, setRegistrationEnabled] = useState(true);
+  const loading = !adminLoaded;
+  const registrationEnabled = adminOverview.registrationEnabled;
+  const usersList = adminOverview.users;
   const [togglingReg, setTogglingReg] = useState(false);
-  const [usersList, setUsersList] = useState<AdminUserSummary[]>([]);
 
   // Delete confirmation modal
   const [deleteTarget, setDeleteTarget] = useState<AdminUserSummary | null>(
@@ -38,27 +46,24 @@ export default function AdminPage() {
   const [confirmUsername, setConfirmUsername] = useState("");
   const [deletingUser, setDeletingUser] = useState(false);
 
-  const loadOverview = useCallback(async () => {
-    setLoading(true);
+  const handleManualRefresh = useCallback(async () => {
     try {
-      const res = await securePost<{
-        registrationEnabled: boolean;
-        users: AdminUserSummary[];
-      }>("/api/admin", { action: "overview" });
-      setRegistrationEnabled(res.registrationEnabled);
-      setUsersList(res.users);
+      await refreshAdminOverview({ force: true });
     } catch (err) {
       showToast(err instanceof Error ? err.message : "加载管理面板失败", "error");
-    } finally {
-      setLoading(false);
     }
-  }, [showToast]);
+  }, [refreshAdminOverview, showToast]);
 
   useEffect(() => {
     if (isUnlocked && user?.role === "admin") {
-      loadOverview();
+      refreshAdminOverview({ silent: true }).catch((err) => {
+        showToast(
+          err instanceof Error ? err.message : "加载管理面板失败",
+          "error"
+        );
+      });
     }
-  }, [isUnlocked, user?.role, loadOverview]);
+  }, [isUnlocked, user?.role, refreshAdminOverview, showToast]);
 
   const handleToggleRegistration = async (next: boolean) => {
     setTogglingReg(true);
@@ -67,7 +72,7 @@ export default function AdminPage() {
         action: "toggle-registration",
         enabled: next,
       });
-      setRegistrationEnabled(next);
+      setAdminOverview((prev) => ({ ...prev, registrationEnabled: next }));
       showToast(next ? "已开启新用户注册通道" : "已关闭新用户注册通道", "success");
     } catch (err) {
       showToast(err instanceof Error ? err.message : "操作失败", "error");
@@ -83,11 +88,12 @@ export default function AdminPage() {
         userId: target.id,
         isActive: !target.isActive,
       });
-      setUsersList((prev) =>
-        prev.map((u) =>
+      setAdminOverview((prev) => ({
+        ...prev,
+        users: prev.users.map((u) =>
           u.id === target.id ? { ...u, isActive: !u.isActive } : u
-        )
-      );
+        ),
+      }));
       showToast(
         !target.isActive
           ? `已恢复用户 ${target.username}`
@@ -112,7 +118,10 @@ export default function AdminPage() {
         action: "delete-user",
         userId: deleteTarget.id,
       });
-      setUsersList((prev) => prev.filter((u) => u.id !== deleteTarget.id));
+      setAdminOverview((prev) => ({
+        ...prev,
+        users: prev.users.filter((u) => u.id !== deleteTarget.id),
+      }));
       showToast(
         `已删除账号 ${deleteTarget.username}，并同步清理 ${res.purgedFiles} 个 GitHub 文件与全部资料`,
         "success"
@@ -168,12 +177,12 @@ export default function AdminPage() {
           </div>
           <button
             type="button"
-            onClick={loadOverview}
-            disabled={loading}
+            onClick={handleManualRefresh}
+            disabled={adminRefreshing}
             className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-zinc-500/12 transition hover:bg-zinc-500/20"
             title="刷新"
           >
-            <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
+            <RefreshCw className={`h-4 w-4 ${adminRefreshing ? "animate-spin" : ""}`} />
           </button>
         </header>
 

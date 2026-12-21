@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import {
   Archive,
@@ -22,6 +22,7 @@ import {
 import { AppShell } from "@/components/layout/AppShell";
 import { useConfirm } from "@/components/providers/ConfirmProvider";
 import { useToast } from "@/components/providers/ToastProvider";
+import { useVaultData } from "@/components/providers/VaultDataProvider";
 import { useVault } from "@/components/providers/VaultProvider";
 import { IosModal } from "@/components/ui/IosModal";
 import { IosSwitch } from "@/components/ui/IosSwitch";
@@ -38,7 +39,6 @@ import {
   deleteFileRecord,
   downloadAndDecryptFile,
   downloadEncryptedFileZip,
-  fetchFiles,
   formatFileSize,
   triggerBrowserDownload,
   updateFileMetadata,
@@ -47,12 +47,12 @@ import {
 
 export default function FilesPage() {
   const { user, dek, isUnlocked } = useVault();
+  const { files, filesLoaded, setFiles, refreshFiles } = useVaultData();
   const { showToast } = useToast();
   const { confirm } = useConfirm();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const [files, setFiles] = useState<DecryptedFile[]>([]);
-  const [loading, setLoading] = useState(true);
+  const loading = !filesLoaded;
   const [query, setQuery] = useState("");
 
   // Upload modal state
@@ -88,22 +88,13 @@ export default function FilesPage() {
   const [dlStage, setDlStage] = useState("");
   const [dlPct, setDlPct] = useState(0);
 
-  const loadFiles = useCallback(async () => {
-    if (!dek) return;
-    setLoading(true);
-    try {
-      const list = await fetchFiles(dek, user?.id);
-      setFiles(list);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : "加载文件失败", "error");
-    } finally {
-      setLoading(false);
-    }
-  }, [dek, user?.id, showToast]);
-
   useEffect(() => {
-    if (isUnlocked) loadFiles();
-  }, [isUnlocked, loadFiles]);
+    if (isUnlocked) {
+      refreshFiles({ silent: true }).catch((err) => {
+        showToast(err instanceof Error ? err.message : "加载文件失败", "error");
+      });
+    }
+  }, [isUnlocked, refreshFiles, showToast]);
 
   const openUploadModal = () => {
     setSelectedFile(null);

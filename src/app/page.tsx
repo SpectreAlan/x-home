@@ -275,7 +275,7 @@ export default function HomePage() {
     <AppShell>
       <div className="space-y-7">
         {/* Top iOS Large Title + Quick Actions */}
-        <header className="space-y-3 md:flex md:items-end md:justify-between md:space-y-0">
+        <header className="space-y-3 md:flex md:items-end md:justify-end md:space-y-0">
           {/* Mobile Header: Row 1 = Logo + Quick Actions, Row 2 = "你好，xxx" (large) + "xHome 端到端加密工作台" (small right) */}
           <div className="space-y-3 md:hidden">
             <div className="flex items-center justify-between gap-2">
@@ -309,21 +309,10 @@ export default function HomePage() {
               <h1 className="truncate text-[26px] font-bold leading-tight tracking-tight">
                 你好，{user?.username || "朋友"}
               </h1>
-              <span className="shrink-0 whitespace-nowrap text-[11px] font-semibold tracking-wide text-[var(--ios-tint)]">
-                xHome 端到端加密工作台
-              </span>
             </div>
           </div>
 
           {/* Desktop Header */}
-          <div className="hidden md:block">
-            <p className="text-xs font-semibold uppercase tracking-wider text-[var(--ios-tint)]">
-              xHome 端到端加密工作台
-            </p>
-            <h1 className="mt-1 text-[34px] font-bold tracking-tight">
-              你好，{user?.username || "朋友"}
-            </h1>
-          </div>
           <div className="hidden items-center gap-2 md:flex">
             <button
               type="button"

@@ -25,7 +25,6 @@ import {
   generateVersionedVaultSalt,
   verifyRotatedVaultMaterial,
   wrapBytesWithKEK,
-  wrapDEKWithAdminPublicKey,
 } from "@/lib/crypto/vault";
 
 export default function RegisterPage() {
@@ -34,7 +33,6 @@ export default function RegisterPage() {
 
   const [configLoaded, setConfigLoaded] = useState(false);
   const [registrationEnabled, setRegistrationEnabled] = useState(false);
-  const [adminPublicKey, setAdminPublicKey] = useState("");
 
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -47,13 +45,12 @@ export default function RegisterPage() {
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
-    securePost<{ registrationEnabled: boolean; adminPublicKey: string }>(
+    securePost<{ registrationEnabled: boolean }>(
       "/api/auth/public-config",
       {}
     )
       .then((res) => {
         setRegistrationEnabled(res.registrationEnabled);
-        setAdminPublicKey(res.adminPublicKey);
       })
       .catch(() => {
         showToast("加载系统配置失败，请检查数据库连接", "error");
@@ -110,24 +107,18 @@ export default function RegisterPage() {
       showToast("请绑定 PushDeer Key", "error");
       return;
     }
-    if (!adminPublicKey) {
-      showToast("系统加密公钥未就绪，请刷新重试", "error");
-      return;
-    }
 
     setSubmitting(true);
     try {
-      // Client-side Dual-Key Envelope Key Generation with OWASP v2 PBKDF2-SHA256 600,000 iterations
+      // Strict Zero-Knowledge Envelope Key Generation with OWASP v2 PBKDF2-SHA256 600,000 iterations
       const vaultSalt = generateVersionedVaultSalt();
       const userKek = await deriveKEK(vaultKey, vaultSalt);
       const rawDek = generateRawDEK();
       let dekWrappedUser: string;
-      let dekWrappedAdmin: string;
       let dekProofHash: string;
       try {
-        [dekWrappedUser, dekWrappedAdmin, dekProofHash] = await Promise.all([
+        [dekWrappedUser, dekProofHash] = await Promise.all([
           wrapBytesWithKEK(rawDek, userKek),
-          wrapDEKWithAdminPublicKey(rawDek, adminPublicKey),
           computeDekProof(rawDek, vaultSalt),
         ]);
 
@@ -148,7 +139,6 @@ export default function RegisterPage() {
         password,
         vaultSalt,
         dekWrappedUser,
-        dekWrappedAdmin,
         dekProofHash,
         pushdeerKey: pushdeerKey.trim(),
       });
@@ -272,7 +262,7 @@ export default function RegisterPage() {
                 <div className="flex items-start gap-2">
                   <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
                   <span>
-                    <strong>个人数据密钥（Vault Key）</strong>用于派生加密密钥保护所有便签、网址与文件。请勿使用生日或常用词，强烈建议使用随机密钥并妥善存入密码管理器！
+                    <strong>严格零知识个人密钥（Vault Key）</strong>仅由你本人掌握，服务器和管理员均无法解密你的数据，丢失将无法找回。请务必使用高强度随机密钥并妥善存入密码管理器！
                   </span>
                 </div>
                 <button

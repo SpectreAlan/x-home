@@ -285,14 +285,12 @@ export async function decryptFilesList(
 
 export async function fetchNotes(
   dek: CryptoKey,
-  ownerUserId?: string,
-  targetUserId?: string
+  ownerUserId?: string
 ): Promise<DecryptedNote[]> {
   const res = await securePost<{ items: EncryptedRecordDto[] }>("/api/notes", {
     action: "list",
-    targetUserId,
   });
-  return decryptNotesList(res.items, dek, targetUserId || ownerUserId);
+  return decryptNotesList(res.items, dek, ownerUserId);
 }
 
 export async function createNote(
@@ -303,20 +301,17 @@ export async function createNote(
     isPinned: boolean;
     expiresAt: string | null;
     ownerUserId?: string;
-    targetUserId?: string;
   }
 ): Promise<DecryptedNote> {
   const id = opts.id || globalThis.crypto.randomUUID();
-  const aadUserId = opts.targetUserId || opts.ownerUserId;
   const enc = await encryptPayload(
     dek,
     payload,
-    requireAad("note", aadUserId, id)
+    requireAad("note", opts.ownerUserId, id)
   );
   const res = await securePost<{ item: EncryptedRecordDto }>("/api/notes", {
     action: "create",
     id,
-    targetUserId: opts.targetUserId,
     isPinned: opts.isPinned,
     encryptedPayload: enc.ciphertext,
     iv: enc.iv,
@@ -340,19 +335,16 @@ export async function updateNote(
     isPinned: boolean;
     expiresAt: string | null;
     ownerUserId?: string;
-    targetUserId?: string;
   }
 ): Promise<DecryptedNote> {
-  const aadUserId = opts.targetUserId || opts.ownerUserId;
   const enc = await encryptPayload(
     dek,
     payload,
-    requireAad("note", aadUserId, id)
+    requireAad("note", opts.ownerUserId, id)
   );
   const res = await securePost<{ item: EncryptedRecordDto }>("/api/notes", {
     action: "update",
     id,
-    targetUserId: opts.targetUserId,
     isPinned: opts.isPinned,
     encryptedPayload: enc.ciphertext,
     iv: enc.iv,
@@ -368,22 +360,21 @@ export async function updateNote(
   };
 }
 
-export async function deleteNote(id: string, targetUserId?: string) {
-  await securePost("/api/notes", { action: "delete", id, targetUserId });
+export async function deleteNote(id: string) {
+  await securePost("/api/notes", { action: "delete", id });
 }
 
 // ---- Bookmarks CRUD ----
 
 export async function fetchBookmarks(
   dek: CryptoKey,
-  ownerUserId?: string,
-  targetUserId?: string
+  ownerUserId?: string
 ): Promise<DecryptedBookmark[]> {
   const res = await securePost<{ items: EncryptedRecordDto[] }>(
     "/api/bookmarks",
-    { action: "list", targetUserId }
+    { action: "list" }
   );
-  return decryptBookmarksList(res.items, dek, targetUserId || ownerUserId);
+  return decryptBookmarksList(res.items, dek, ownerUserId);
 }
 
 export async function createBookmark(
@@ -393,20 +384,17 @@ export async function createBookmark(
     isPinned: boolean;
     expiresAt: string | null;
     ownerUserId?: string;
-    targetUserId?: string;
   }
 ): Promise<DecryptedBookmark> {
   const id = globalThis.crypto.randomUUID();
-  const aadUserId = opts.targetUserId || opts.ownerUserId;
   const enc = await encryptPayload(
     dek,
     payload,
-    requireAad("bookmark", aadUserId, id)
+    requireAad("bookmark", opts.ownerUserId, id)
   );
   const res = await securePost<{ item: EncryptedRecordDto }>("/api/bookmarks", {
     action: "create",
     id,
-    targetUserId: opts.targetUserId,
     isPinned: opts.isPinned,
     encryptedPayload: enc.ciphertext,
     iv: enc.iv,
@@ -430,19 +418,16 @@ export async function updateBookmark(
     isPinned: boolean;
     expiresAt: string | null;
     ownerUserId?: string;
-    targetUserId?: string;
   }
 ): Promise<DecryptedBookmark> {
-  const aadUserId = opts.targetUserId || opts.ownerUserId;
   const enc = await encryptPayload(
     dek,
     payload,
-    requireAad("bookmark", aadUserId, id)
+    requireAad("bookmark", opts.ownerUserId, id)
   );
   const res = await securePost<{ item: EncryptedRecordDto }>("/api/bookmarks", {
     action: "update",
     id,
-    targetUserId: opts.targetUserId,
     isPinned: opts.isPinned,
     encryptedPayload: enc.ciphertext,
     iv: enc.iv,
@@ -458,22 +443,20 @@ export async function updateBookmark(
   };
 }
 
-export async function deleteBookmark(id: string, targetUserId?: string) {
-  await securePost("/api/bookmarks", { action: "delete", id, targetUserId });
+export async function deleteBookmark(id: string) {
+  await securePost("/api/bookmarks", { action: "delete", id });
 }
 
 // ---- TOTP 2FA Tokens CRUD ----
 
 export async function fetchTotpEntries(
   dek: CryptoKey,
-  ownerUserId?: string,
-  targetUserId?: string
+  ownerUserId?: string
 ): Promise<DecryptedTotp[]> {
   const res = await securePost<{ items: EncryptedRecordDto[] }>("/api/totp", {
     action: "list",
-    targetUserId,
   });
-  return decryptTotpList(res.items, dek, targetUserId || ownerUserId);
+  return decryptTotpList(res.items, dek, ownerUserId);
 }
 
 export async function createTotpEntry(
@@ -483,20 +466,17 @@ export async function createTotpEntry(
     isPinned: boolean;
     expiresAt: string | null;
     ownerUserId?: string;
-    targetUserId?: string;
   }
 ): Promise<DecryptedTotp> {
   const id = globalThis.crypto.randomUUID();
-  const aadUserId = opts.targetUserId || opts.ownerUserId;
   const enc = await encryptPayload(
     dek,
     payload,
-    requireAad("totp", aadUserId, id)
+    requireAad("totp", opts.ownerUserId, id)
   );
   const res = await securePost<{ item: EncryptedRecordDto }>("/api/totp", {
     action: "create",
     id,
-    targetUserId: opts.targetUserId,
     isPinned: opts.isPinned,
     encryptedPayload: enc.ciphertext,
     iv: enc.iv,
@@ -520,19 +500,16 @@ export async function updateTotpEntry(
     isPinned: boolean;
     expiresAt: string | null;
     ownerUserId?: string;
-    targetUserId?: string;
   }
 ): Promise<DecryptedTotp> {
-  const aadUserId = opts.targetUserId || opts.ownerUserId;
   const enc = await encryptPayload(
     dek,
     payload,
-    requireAad("totp", aadUserId, id)
+    requireAad("totp", opts.ownerUserId, id)
   );
   const res = await securePost<{ item: EncryptedRecordDto }>("/api/totp", {
     action: "update",
     id,
-    targetUserId: opts.targetUserId,
     isPinned: opts.isPinned,
     encryptedPayload: enc.ciphertext,
     iv: enc.iv,
@@ -548,8 +525,8 @@ export async function updateTotpEntry(
   };
 }
 
-export async function deleteTotpEntry(id: string, targetUserId?: string) {
-  await securePost("/api/totp", { action: "delete", id, targetUserId });
+export async function deleteTotpEntry(id: string) {
+  await securePost("/api/totp", { action: "delete", id });
 }
 
 // ---- Reminders CRUD ----
@@ -574,14 +551,13 @@ function buildReminderPushMeta(
 
 export async function fetchReminders(
   dek: CryptoKey,
-  ownerUserId?: string,
-  targetUserId?: string
+  ownerUserId?: string
 ): Promise<DecryptedReminder[]> {
   const res = await securePost<{ items: EncryptedReminderDto[] }>(
     "/api/reminders",
-    { action: "list", targetUserId }
+    { action: "list" }
   );
-  return decryptRemindersList(res.items, dek, targetUserId || ownerUserId);
+  return decryptRemindersList(res.items, dek, ownerUserId);
 }
 
 export async function createReminder(
@@ -592,24 +568,21 @@ export async function createReminder(
     isPinned: boolean;
     expiresAt: string | null;
     ownerUserId?: string;
-    targetUserId?: string;
   }
 ): Promise<DecryptedReminder> {
   const id = globalThis.crypto.randomUUID();
-  const aadUserId = opts.targetUserId || opts.ownerUserId;
   const nextTriggerAtIso = opts.nextTriggerAt.toISOString();
   const advDate = computeAdvanceTriggerAt(opts.nextTriggerAt, payload);
   const enc = await encryptPayload(
     dek,
     payload,
-    requireAad("reminder", aadUserId, id)
+    requireAad("reminder", opts.ownerUserId, id)
   );
   const res = await securePost<{ item: EncryptedReminderDto }>(
     "/api/reminders",
     {
       action: "create",
       id,
-      targetUserId: opts.targetUserId,
       isPinned: opts.isPinned,
       nextTriggerAt: nextTriggerAtIso,
       advanceTriggerAt: advDate ? advDate.toISOString() : null,
@@ -637,23 +610,20 @@ export async function updateReminder(
     resetNotifications?: boolean;
     expiresAt: string | null;
     ownerUserId?: string;
-    targetUserId?: string;
   }
 ): Promise<DecryptedReminder> {
-  const aadUserId = opts.targetUserId || opts.ownerUserId;
   const nextTriggerAtIso = opts.nextTriggerAt.toISOString();
   const advDate = computeAdvanceTriggerAt(opts.nextTriggerAt, payload);
   const enc = await encryptPayload(
     dek,
     payload,
-    requireAad("reminder", aadUserId, id)
+    requireAad("reminder", opts.ownerUserId, id)
   );
   const res = await securePost<{ item: EncryptedReminderDto }>(
     "/api/reminders",
     {
       action: "update",
       id,
-      targetUserId: opts.targetUserId,
       isPinned: opts.isPinned,
       isCompleted: opts.isCompleted,
       nextTriggerAt: nextTriggerAtIso,
@@ -680,7 +650,7 @@ export async function updateReminder(
 export async function completeReminder(
   dek: CryptoKey,
   reminder: DecryptedReminder,
-  opts?: { ownerUserId?: string; targetUserId?: string }
+  opts?: { ownerUserId?: string }
 ): Promise<{ item: DecryptedReminder; advancedToNextCycle: boolean }> {
   const currentTrigger = new Date(reminder.nextTriggerAt);
   const nextDate = computeNextOccurrence(currentTrigger, reminder.data);
@@ -689,11 +659,10 @@ export async function completeReminder(
     ? computeAdvanceTriggerAt(nextDate, reminder.data)
     : null;
 
-  const aadUserId = opts?.targetUserId || opts?.ownerUserId;
   const enc = await encryptPayload(
     dek,
     reminder.data,
-    requireAad("reminder", aadUserId, reminder.id)
+    requireAad("reminder", opts?.ownerUserId, reminder.id)
   );
 
   const res = await securePost<{
@@ -702,7 +671,6 @@ export async function completeReminder(
   }>("/api/reminders", {
     action: "complete",
     id: reminder.id,
-    targetUserId: opts?.targetUserId,
     nextTriggerAt: nextIso,
     advanceTriggerAt: nextAdv ? nextAdv.toISOString() : null,
     encryptedPayload: enc.ciphertext,
@@ -739,8 +707,8 @@ export async function triggerReminderPush(params: {
   );
 }
 
-export async function deleteReminder(id: string, targetUserId?: string) {
-  await securePost("/api/reminders", { action: "delete", id, targetUserId });
+export async function deleteReminder(id: string) {
+  await securePost("/api/reminders", { action: "delete", id });
   emitRemindersChanged();
 }
 
@@ -748,14 +716,12 @@ export async function deleteReminder(id: string, targetUserId?: string) {
 
 export async function fetchFiles(
   dek: CryptoKey,
-  ownerUserId?: string,
-  targetUserId?: string
+  ownerUserId?: string
 ): Promise<DecryptedFile[]> {
   const res = await securePost<{ items: EncryptedFileDto[] }>("/api/files", {
     action: "list",
-    targetUserId,
   });
-  return decryptFilesList(res.items, dek, targetUserId || ownerUserId);
+  return decryptFilesList(res.items, dek, ownerUserId);
 }
 
 export async function uploadEncryptedFile(params: {
@@ -768,7 +734,6 @@ export async function uploadEncryptedFile(params: {
   expiresAt: string | null;
   noteId?: string;
   ownerUserId?: string;
-  targetUserId?: string;
   onStage?: (stage: string, percent: number) => void;
 }): Promise<DecryptedFile> {
   if (params.file.size > MAX_UPLOAD_SIZE_BYTES) {
@@ -806,7 +771,6 @@ export async function uploadEncryptedFile(params: {
       chunkIndex: i,
       totalChunks,
       contentBase64: bytesToBase64(slice),
-      targetUserId: params.targetUserId,
     });
   }
 
@@ -821,11 +785,10 @@ export async function uploadEncryptedFile(params: {
     archivePassword: params.archivePassword,
     opaqueEntryName: true,
   };
-  const aadUserId = params.targetUserId || params.ownerUserId;
   const enc = await encryptPayload(
     params.dek,
     payload,
-    requireAad("file", aadUserId, fileId)
+    requireAad("file", params.ownerUserId, fileId)
   );
 
   const finalized = await securePost<{ item: EncryptedFileDto }>(
@@ -833,7 +796,6 @@ export async function uploadEncryptedFile(params: {
     {
       fileId,
       noteId: params.noteId,
-      targetUserId: params.targetUserId,
       isPinned: params.isPinned,
       encryptedPayload: enc.ciphertext,
       iv: enc.iv,
@@ -862,19 +824,16 @@ export async function updateFileMetadata(
     isPinned: boolean;
     expiresAt: string | null;
     ownerUserId?: string;
-    targetUserId?: string;
   }
 ): Promise<DecryptedFile> {
-  const aadUserId = opts.targetUserId || opts.ownerUserId;
   const enc = await encryptPayload(
     dek,
     payload,
-    requireAad("file", aadUserId, id)
+    requireAad("file", opts.ownerUserId, id)
   );
   const res = await securePost<{ item: EncryptedFileDto }>("/api/files", {
     action: "update",
     id,
-    targetUserId: opts.targetUserId,
     isPinned: opts.isPinned,
     encryptedPayload: enc.ciphertext,
     iv: enc.iv,
@@ -894,8 +853,8 @@ export async function updateFileMetadata(
 
 export { OPAQUE_ZIP_ENTRY_NAME };
 
-export async function deleteFileRecord(id: string, targetUserId?: string) {
-  await securePost("/api/files", { action: "delete", id, targetUserId });
+export async function deleteFileRecord(id: string) {
+  await securePost("/api/files", { action: "delete", id });
 }
 
 export async function uploadNoteAttachment(params: {
@@ -904,7 +863,6 @@ export async function uploadNoteAttachment(params: {
   noteId: string;
   expiresAt: string | null;
   ownerUserId?: string;
-  targetUserId?: string;
   onStage?: (stage: string, percent: number) => void;
 }): Promise<NoteAttachmentRef> {
   const archivePassword = generateArchivePassword();
@@ -918,7 +876,6 @@ export async function uploadNoteAttachment(params: {
     expiresAt: params.expiresAt,
     noteId: params.noteId,
     ownerUserId: params.ownerUserId,
-    targetUserId: params.targetUserId,
     onStage: params.onStage,
   });
 
@@ -934,14 +891,12 @@ export async function uploadNoteAttachment(params: {
 }
 
 export async function decryptNoteAttachmentBlob(
-  att: NoteAttachmentRef,
-  targetUserId?: string
+  att: NoteAttachmentRef
 ): Promise<{ filename: string; blob: Blob }> {
   const extracted = await downloadAndDecryptFile({
     fileId: att.fileId,
     chunkCount: att.chunkCount,
     archivePassword: att.archivePassword,
-    targetUserId,
   });
   const typedBlob = new Blob([extracted.blob], {
     type: att.mimeType || extracted.blob.type || "application/octet-stream",
@@ -955,7 +910,6 @@ export async function decryptNoteAttachmentBlob(
 export async function downloadEncryptedFileZip(params: {
   fileId: string;
   chunkCount: number;
-  targetUserId?: string;
   onProgress?: (percent: number) => void;
 }): Promise<Blob> {
   const parts: BlobPart[] = [];
@@ -965,7 +919,6 @@ export async function downloadEncryptedFileZip(params: {
       {
         fileId: params.fileId,
         chunkIndex: i,
-        targetUserId: params.targetUserId,
       }
     );
     const bytes = base64ToBytes(res.contentBase64);
@@ -981,14 +934,12 @@ export async function downloadAndDecryptFile(params: {
   fileId: string;
   chunkCount: number;
   archivePassword: string;
-  targetUserId?: string;
   onProgress?: (stage: string, percent: number) => void;
 }): Promise<{ filename: string; blob: Blob }> {
   params.onProgress?.("正在从 GitHub 下载加密压缩包...", 10);
   const zipBlob = await downloadEncryptedFileZip({
     fileId: params.fileId,
     chunkCount: params.chunkCount,
-    targetUserId: params.targetUserId,
     onProgress: (p) => params.onProgress?.("正在从 GitHub 下载加密压缩包...", p),
   });
 

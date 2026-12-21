@@ -27,7 +27,6 @@ const schema = z
     chunkIndex: z.number().int().min(0).max(MAX_TOTAL_CHUNKS - 1),
     totalChunks: z.number().int().min(1).max(MAX_TOTAL_CHUNKS),
     contentBase64: z.string().min(4).regex(BASE64_REGEX, "分片编码无效"),
-    targetUserId: z.string().uuid().optional(),
   })
   .refine((v) => v.chunkIndex < v.totalChunks, {
     message: "分片索引超出总分片数范围",
@@ -43,16 +42,7 @@ export const POST = withEncryptedApi(
 
     const data = parsed.data;
     const fileId = normalizeUuid(data.fileId);
-    let ownerId = normalizeUuid(session!.uid);
-    if (
-      data.targetUserId &&
-      normalizeUuid(data.targetUserId) !== ownerId
-    ) {
-      if (session!.role !== "admin") {
-        throw new ApiError("无权上传至其他用户空间", 403);
-      }
-      ownerId = normalizeUuid(data.targetUserId);
-    }
+    const ownerId = normalizeUuid(session!.uid);
 
     const decodedBuf = Buffer.from(data.contentBase64, "base64");
     const actualSize = decodedBuf.byteLength;

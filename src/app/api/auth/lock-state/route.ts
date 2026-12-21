@@ -172,14 +172,8 @@ export const POST = withEncryptedApi(
       }
 
       let dekWrappedLock: string;
-      let adminPrivateKeyLockEnc: string | null = null;
       try {
         dekWrappedLock = decryptWithServerKey(user.dekWrappedLockEnc);
-        if (user.role === "admin" && user.adminPrivateKeyLockEnc) {
-          adminPrivateKeyLockEnc = decryptWithServerKey(
-            user.adminPrivateKeyLockEnc
-          );
-        }
       } catch {
         throw new ApiError("锁屏密钥数据异常，请改用个人数据密钥解锁", 500);
       }
@@ -219,7 +213,6 @@ export const POST = withEncryptedApi(
         remaining: MAX_LOCK_ATTEMPTS,
         lockSalt: user.lockSalt,
         dekWrappedLock,
-        adminPrivateKeyLockEnc,
       };
     }
 

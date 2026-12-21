@@ -31,12 +31,10 @@ const schema = z
   .discriminatedUnion("action", [
     z.object({
       action: z.literal("list"),
-      targetUserId: z.string().uuid().optional(),
     }),
     z.object({
       action: z.literal("create"),
       id: z.string().uuid().optional(),
-      targetUserId: z.string().uuid().optional(),
       isPinned: z.boolean().default(false),
       nextTriggerAt: z.string().datetime(),
       advanceTriggerAt: z.string().datetime().nullable().optional(),
@@ -48,7 +46,6 @@ const schema = z
     z.object({
       action: z.literal("update"),
       id: z.string().uuid(),
-      targetUserId: z.string().uuid().optional(),
       isPinned: z.boolean().optional(),
       isCompleted: z.boolean().optional(),
       nextTriggerAt: z.string().datetime().optional(),
@@ -69,7 +66,6 @@ const schema = z
     z.object({
       action: z.literal("complete"),
       id: z.string().uuid(),
-      targetUserId: z.string().uuid().optional(),
       /** When null/omitted -> close single reminder; when ISO string -> advance repeating reminder to next cycle */
       nextTriggerAt: z.string().datetime().nullable().optional(),
       advanceTriggerAt: z.string().datetime().nullable().optional(),
@@ -96,7 +92,6 @@ const schema = z
     z.object({
       action: z.literal("delete"),
       id: z.string().uuid(),
-      targetUserId: z.string().uuid().optional(),
     }),
   ])
   .refine(
@@ -105,20 +100,6 @@ const schema = z
       (v.encryptedPayload === undefined) === (v.iv === undefined),
     { message: "更新密文内容时必须同时提供对应的加密向量" }
   );
-
-function resolveOwnerId(
-  session: { uid: string; role: "admin" | "user" },
-  targetUserId?: string
-): string {
-  const selfId = normalizeUuid(session.uid);
-  if (targetUserId && normalizeUuid(targetUserId) !== selfId) {
-    if (session.role !== "admin") {
-      throw new ApiError("无权操作其他用户的数据", 403);
-    }
-    return normalizeUuid(targetUserId);
-  }
-  return selfId;
-}
 
 function serializeReminder(r: {
   id: string;
@@ -274,7 +255,7 @@ export const POST = withEncryptedApi(
       }
     }
 
-    const ownerId = resolveOwnerId(session!, data.targetUserId);
+    const ownerId = normalizeUuid(session!.uid);
 
     if (data.action === "list") {
       after(() => {

@@ -15,7 +15,6 @@ export const dynamic = "force-dynamic";
 const schema = z.object({
   fileId: z.string().uuid(),
   chunkIndex: z.number().int().min(0).max(50),
-  targetUserId: z.string().uuid().optional(),
 });
 
 export const POST = withEncryptedApi(
@@ -28,13 +27,7 @@ export const POST = withEncryptedApi(
 
     const data = parsed.data;
     const fileId = normalizeUuid(data.fileId);
-    let ownerId = normalizeUuid(session!.uid);
-    if (data.targetUserId && normalizeUuid(data.targetUserId) !== ownerId) {
-      if (session!.role !== "admin") {
-        throw new ApiError("无权下载其他用户的文件", 403);
-      }
-      ownerId = normalizeUuid(data.targetUserId);
-    }
+    const ownerId = normalizeUuid(session!.uid);
 
     const db = getDb();
     const [fileRow] = await db

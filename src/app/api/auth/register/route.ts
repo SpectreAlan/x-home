@@ -35,7 +35,6 @@ const registerSchema = z.object({
       "KDF 参数必须为标准 PBKDF2-SHA256 且 ≥600,000 次迭代与 16 字节随机盐"
     ),
   dekWrappedUser: z.string().min(20).max(512),
-  dekWrappedAdmin: z.string().min(20).max(1024),
   dekProofHash: z
     .string()
     .min(40, "缺少有效的密钥校验摘要")
@@ -84,7 +83,6 @@ export const POST = withEncryptedApi(
       password,
       vaultSalt,
       dekWrappedUser,
-      dekWrappedAdmin,
       dekProofHash,
       pushdeerKey,
     } = parsed.data;
@@ -140,12 +138,12 @@ export const POST = withEncryptedApi(
       tx`
         INSERT INTO users (
           username, role, password_hash, vault_salt,
-          dek_wrapped_user, dek_wrapped_admin, dek_proof_hash,
+          dek_wrapped_user, dek_proof_hash,
           pushdeer_key_enc, is_active
         )
         SELECT
           ${username}::text, 'user', ${passwordHash}::text, ${vaultSalt}::text,
-          ${dekWrappedUser}::text, ${dekWrappedAdmin}::text, ${storedDekProof}::text,
+          ${dekWrappedUser}::text, ${storedDekProof}::text,
           ${pushdeerKeyEnc}::text, true
         WHERE COALESCE(
             (SELECT value FROM system_config WHERE key = ${CONFIG_KEY_REG_ENABLED}::text LIMIT 1),

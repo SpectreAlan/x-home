@@ -65,8 +65,6 @@ async function setupIsolatedSchema(sql: SqlClient, schemaName: string) {
       password_hash text NOT NULL,
       vault_salt text NOT NULL,
       dek_wrapped_user text NOT NULL,
-      dek_wrapped_admin text NOT NULL,
-      admin_private_key_enc text,
       pushdeer_key_enc text NOT NULL,
       dek_proof_hash text NOT NULL,
       credential_version integer DEFAULT 1 NOT NULL,
@@ -75,7 +73,6 @@ async function setupIsolatedSchema(sql: SqlClient, schemaName: string) {
       lock_password_hash text,
       lock_salt text,
       dek_wrapped_lock_enc text,
-      admin_private_key_lock_enc text,
       is_active boolean DEFAULT true NOT NULL,
       deleting_at timestamptz,
       created_at timestamptz DEFAULT now() NOT NULL,
@@ -176,8 +173,8 @@ async function seedTestUser(
   const sid = crypto.randomUUID();
   const username = `u_${uid.slice(0, 8)}`;
   await sql(
-    `INSERT INTO "${schema}".users (id, username, role, password_hash, vault_salt, dek_wrapped_user, dek_wrapped_admin, pushdeer_key_enc, dek_proof_hash, auto_lock_enabled, auto_lock_minutes)
-     VALUES ($1::uuid, $2, 'user', 'scrypt:salt:hash', 'pbkdf2-sha256$600000$AAAAAAAAAAAAAAAAAAAAAA==', 'dek_user_wrapped_val_123456', 'dek_admin_wrapped_val_123456', 'v2:data-v1:AAAAAAAAAAAAAAAA.AAAAAAAAAAAAAAAAAAAAAA==.AAAA', 'v2s:0123456789abcdef0123456789abcdef:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef', $3, $4)`,
+    `INSERT INTO "${schema}".users (id, username, role, password_hash, vault_salt, dek_wrapped_user, pushdeer_key_enc, dek_proof_hash, auto_lock_enabled, auto_lock_minutes)
+     VALUES ($1::uuid, $2, 'user', 'scrypt:salt:hash', 'pbkdf2-sha256$600000$AAAAAAAAAAAAAAAAAAAAAA==', 'dek_user_wrapped_val_123456', 'v2:data-v1:AAAAAAAAAAAAAAAA.AAAAAAAAAAAAAAAAAAAAAA==.AAAA', 'v2s:0123456789abcdef0123456789abcdef:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef', $3, $4)`,
     [uid, username, opts?.autoLockEnabled ?? false, opts?.autoLockMinutes ?? 5]
   );
   await sql(

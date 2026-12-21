@@ -22,6 +22,8 @@ import { normalizeUuid } from "@/lib/uuid";
 
 export const dynamic = "force-dynamic";
 
+const MAX_USER_STORAGE_QUOTA_BYTES = 200 * 1024 * 1024;
+
 const schema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("overview") }),
   z.object({
@@ -35,10 +37,6 @@ const schema = z.discriminatedUnion("action", [
   }),
   z.object({
     action: z.literal("delete-user"),
-    userId: z.string().uuid(),
-  }),
-  z.object({
-    action: z.literal("user-vault"),
     userId: z.string().uuid(),
   }),
 ]);
@@ -148,13 +146,13 @@ export const POST = withEncryptedApi(
           role: u.role,
           isActive: u.isActive,
           isDeleting: Boolean(u.deletingAt),
-          dekWrappedAdmin: u.dekWrappedAdmin,
           noteCount: noteMap.get(u.id) || 0,
           bookmarkCount: bmMap.get(u.id) || 0,
           totpCount: totpMap.get(u.id) || 0,
           reminderCount: reminderMap.get(u.id) || 0,
           fileCount: fileMap.get(u.id)?.cnt || 0,
           totalFileSize: fileMap.get(u.id)?.size || 0,
+          maxQuotaBytes: MAX_USER_STORAGE_QUOTA_BYTES,
           createdAt: u.createdAt.toISOString(),
           lastLoginAt: u.lastLoginAt?.toISOString() ?? null,
         })),
@@ -397,147 +395,6 @@ export const POST = withEncryptedApi(
       };
     }
 
-    // action === "user-vault"
-    const vaultUserId = normalizeUuid(data.userId);
-    const [targetUser] = await db
-      .select()
-      .from(users)
-      .where(eq(users.id, vaultUserId))
-      .limit(1);
-
-    if (!targetUser) {
-      throw new ApiError("目标用户不存在", 404);
-    }
-
-    const [userNotes, userBookmarks, userTotps, userReminders, userFiles] =
-      await Promise.all([
-        db
-          .select()
-          .from(notes)
-          .where(
-            and(
-              eq(notes.userId, targetUser.id),
-              or(isNull(notes.expiresAt), sql`${notes.expiresAt} > now()`)
-            )
-          )
-          .orderBy(desc(notes.isPinned), desc(notes.updatedAt)),
-        db
-          .select()
-          .from(bookmarks)
-          .where(
-            and(
-              eq(bookmarks.userId, targetUser.id),
-              or(
-                isNull(bookmarks.expiresAt),
-                sql`${bookmarks.expiresAt} > now()`
-              )
-            )
-          )
-          .orderBy(desc(bookmarks.isPinned), desc(bookmarks.updatedAt)),
-        db
-          .select()
-          .from(totpEntries)
-          .where(
-            and(
-              eq(totpEntries.userId, targetUser.id),
-              or(
-                isNull(totpEntries.expiresAt),
-                sql`${totpEntries.expiresAt} > now()`
-              )
-            )
-          )
-          .orderBy(desc(totpEntries.isPinned), desc(totpEntries.updatedAt)),
-        db
-          .select()
-          .from(reminders)
-          .where(
-            and(
-              eq(reminders.userId, targetUser.id),
-              or(
-                isNull(reminders.expiresAt),
-                sql`${reminders.expiresAt} > now()`
-              )
-            )
-          )
-          .orderBy(desc(reminders.updatedAt)),
-        db
-          .select()
-          .from(files)
-          .where(
-            and(
-              eq(files.userId, targetUser.id),
-              isNull(files.deletingAt),
-              or(isNull(files.expiresAt), sql`${files.expiresAt} > now()`)
-            )
-          )
-          .orderBy(desc(files.isPinned), desc(files.updatedAt)),
-      ]);
-
-    return {
-      user: {
-        id: targetUser.id,
-        username: targetUser.username,
-        role: targetUser.role,
-        isActive: targetUser.isActive,
-        dekWrappedAdmin: targetUser.dekWrappedAdmin,
-      },
-      notes: userNotes.map((r) => ({
-        id: r.id,
-        isPinned: r.isPinned,
-        encryptedPayload: r.encryptedPayload,
-        iv: r.iv,
-        expiresAt: r.expiresAt ? r.expiresAt.toISOString() : null,
-        createdAt: r.createdAt.toISOString(),
-        updatedAt: r.updatedAt.toISOString(),
-      })),
-      bookmarks: userBookmarks.map((r) => ({
-        id: r.id,
-        isPinned: r.isPinned,
-        encryptedPayload: r.encryptedPayload,
-        iv: r.iv,
-        expiresAt: r.expiresAt ? r.expiresAt.toISOString() : null,
-        createdAt: r.createdAt.toISOString(),
-        updatedAt: r.updatedAt.toISOString(),
-      })),
-      totps: userTotps.map((r) => ({
-        id: r.id,
-        isPinned: r.isPinned,
-        encryptedPayload: r.encryptedPayload,
-        iv: r.iv,
-        expiresAt: r.expiresAt ? r.expiresAt.toISOString() : null,
-        createdAt: r.createdAt.toISOString(),
-        updatedAt: r.updatedAt.toISOString(),
-      })),
-      reminders: userReminders.map((r) => ({
-        id: r.id,
-        isPinned: r.isPinned,
-        isCompleted: r.isCompleted,
-        nextTriggerAt: r.nextTriggerAt.toISOString(),
-        advanceTriggerAt: r.advanceTriggerAt
-          ? r.advanceTriggerAt.toISOString()
-          : null,
-        advanceNotifiedAt: r.advanceNotifiedAt
-          ? r.advanceNotifiedAt.toISOString()
-          : null,
-        dueNotifiedAt: r.dueNotifiedAt ? r.dueNotifiedAt.toISOString() : null,
-        completedAt: r.completedAt ? r.completedAt.toISOString() : null,
-        encryptedPayload: r.encryptedPayload,
-        iv: r.iv,
-        expiresAt: r.expiresAt ? r.expiresAt.toISOString() : null,
-        createdAt: r.createdAt.toISOString(),
-        updatedAt: r.updatedAt.toISOString(),
-      })),
-      files: userFiles.map((r) => ({
-        id: r.id,
-        isPinned: r.isPinned,
-        fileSize: r.fileSize,
-        chunkCount: r.storageChunks.length,
-        encryptedPayload: r.encryptedPayload,
-        iv: r.iv,
-        expiresAt: r.expiresAt ? r.expiresAt.toISOString() : null,
-        createdAt: r.createdAt.toISOString(),
-        updatedAt: r.updatedAt.toISOString(),
-      })),
-    };
+    throw new ApiError("不支持的管理操作", 400);
   }
 );

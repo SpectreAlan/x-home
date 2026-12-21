@@ -163,7 +163,6 @@ export interface UserProfile {
   role: "admin" | "user";
   vaultSalt: string;
   dekWrappedUser: string;
-  adminPrivateKeyEnc: string | null;
   hasPushKey: boolean;
   hasLockPassword: boolean;
   autoLockEnabled: boolean;
@@ -179,13 +178,13 @@ export interface AdminUserSummary {
   username: string;
   role: "admin" | "user";
   isActive: boolean;
-  dekWrappedAdmin: string;
   noteCount: number;
   bookmarkCount: number;
   totpCount: number;
   reminderCount: number;
   fileCount: number;
   totalFileSize: number;
+  maxQuotaBytes: number;
   createdAt: string;
   lastLoginAt: string | null;
 }

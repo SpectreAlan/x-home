@@ -183,7 +183,6 @@ export const POST = withEncryptedApi(
         role: user.role,
         vaultSalt: user.vaultSalt,
         dekWrappedUser: user.dekWrappedUser,
-        adminPrivateKeyEnc: user.adminPrivateKeyEnc,
         hasPushKey: true,
         hasLockPassword: Boolean(
           user.lockPasswordHash && user.lockSalt && user.dekWrappedLockEnc

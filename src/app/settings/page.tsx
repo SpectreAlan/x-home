@@ -267,9 +267,7 @@ export default function SettingsPage() {
       setNewVaultKey("");
       setConfirmNewVaultKey("");
       showToast(
-        user?.role === "admin"
-          ? "管理员个人数据密钥已更新（已同步重封装管理员私钥并注销其他会话）"
-          : "个人数据密钥已更新（已注销其他会话，历史加密数据完整保留）",
+        "个人数据密钥已更新（已注销其他会话，历史加密数据完整保留）",
         "success"
       );
     } catch (err) {
@@ -824,10 +822,10 @@ export default function SettingsPage() {
             修改个人数据密钥（Vault Key）
           </h2>
           <p className="mb-3.5 text-xs leading-relaxed text-[var(--ios-subtext)]">
-            采用信封加密与 60 万次 PBKDF2-SHA256 派生机制：修改个人密钥仅在本地用新密钥重新封装数据密钥
+            采用严格零知识信封加密与 60 万次 PBKDF2-SHA256 派生机制：修改个人密钥仅在本地用新密钥重新封装你自己的数据密钥，无需重加密已有便签/网站/文件，新密钥立即生效
             {user?.role === "admin"
-              ? "与管理员私钥（不会影响已有数据及管理其他用户资料的能力；环境变量 ADMIN_INIT_VAULT_KEY 仅用于首次建号初始化，修改后请牢记新密钥）"
-              : "，无需重加密已有便签/网站/文件，新密钥立即生效"}
+              ? "（环境变量 ADMIN_INIT_VAULT_KEY 仅用于首次建号初始化，修改后请牢记新密钥）"
+              : ""}
             。
           </p>
           <form onSubmit={handleUpdateVaultKey} className="space-y-3">

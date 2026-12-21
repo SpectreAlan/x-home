@@ -17,12 +17,10 @@ const schema = z
   .discriminatedUnion("action", [
     z.object({
       action: z.literal("list"),
-      targetUserId: z.string().uuid().optional(),
     }),
     z.object({
       action: z.literal("create"),
       id: z.string().uuid().optional(),
-      targetUserId: z.string().uuid().optional(),
       isPinned: z.boolean().default(false),
       encryptedPayload: z.string().min(1).max(MAX_TOTP_CIPHERTEXT_LEN),
       iv: z.string().regex(V2_IV_REGEX, "加密向量必须使用 v2 AAD 认证格式"),
@@ -31,7 +29,6 @@ const schema = z
     z.object({
       action: z.literal("update"),
       id: z.string().uuid(),
-      targetUserId: z.string().uuid().optional(),
       isPinned: z.boolean().optional(),
       encryptedPayload: z
         .string()
@@ -47,7 +44,6 @@ const schema = z
     z.object({
       action: z.literal("delete"),
       id: z.string().uuid(),
-      targetUserId: z.string().uuid().optional(),
     }),
   ])
   .refine(
@@ -56,20 +52,6 @@ const schema = z
       (v.encryptedPayload === undefined) === (v.iv === undefined),
     { message: "更新密文内容时必须同时提供对应的加密向量" }
   );
-
-function resolveOwnerId(
-  session: { uid: string; role: "admin" | "user" },
-  targetUserId?: string
-): string {
-  const selfId = normalizeUuid(session.uid);
-  if (targetUserId && normalizeUuid(targetUserId) !== selfId) {
-    if (session.role !== "admin") {
-      throw new ApiError("无权操作其他用户的数据", 403);
-    }
-    return normalizeUuid(targetUserId);
-  }
-  return selfId;
-}
 
 export const POST = withEncryptedApi(
   { requireAuth: true },
@@ -80,7 +62,7 @@ export const POST = withEncryptedApi(
     }
 
     const data = parsed.data;
-    const ownerId = resolveOwnerId(session!, data.targetUserId);
+    const ownerId = normalizeUuid(session!.uid);
     const db = getDb();
 
     if (data.action === "list") {

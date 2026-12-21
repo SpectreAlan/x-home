@@ -49,19 +49,15 @@ import {
   decryptPayload,
   deriveKEK,
   encryptPayload,
-  generateAdminRSAKeyPair,
   generateRawDEK,
   generateVersionedVaultSalt,
-  importAdminPrivateKey,
   importDEK,
   isValidStrictVaultSalt,
   parseVaultSalt,
   unwrapBytesWithKEK,
-  unwrapDEKWithAdminPrivateKey,
   verifyLockPasswordMaterial,
   verifyRotatedVaultMaterial,
   wrapBytesWithKEK,
-  wrapDEKWithAdminPublicKey,
 } from "../src/lib/crypto/vault";
 import {
   assertSafeStoragePath,
@@ -401,12 +397,13 @@ async function testTransportEnvelopeAndAadBinding() {
   console.log("[PASS] 5. Transport encryption, method+path AAD binding & anti-replay");
 }
 
-async function testDualKeyEnvelopeAndNonExtractableKeys() {
-  const adminRsa = await generateAdminRSAKeyPair();
-  const adminPrivCryptoKey = await importAdminPrivateKey(
-    adminRsa.privateKeyPkcs8Bytes
-  );
-  assert.equal(adminPrivCryptoKey.extractable, false);
+async function testStrictZeroKnowledgeEnvelopeAndNonExtractableKeys() {
+  // Admin and regular user each have strictly independent Vault Keys, salts, and random DEKs (zero escrow)
+  const adminSalt = generateVersionedVaultSalt();
+  const adminKek = await deriveKEK("AdminSuperVaultKey!2026", adminSalt);
+  const adminRawDek = generateRawDEK();
+  const adminDek = await importDEK(adminRawDek);
+  assert.equal(adminDek.extractable, false);
 
   const userSalt = generateVersionedVaultSalt();
   const userKek = await deriveKEK("UserVaultKey!2026", userSalt);
@@ -416,10 +413,6 @@ async function testDualKeyEnvelopeAndNonExtractableKeys() {
   assert.equal(dekProof1, dekProof2);
 
   const dekWrappedUser = await wrapBytesWithKEK(rawDek, userKek);
-  const dekWrappedAdmin = await wrapDEKWithAdminPublicKey(
-    rawDek,
-    adminRsa.publicKeySpkiBase64
-  );
 
   const userDek = await importDEK(rawDek);
   assert.equal(userDek.extractable, false);
@@ -428,25 +421,30 @@ async function testDualKeyEnvelopeAndNonExtractableKeys() {
   const recAad = { recordType: "bookmark" as const, userId: USER_A, recordId: FILE_1 };
   const enc = await encryptPayload(userDek, secretData, recAad);
 
-  // Wrong vault key fails unwrap
-  const wrongKek = await deriveKEK("WrongKey!", userSalt);
-  await assert.rejects(() => unwrapBytesWithKEK(dekWrappedUser, wrongKek));
-
-  // Admin unwraps user DEK via non-extractable CryptoKey
-  const unwrappedByAdmin = await unwrapDEKWithAdminPrivateKey(
-    dekWrappedAdmin,
-    adminPrivCryptoKey
-  );
-  const adminTargetDek = await importDEK(unwrappedByAdmin);
-  const decryptedByAdmin = await decryptPayload<typeof secretData>(
-    adminTargetDek,
+  // User unwraps own DEK and decrypts own data
+  const unwrappedOwn = await unwrapBytesWithKEK(dekWrappedUser, userKek);
+  const ownDek = await importDEK(unwrappedOwn);
+  const decryptedOwn = await decryptPayload<typeof secretData>(
+    ownDek,
     enc.ciphertext,
     enc.iv,
     recAad
   );
-  assert.deepEqual(decryptedByAdmin, secretData);
+  assert.deepEqual(decryptedOwn, secretData);
 
-  console.log("[PASS] 6. Dual-key envelope encryption, non-extractable keys & DEK proof");
+  // Wrong vault key fails unwrap
+  const wrongKek = await deriveKEK("WrongKey!", userSalt);
+  await assert.rejects(() => unwrapBytesWithKEK(dekWrappedUser, wrongKek));
+
+  // Strict Zero-Knowledge guarantee: Admin's Vault Key & Admin's DEK CANNOT unwrap or decrypt User A's data!
+  const adminKekOnUserSalt = await deriveKEK("AdminSuperVaultKey!2026", userSalt);
+  await assert.rejects(() => unwrapBytesWithKEK(dekWrappedUser, adminKek));
+  await assert.rejects(() => unwrapBytesWithKEK(dekWrappedUser, adminKekOnUserSalt));
+  await assert.rejects(() =>
+    decryptPayload<typeof secretData>(adminDek, enc.ciphertext, enc.iv, recAad)
+  );
+
+  console.log("[PASS] 6. Strict zero-knowledge single-envelope encryption, non-extractable keys & admin isolation");
 }
 
 async function testTtlExpirationHelpers() {
@@ -1236,30 +1234,22 @@ async function testStrictKeyRotationEngineAndRollingDeployOtp() {
 }
 
 async function testVaultKeyRotationSelfCheck() {
-  // 1. Setup admin RSA keypair + regular user DEK
-  const { privateKeyPkcs8Bytes } = await generateAdminRSAKeyPair();
   const userRawDek = generateRawDEK();
 
-  // 2. Test client pre-submit self-check (`verifyRotatedVaultMaterial`) for admin & regular user
+  // Client pre-submit self-check (`verifyRotatedVaultMaterial`) under strict zero-knowledge
   const newVaultKey = "NewStrongVaultKey!2026";
   const newVaultSalt = generateVersionedVaultSalt();
   const newKek = await deriveKEK(newVaultKey, newVaultSalt);
   const newDekWrappedUser = await wrapBytesWithKEK(userRawDek, newKek);
-  const newAdminPrivateKeyEnc = await wrapBytesWithKEK(
-    privateKeyPkcs8Bytes,
-    newKek
-  );
   const newDekProof = await computeDekProof(userRawDek, newVaultSalt);
 
-  // Valid admin rotation passes
+  // Valid rotation passes
   await verifyRotatedVaultMaterial({
     newVaultKey,
     newVaultSalt,
     expectedRawDek: userRawDek,
     newDekWrappedUser,
     newDekProof,
-    expectedAdminPrivBytes: privateKeyPkcs8Bytes,
-    newAdminPrivateKeyEnc,
   });
 
   // Wrong/mismatched newDekProof MUST fail BEFORE server submission
@@ -1305,50 +1295,28 @@ async function testVaultKeyRotationSelfCheck() {
     /无法使用新密钥解包 DEK/
   );
 
-  // Admin missing or corrupted newAdminPrivateKeyEnc MUST fail
-  await assert.rejects(
-    () =>
-      verifyRotatedVaultMaterial({
-        newVaultKey,
-        newVaultSalt,
-        expectedRawDek: userRawDek,
-        newDekWrappedUser,
-        newDekProof,
-        expectedAdminPrivBytes: privateKeyPkcs8Bytes,
-        newAdminPrivateKeyEnc: null,
-      }),
-    /缺少重新封装的管理员私钥/
-  );
-
   console.log(
     "[PASS] 20. Pre-submit Vault Key rotation self-check rejects mismatched proof & broken wrapping"
   );
 }
 
 async function testEncryptedLockPasswordDoubleEnvelopeAndRotation() {
-  const { privateKeyPkcs8Bytes } = await generateAdminRSAKeyPair();
   const rawDek = generateRawDEK();
   const lockPassword = "2580"; // minimum 4-char custom lock password
   const lockSalt = generateVersionedVaultSalt();
   const lockKek = await deriveKEK(lockPassword, lockSalt);
 
   const clientDekWrappedLock = await wrapBytesWithKEK(rawDek, lockKek);
-  const clientAdminWrappedLock = await wrapBytesWithKEK(
-    privateKeyPkcs8Bytes,
-    lockKek
-  );
 
-  // 1. Pre-submit self-check passes for valid admin & regular lock wrapping
+  // 1. Pre-submit self-check passes for valid lock wrapping
   await verifyLockPasswordMaterial({
     lockPassword,
     lockSalt,
     expectedRawDek: rawDek,
     dekWrappedLock: clientDekWrappedLock,
-    expectedAdminPrivBytes: privateKeyPkcs8Bytes,
-    adminPrivateKeyLockEnc: clientAdminWrappedLock,
   });
 
-  // Wrong lock password / mismatched DEK / missing admin key MUST fail self-check
+  // Wrong lock password / mismatched DEK MUST fail self-check
   await assert.rejects(
     () =>
       verifyLockPasswordMaterial({
@@ -1368,18 +1336,6 @@ async function testEncryptedLockPasswordDoubleEnvelopeAndRotation() {
         dekWrappedLock: clientDekWrappedLock,
       }),
     /原始 DEK 不一致/
-  );
-  await assert.rejects(
-    () =>
-      verifyLockPasswordMaterial({
-        lockPassword,
-        lockSalt,
-        expectedRawDek: rawDek,
-        dekWrappedLock: clientDekWrappedLock,
-        expectedAdminPrivBytes: privateKeyPkcs8Bytes,
-        adminPrivateKeyLockEnc: null,
-      }),
-    /缺少重新封装的管理员私钥/
   );
 
   // 2. Server-side scrypt hash + double-layer AES-GCM encryption protects 4-char PIN from offline DB dump brute-force
@@ -1401,17 +1357,15 @@ async function testEncryptedLockPasswordDoubleEnvelopeAndRotation() {
   const envV2Only = { nodeEnv: "production", serverDataKey: keyV2, serverDataKeyId: "data-v2" };
 
   const serverEncDekLock = encryptWithServerKey(clientDekWrappedLock, envV1);
-  const serverEncAdminLock = encryptWithServerKey(clientAdminWrappedLock, envV1);
   assert.ok(serverEncDekLock.startsWith("v2:data-v1:"));
 
-  // 3. Server key rotation engine rotates BOTH pushdeerKeyEnc AND lock-wrapped DEK / admin key!
+  // 3. Server key rotation engine rotates BOTH pushdeerKeyEnc AND lock-wrapped DEK!
   const rows = [
     {
       id: USER_A,
       username: "admin",
       pushdeerKeyEnc: encryptWithServerKey("PDU_ADMIN_KEY", envV1),
       dekWrappedLockEnc: serverEncDekLock,
-      adminPrivateKeyLockEnc: serverEncAdminLock,
     },
   ];
 
@@ -1422,10 +1376,8 @@ async function testEncryptedLockPasswordDoubleEnvelopeAndRotation() {
         const target = rows.find((r) => r.id === id);
         if (!target || target.pushdeerKeyEnc !== expectedPush) return false;
         if (target.dekWrappedLockEnc !== extra?.expectedDekWrappedLockEnc) return false;
-        if (target.adminPrivateKeyLockEnc !== extra?.expectedAdminPrivateKeyLockEnc) return false;
         target.pushdeerKeyEnc = nextPush;
         target.dekWrappedLockEnc = extra?.newDekWrappedLockEnc ?? "";
-        target.adminPrivateKeyLockEnc = extra?.newAdminPrivateKeyLockEnc ?? "";
         return true;
       },
     },
@@ -1433,7 +1385,6 @@ async function testEncryptedLockPasswordDoubleEnvelopeAndRotation() {
   );
   assert.equal(rot.rotatedCount, 1);
   assert.equal(decryptWithServerKey(rows[0].dekWrappedLockEnc, envV2Only), clientDekWrappedLock);
-  assert.equal(decryptWithServerKey(rows[0].adminPrivateKeyLockEnc, envV2Only), clientAdminWrappedLock);
 
   // Full end-to-end unwrap after server key rotation recovers exact DEK!
   const recoveredDek = await unwrapBytesWithKEK(
@@ -1858,7 +1809,7 @@ async function main() {
   await testSessionTokenSecurity();
   await testAsyncPasswordHashing();
   await testTransportEnvelopeAndAadBinding();
-  await testDualKeyEnvelopeAndNonExtractableKeys();
+  await testStrictZeroKnowledgeEnvelopeAndNonExtractableKeys();
   await testTtlExpirationHelpers();
   await testTrustedProxyAndIngressLimit();
   await testGitHub404DisambiguationAndInspect();

@@ -56,7 +56,6 @@ const schema = z.discriminatedUnion("action", [
         "KDF 参数必须为标准 PBKDF2-SHA256 且 ≥600,000 次迭代与 16 字节随机盐"
       ),
     dekWrappedUser: z.string().min(20).max(512),
-    adminPrivateKeyEnc: z.string().min(20).max(4096).nullable().optional(),
   }),
   z.object({
     action: z.literal("update-lock-password"),
@@ -75,7 +74,6 @@ const schema = z.discriminatedUnion("action", [
         "锁屏密钥派生参数无效"
       ),
     dekWrappedLock: z.string().min(20).max(512),
-    adminPrivateKeyLockEnc: z.string().min(20).max(4096).nullable().optional(),
   }),
   z.object({
     action: z.literal("clear-lock-password"),
@@ -329,15 +327,7 @@ export const POST = withEncryptedApi(
         throw new ApiError("轮换个人密钥时必须生成新的盐值与解锁凭证", 400);
       }
       const rotatedStoredProof = hashDekProofForStorage(parsed.data.newDekProof);
-      if (user.role === "admin" && !parsed.data.adminPrivateKeyEnc) {
-        throw new ApiError("管理员修改个人密钥时必须同步重封装管理员私钥", 400);
-      }
-
       const { vaultSalt, dekWrappedUser } = parsed.data;
-      const nextAdminPriv =
-        user.role === "admin"
-          ? parsed.data.adminPrivateKeyEnc ?? null
-          : user.adminPrivateKeyEnc;
 
       const txRes = await neonSql.transaction((tx) => [
         tx`SELECT pg_advisory_xact_lock(hashtext(${`user-sec:${uid}`}))`,
@@ -356,7 +346,6 @@ export const POST = withEncryptedApi(
             UPDATE users
             SET vault_salt = ${vaultSalt}::text,
                 dek_wrapped_user = ${dekWrappedUser}::text,
-                admin_private_key_enc = ${nextAdminPriv}::text,
                 dek_proof_hash = ${rotatedStoredProof}::text,
                 credential_version = ${nextVersion}::int
             WHERE id = ${uid}::uuid
@@ -399,7 +388,6 @@ export const POST = withEncryptedApi(
         updated: true,
         vaultSalt,
         dekWrappedUser,
-        adminPrivateKeyEnc: nextAdminPriv,
       };
     }
 
@@ -418,17 +406,10 @@ export const POST = withEncryptedApi(
       ) {
         throw new ApiError("个人密钥校验未通过，无法设置锁屏密码", 403);
       }
-      if (user.role === "admin" && !parsed.data.adminPrivateKeyLockEnc) {
-        throw new ApiError("管理员设置锁屏密码时必须同步封装管理员私钥", 400);
-      }
 
       const { lockSalt } = parsed.data;
       const lockPasswordHash = await hashPasswordAsync(parsed.data.lockPassword);
       const serverEncDekLock = encryptWithServerKey(parsed.data.dekWrappedLock);
-      const serverEncAdminLock =
-        user.role === "admin" && parsed.data.adminPrivateKeyLockEnc
-          ? encryptWithServerKey(parsed.data.adminPrivateKeyLockEnc)
-          : null;
 
       const txRes = await neonSql.transaction((tx) => [
         tx`SELECT pg_advisory_xact_lock(hashtext(${`user-sec:${uid}`}))`,
@@ -447,8 +428,7 @@ export const POST = withEncryptedApi(
             UPDATE users
             SET lock_password_hash = ${lockPasswordHash}::text,
                 lock_salt = ${lockSalt}::text,
-                dek_wrapped_lock_enc = ${serverEncDekLock}::text,
-                admin_private_key_lock_enc = ${serverEncAdminLock}::text
+                dek_wrapped_lock_enc = ${serverEncDekLock}::text
             WHERE id = ${uid}::uuid
               AND is_active = true
               AND deleting_at IS NULL
@@ -501,8 +481,7 @@ export const POST = withEncryptedApi(
             UPDATE users
             SET lock_password_hash = NULL,
                 lock_salt = NULL,
-                dek_wrapped_lock_enc = NULL,
-                admin_private_key_lock_enc = NULL
+                dek_wrapped_lock_enc = NULL
             WHERE id = ${uid}::uuid
               AND is_active = true
               AND deleting_at IS NULL

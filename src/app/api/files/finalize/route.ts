@@ -18,7 +18,6 @@ const V2_IV_REGEX = /^v2:[A-Za-z0-9+/]{16}$/;
 const schema = z.object({
   fileId: z.string().uuid(),
   noteId: z.string().uuid().optional(),
-  targetUserId: z.string().uuid().optional(),
   isPinned: z.boolean().default(false),
   encryptedPayload: z.string().min(1).max(MAX_ENCRYPTED_METADATA_LEN),
   iv: z.string().regex(V2_IV_REGEX, "加密向量必须使用 v2 AAD 认证格式"),
@@ -35,16 +34,7 @@ export const POST = withEncryptedApi(
 
     const data = parsed.data;
     const fileId = normalizeUuid(data.fileId);
-    let ownerId = normalizeUuid(session!.uid);
-    if (
-      data.targetUserId &&
-      normalizeUuid(data.targetUserId) !== ownerId
-    ) {
-      if (session!.role !== "admin") {
-        throw new ApiError("无权操作其他用户空间", 403);
-      }
-      ownerId = normalizeUuid(data.targetUserId);
-    }
+    const ownerId = normalizeUuid(session!.uid);
 
     const now = new Date();
     if (data.expiresAt && new Date(data.expiresAt).getTime() <= now.getTime()) {

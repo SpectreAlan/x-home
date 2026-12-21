@@ -15,10 +15,8 @@ import {
   computeDekProof,
   deriveKEK,
   generateVersionedVaultSalt,
-  importAdminPrivateKey,
   importDEK,
   unwrapBytesWithKEK,
-  unwrapDEKWithAdminPrivateKey,
   verifyLockPasswordMaterial,
   verifyRotatedVaultMaterial,
   wrapBytesWithKEK,
@@ -35,7 +33,6 @@ export interface UnlockOptions {
 interface VaultContextValue {
   user: UserProfile | null;
   dek: CryptoKey | null;
-  adminPrivateKey: CryptoKey | null;
   loading: boolean;
   isUnlocked: boolean;
   redirectingToLogin: boolean;
@@ -71,7 +68,6 @@ interface VaultContextValue {
   }) => Promise<void>;
   logout: () => Promise<void>;
   refreshProfile: () => Promise<UserProfile | null>;
-  unwrapTargetUserDek: (dekWrappedAdmin: string) => Promise<CryptoKey>;
 }
 
 const VaultContext = createContext<VaultContextValue | null>(null);
@@ -84,9 +80,6 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
 
   const [user, setUser] = useState<UserProfile | null>(null);
   const [dek, setDek] = useState<CryptoKey | null>(null);
-  const [adminPrivateKey, setAdminPrivateKey] = useState<CryptoKey | null>(
-    null
-  );
   const [loading, setLoading] = useState(true);
   const [redirectingToLogin, setRedirectingToLogin] = useState(false);
   const [serverLockSyncFailed, setServerLockSyncFailed] = useState(false);
@@ -107,7 +100,6 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
   const clearMemoryVault = useCallback(() => {
     dekRef.current = null;
     setDek(null);
-    setAdminPrivateKey(null);
   }, []);
 
   const redirectToLoginImmediately = useCallback(() => {
@@ -391,7 +383,6 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
       const kek = await deriveKEK(vaultKey, profile.vaultSalt);
 
       let rawDek: Uint8Array | null = null;
-      let privBytes: Uint8Array | null = null;
 
       try {
         try {
@@ -424,19 +415,6 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
         }
 
         const importedDek = await importDEK(rawDek);
-        let importedAdminPriv: CryptoKey | null = null;
-
-        if (profile.role === "admin" && profile.adminPrivateKeyEnc) {
-          try {
-            privBytes = await unwrapBytesWithKEK(
-              profile.adminPrivateKeyEnc,
-              kek
-            );
-            importedAdminPriv = await importAdminPrivateKey(privBytes);
-          } catch {
-            throw new Error("管理员私钥解包失败，请检查个人密钥");
-          }
-        }
 
         const dekProof = await computeDekProof(rawDek, profile.vaultSalt);
         const unlockRes = await securePost<{
@@ -480,14 +458,12 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
         setRedirectingToLogin(false);
         setUser(unlockedProfile);
         setDek(importedDek);
-        setAdminPrivateKey(importedAdminPriv);
         const now = Date.now();
         lastActivityRef.current = now;
         lastHeartbeatRef.current = now;
         return true;
       } finally {
         rawDek?.fill(0);
-        privBytes?.fill(0);
       }
     },
     [user, redirectToLoginImmediately]
@@ -505,7 +481,6 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
         failedAttempts?: number;
         lockSalt?: string;
         dekWrappedLock?: string;
-        adminPrivateKeyLockEnc?: string | null;
       }>("/api/auth/lock-state", {
         action: "unlock-lock-password",
         lockPassword,
@@ -536,7 +511,6 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
 
       const lockKek = await deriveKEK(lockPassword, unlockRes.lockSalt);
       let rawDek: Uint8Array | null = null;
-      let privBytes: Uint8Array | null = null;
 
       try {
         try {
@@ -546,19 +520,6 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
         }
 
         const importedDek = await importDEK(rawDek);
-        let importedAdminPriv: CryptoKey | null = null;
-
-        if (user.role === "admin" && unlockRes.adminPrivateKeyLockEnc) {
-          try {
-            privBytes = await unwrapBytesWithKEK(
-              unlockRes.adminPrivateKeyLockEnc,
-              lockKek
-            );
-            importedAdminPriv = await importAdminPrivateKey(privBytes);
-          } catch {
-            throw new Error("管理员私钥解包失败，请改用个人数据密钥解锁");
-          }
-        }
 
         const unlockedProfile: UserProfile = {
           ...user,
@@ -572,14 +533,12 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
         setRedirectingToLogin(false);
         setUser(unlockedProfile);
         setDek(importedDek);
-        setAdminPrivateKey(importedAdminPriv);
         const now = Date.now();
         lastActivityRef.current = now;
         lastHeartbeatRef.current = now;
         return true;
       } finally {
         rawDek?.fill(0);
-        privBytes?.fill(0);
       }
     },
     [user, redirectToLoginImmediately]
@@ -629,7 +588,6 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
 
       const vaultKek = await deriveKEK(params.currentVaultKey, user.vaultSalt);
       let rawDek: Uint8Array | null = null;
-      let adminPrivBytes: Uint8Array | null = null;
 
       try {
         try {
@@ -638,35 +596,18 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
           throw new Error("当前个人数据密钥不正确");
         }
 
-        if (user.role === "admin" && user.adminPrivateKeyEnc) {
-          try {
-            adminPrivBytes = await unwrapBytesWithKEK(
-              user.adminPrivateKeyEnc,
-              vaultKek
-            );
-          } catch {
-            throw new Error("当前个人密钥无法解包管理员私钥");
-          }
-        }
-
         const lockSalt = generateVersionedVaultSalt();
         const lockKek = await deriveKEK(params.newLockPassword, lockSalt);
-        const [dekWrappedLock, adminPrivateKeyLockEnc, dekProof] =
-          await Promise.all([
-            wrapBytesWithKEK(rawDek, lockKek),
-            adminPrivBytes
-              ? wrapBytesWithKEK(adminPrivBytes, lockKek)
-              : Promise.resolve(null),
-            computeDekProof(rawDek, user.vaultSalt),
-          ]);
+        const [dekWrappedLock, dekProof] = await Promise.all([
+          wrapBytesWithKEK(rawDek, lockKek),
+          computeDekProof(rawDek, user.vaultSalt),
+        ]);
 
         await verifyLockPasswordMaterial({
           lockPassword: params.newLockPassword,
           lockSalt,
           expectedRawDek: rawDek,
           dekWrappedLock,
-          expectedAdminPrivBytes: adminPrivBytes,
-          adminPrivateKeyLockEnc,
         });
 
         await securePost<{ updated: boolean; hasLockPassword: boolean }>(
@@ -678,14 +619,12 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
             lockPassword: params.newLockPassword,
             lockSalt,
             dekWrappedLock,
-            adminPrivateKeyLockEnc,
           }
         );
 
         setUser((prev) => (prev ? { ...prev, hasLockPassword: true } : prev));
       } finally {
         rawDek?.fill(0);
-        adminPrivBytes?.fill(0);
       }
     },
     [user]
@@ -754,7 +693,6 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
 
       const oldKek = await deriveKEK(params.currentVaultKey, user.vaultSalt);
       let rawDek: Uint8Array | null = null;
-      let adminPrivBytes: Uint8Array | null = null;
 
       try {
         try {
@@ -763,46 +701,28 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
           throw new Error("当前个人数据密钥不正确");
         }
 
-        if (user.role === "admin" && user.adminPrivateKeyEnc) {
-          try {
-            adminPrivBytes = await unwrapBytesWithKEK(
-              user.adminPrivateKeyEnc,
-              oldKek
-            );
-          } catch {
-            throw new Error("当前个人密钥无法解包管理员私钥");
-          }
-        }
-
         // Upgrade KDF to versioned OWASP PBKDF2-SHA256 600,000 iterations AND rotate unlock proof!
         const newVaultSalt = generateVersionedVaultSalt();
         const newKek = await deriveKEK(params.newVaultKey, newVaultSalt);
-        const [newDekWrappedUser, newAdminPrivateKeyEnc, dekProof, newDekProof] =
-          await Promise.all([
-            wrapBytesWithKEK(rawDek, newKek),
-            adminPrivBytes
-              ? wrapBytesWithKEK(adminPrivBytes, newKek)
-              : Promise.resolve(null),
-            computeDekProof(rawDek, user.vaultSalt),
-            computeDekProof(rawDek, newVaultSalt),
-          ]);
+        const [newDekWrappedUser, dekProof, newDekProof] = await Promise.all([
+          wrapBytesWithKEK(rawDek, newKek),
+          computeDekProof(rawDek, user.vaultSalt),
+          computeDekProof(rawDek, newVaultSalt),
+        ]);
 
         // Pre-submit local cryptographic self-verification: re-derive KEK from newVaultKey + newVaultSalt,
-        // unwrap new DEK (+ admin RSA private key), verify exact byte equality & recomputed proof BEFORE touching DB!
+        // unwrap new DEK, verify exact byte equality & recomputed proof BEFORE touching DB!
         await verifyRotatedVaultMaterial({
           newVaultKey: params.newVaultKey,
           newVaultSalt,
           expectedRawDek: rawDek,
           newDekWrappedUser,
           newDekProof,
-          expectedAdminPrivBytes: adminPrivBytes,
-          newAdminPrivateKeyEnc,
         });
 
         const res = await securePost<{
           vaultSalt: string;
           dekWrappedUser: string;
-          adminPrivateKeyEnc: string | null;
         }>("/api/auth/update-settings", {
           action: "update-vault-key",
           currentPassword: params.currentPassword,
@@ -810,7 +730,6 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
           newDekProof,
           vaultSalt: newVaultSalt,
           dekWrappedUser: newDekWrappedUser,
-          adminPrivateKeyEnc: newAdminPrivateKeyEnc,
         });
 
         setUser((prev) =>
@@ -819,34 +738,14 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
                 ...prev,
                 vaultSalt: res.vaultSalt,
                 dekWrappedUser: res.dekWrappedUser,
-                adminPrivateKeyEnc: res.adminPrivateKeyEnc,
               }
             : prev
         );
       } finally {
         rawDek?.fill(0);
-        adminPrivBytes?.fill(0);
       }
     },
     [user]
-  );
-
-  const unwrapTargetUserDek = useCallback(
-    async (dekWrappedAdmin: string): Promise<CryptoKey> => {
-      if (!adminPrivateKey) {
-        throw new Error("管理员私钥未解锁，请重新输入个人密钥解锁");
-      }
-      const rawTargetDek = await unwrapDEKWithAdminPrivateKey(
-        dekWrappedAdmin,
-        adminPrivateKey
-      );
-      try {
-        return await importDEK(rawTargetDek);
-      } finally {
-        rawTargetDek.fill(0);
-      }
-    },
-    [adminPrivateKey]
   );
 
   return (
@@ -854,7 +753,6 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
       value={{
         user,
         dek,
-        adminPrivateKey,
         loading,
         isUnlocked,
         redirectingToLogin,
@@ -871,7 +769,6 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
         changeVaultKey,
         logout,
         refreshProfile,
-        unwrapTargetUserDek,
       }}
     >
       {children}

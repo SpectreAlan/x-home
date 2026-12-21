@@ -1,5 +1,9 @@
 # xHome — iOS 风格严格零知识个人加密工作空间
 
+<p align="left">
+  <strong>简体中文</strong> | <a href="./README.en.md">English</a>
+</p>
+
 基于 **Next.js 15 (App Router)** + **Neon Postgres (Vercel 免费版)** + **GitHub Contents API 加密文件存储** + **PushDeer 2FA** + **Vercel BotID** 构建的无独立后端、严格零知识端到端加密个人工作台。
 
 ---

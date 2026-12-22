@@ -18,8 +18,10 @@ export const POST = withEncryptedApi(
       .where(eq(users.id, session!.uid))
       .limit(1);
 
-    if (!user || !user.isActive) {
-      throw new ApiError("账号不存在或已被停用", 401);
+    if (!user || !user.isActive || user.deletingAt) {
+      throw new ApiError("账号不存在或已被停用", 401, {
+        clearSessionCookie: true,
+      });
     }
 
     let pushChannels = [] as ReturnType<typeof toPublicPushChannels>;

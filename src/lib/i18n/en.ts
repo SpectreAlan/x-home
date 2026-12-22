@@ -281,6 +281,7 @@ export const enMessages: Record<TranslationKey, string> = {
   "push.emailLabel": "Email Address",
   "push.emailPlaceholderNew": "e.g. you@example.com",
   "push.emailPlaceholderEdit": "Leave blank to keep current email, or enter a new one",
+  "push.emailAlreadyBoundShort": "Linked (max 1)",
   "push.remarkLabel": "Channel Label (optional — helps identify devices at login)",
   "push.remarkPlaceholder": "e.g. Primary iPhone / {{defaultLabel}}",
   "push.editingCurrentSummary": "Current summary: ",
@@ -454,6 +455,9 @@ export const enMessages: Record<TranslationKey, string> = {
   "home.catFilesTitle": "Encrypted Files",
   "home.catFilesDesc": "Local AES-256 ZIP encryption backed up to Cloudflare R2",
   "home.reminderClosedToast": "Completed & closed \"{{title}}\"",
+  "home.randomUsernameBannerTitle": "Auto-assigned username: {{username}}",
+  "home.randomUsernameBannerDesc": "You can customize it once right away (then once every 30 days), or keep signing in with your linked email.",
+  "home.randomUsernameBannerBtn": "Customize",
 
   // ===== Notes Page =====
   "notes.title": "Encrypted Notes",
@@ -743,6 +747,9 @@ export const enMessages: Record<TranslationKey, string> = {
   "files.rawZipSavedToast": "Encrypted ZIP saved (extract with 7-Zip / Keka)",
   "files.downloadFailed": "Download failed",
   "files.decryptFailed": "Decryption or download failed",
+  "files.quotaTitle": "Personal Storage Quota",
+  "files.quotaUnlimitedNote": "Unlimited storage for admin account",
+  "files.quotaIncludesAttachments": "Includes backup files & note attachments",
 
   // ===== Security & Settings Page =====
   "settings.title": "Security & Settings",
@@ -783,9 +790,11 @@ export const enMessages: Record<TranslationKey, string> = {
   "settings.pushSecurityFoot": "Security: All push credentials are AES-256-GCM encrypted at rest with a dedicated server key. Adding, editing, or deleting channels requires re-authenticating with your password + Vault Key, revokes other sessions, and alerts existing channels.",
   "settings.editChannelTitle": "Edit Push Channel",
   "settings.addChannelTitle": "Add Push Channel",
-  "settings.channelModalSubtitle": "The server verifies reachability and re-authenticates your password + Vault Key before saving",
+  "settings.channelModalSubtitle": "Label/default edits save directly; changing delivery targets or secrets requires a 6-digit OTP",
   "settings.addChannelModalSubtitle": "Send and verify a 6-digit code via the new channel, then re-authenticate with your password + Vault Key",
   "settings.channelOtpLabel": "New Channel Verification Code (Required)",
+  "settings.editChannelOtpLabel": "Target Channel Verification Code (Required on Target Change)",
+  "settings.editChannelOtpHint": "You modified this channel's delivery target or secret. Send and verify a 6-digit code first to prove ownership and prevent lockouts.",
   "settings.channelOtpPlaceholder": "Enter 6-digit code",
   "settings.channelOtpSendBtn": "Send Code",
   "settings.channelOtpSendingBtn": "Sending...",

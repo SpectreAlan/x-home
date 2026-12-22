@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { and, eq, ne } from "drizzle-orm";
+import { and, eq, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 import { getDb, getNeonSql } from "@/db";
 import { users } from "@/db/schema";
@@ -32,7 +32,6 @@ import {
   pushChannelConfigSchema,
   pushChannelLabelSchema,
   pushChannelPatchConfigSchema,
-  sendPushViaChannel,
   sendPushWithFallback,
   serializePushChannelStore,
   toPublicPushChannels,
@@ -369,7 +368,7 @@ export const POST = withEncryptedApi(
       const nowIso = new Date().toISOString();
       let nextChannels: StoredPushChannel[];
       let targetChannel: StoredPushChannel;
-      let shouldVerifyReachability = true;
+      let requiresOtpProof = false;
       let isAddingNew = false;
       let consumeNonce: { key: string; expiresAtIso: string } | undefined;
 
@@ -390,7 +389,8 @@ export const POST = withEncryptedApi(
             400
           );
         }
-        shouldVerifyReachability = merged.configChanged;
+        // 编辑渠道一旦变更投递目标/密钥/类型，必须先通过 6 位 OTP 校验所有权（防未验证绑定他人邮箱与拼错自锁）
+        requiresOtpProof = merged.configChanged;
         const cleanLabel =
           (input.label || "").trim().slice(0, 32) ||
           current.label ||
@@ -414,8 +414,7 @@ export const POST = withEncryptedApi(
         });
       } else {
         isAddingNew = true;
-        // 新建渠道已通过 `/api/auth/push-channel-otp` 实时推送 6 位验证码并完成核验，无需再发测试推送
-        shouldVerifyReachability = false;
+        requiresOtpProof = true;
         if (existingChannels.length >= MAX_PUSH_CHANNELS_PER_USER) {
           throw new ApiError(
             `每个账号最多绑定 ${MAX_PUSH_CHANNELS_PER_USER} 个推送渠道`,
@@ -429,33 +428,6 @@ export const POST = withEncryptedApi(
             400
           );
         }
-
-        const verifiedPayload = await verifyPushChannelVerifiedToken(
-          input.verifiedToken
-        );
-        if (!verifiedPayload) {
-          throw new ApiError(
-            "请先通过新推送渠道获取并校验 6 位验证码（校验凭证无效或已过期）",
-            400
-          );
-        }
-        const expectedFp = sha256Hex(getPushChannelFingerprint(fullCheck.data));
-        if (
-          verifiedPayload.uid !== uid ||
-          verifiedPayload.sid !== sid ||
-          verifiedPayload.fp !== expectedFp
-        ) {
-          throw new ApiError(
-            "推送渠道配置已变更或会话不匹配，请重新获取并校验验证码",
-            400
-          );
-        }
-        consumeNonce = {
-          key: `push-ch-verified:${verifiedPayload.jti}`,
-          expiresAtIso: new Date(
-            (verifiedPayload.exp + 60) * 1000
-          ).toISOString(),
-        };
 
         const setAsDefault =
           existingChannels.length === 0 || Boolean(input.isDefault);
@@ -472,6 +444,37 @@ export const POST = withEncryptedApi(
           ),
           targetChannel,
         ];
+      }
+
+      if (requiresOtpProof) {
+        const verifiedPayload = await verifyPushChannelVerifiedToken(
+          input.verifiedToken
+        );
+        if (!verifiedPayload) {
+          throw new ApiError(
+            "请先向新目标渠道发送并校验 6 位验证码（校验凭证无效或已过期）",
+            400
+          );
+        }
+        const expectedFp = sha256Hex(
+          getPushChannelFingerprint(targetChannel.config)
+        );
+        if (
+          verifiedPayload.uid !== uid ||
+          verifiedPayload.sid !== sid ||
+          verifiedPayload.fp !== expectedFp
+        ) {
+          throw new ApiError(
+            "推送渠道配置已变更或会话不匹配，请重新获取并校验验证码",
+            400
+          );
+        }
+        consumeNonce = {
+          key: `push-ch-verified:${verifiedPayload.jti}`,
+          expiresAtIso: new Date(
+            (verifiedPayload.exp + 60) * 1000
+          ).toISOString(),
+        };
       }
 
       nextChannels = normalizeDefaultFlag(nextChannels);
@@ -498,22 +501,6 @@ export const POST = withEncryptedApi(
         }
       }
 
-      if (shouldVerifyReachability) {
-        const providerName = PUSH_PROVIDER_META[targetChannel.config.type].name;
-        const verifyRes = await sendPushViaChannel(targetChannel, {
-          title: `xHome 安全通知：${providerName} 推送渠道已更新`,
-          body: `账号 ${user.username} 已更新推送渠道「${targetChannel.label}」，可用于接收登录验证码与安全提醒。`,
-          markdownBody: `账号 **${user.username}** 已更新推送渠道 **${targetChannel.label}**（${providerName}），可用于接收登录验证码与安全提醒。`,
-          priority: "high",
-        });
-        if (!verifyRes.ok) {
-          throw new ApiError(
-            `推送渠道验证失败：${verifyRes.error || "请检查配置是否有效"}`,
-            400
-          );
-        }
-      }
-
       const newPushEnc = encryptWithServerKey(
         serializePushChannelStore(nextChannels)
       );
@@ -529,7 +516,7 @@ export const POST = withEncryptedApi(
 
       if (!committed) {
         throw new ApiError(
-          isAddingNew
+          requiresOtpProof
             ? "验证码凭证已被使用、邮箱已被占用或会话状态已变更，请重试"
             : "安全状态已并发变更、邮箱已被占用或当前会话已失效，请刷新后重试",
           409
@@ -1030,7 +1017,12 @@ export const POST = withEncryptedApi(
       const dupCheck = await db
         .select({ id: users.id })
         .from(users)
-        .where(eq(users.username, newUsername))
+        .where(
+          and(
+            sql`lower(${users.username}) = lower(${newUsername})`,
+            ne(users.id, uid)
+          )
+        )
         .limit(1);
       if (dupCheck.length > 0) {
         throw new ApiError("该账号已被占用，请更换其他账号名", 409);
@@ -1065,7 +1057,7 @@ export const POST = withEncryptedApi(
               )
               AND NOT EXISTS (
                 SELECT 1 FROM users u2
-                WHERE u2.username = ${newUsername}::text AND u2.id != ${uid}::uuid
+                WHERE lower(u2.username) = lower(${newUsername}::text) AND u2.id != ${uid}::uuid
               )
             RETURNING id, username, username_changed_at
           ),
@@ -1104,6 +1096,19 @@ export const POST = withEncryptedApi(
           getSessionCookieOptions(req, SESSION_MAX_AGE_SECONDS)
         );
       });
+
+      // Notify user's linked push channel(s) of the username change
+      const existingChannels = parseStoredPushChannels(
+        decryptWithServerKey(user.pushdeerKeyEnc)
+      );
+      if (existingChannels.length > 0) {
+        await sendPushWithFallback(existingChannels, {
+          title: `xHome 安全通知：登录账号已修改`,
+          body: `你的登录账号已由「${user.username}」修改为「${updatedRows[0].username}」（下次可修改需间隔 30 天）。如非本人操作，请立即修改登录密码。`,
+          markdownBody: `你的登录账号已由 **${user.username}** 修改为 **${updatedRows[0].username}**（下次可修改需间隔 30 天）。如非本人操作，请立即修改登录密码。`,
+          priority: "high",
+        }).catch(() => {});
+      }
 
       return {
         updated: true,

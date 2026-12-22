@@ -117,17 +117,15 @@ async function runBootstrap(): Promise<void> {
   const db = getDb();
   const adminUsername = process.env.ADMIN_USERNAME || "xHome";
 
-  // Fast path: check existing admin
+  // Fast path: check if ANY admin account already exists (by role, not username,
+  // so renaming the admin account never triggers shadow-admin creation or boot failure).
   const existingFast = await db
     .select({ id: users.id, role: users.role })
     .from(users)
-    .where(eq(users.username, adminUsername))
+    .where(eq(users.role, "admin"))
     .limit(1);
 
   if (existingFast.length > 0) {
-    if (existingFast[0].role !== "admin") {
-      throw new Error(`初始化校验失败：账号 ${adminUsername} 角色异常`);
-    }
     if (!warnedResidualInitSecrets) {
       const residualVars = [
         "ADMIN_INIT_PASSWORD",
@@ -213,7 +211,8 @@ async function runBootstrap(): Promise<void> {
         ${adminUsername}, 'admin', ${passwordHash}, ${vaultSalt},
         ${dekWrappedUser},
         ${dekProofHash}, ${pushdeerKeyEnc}, true
-      WHERE NOT EXISTS (SELECT 1 FROM users WHERE username = ${adminUsername})
+      WHERE NOT EXISTS (SELECT 1 FROM users WHERE role = 'admin')
+        AND NOT EXISTS (SELECT 1 FROM users WHERE lower(username) = lower(${adminUsername}))
     `,
   ]);
 }

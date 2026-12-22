@@ -14,10 +14,13 @@ import {
   MAX_PUSH_CHANNELS_PER_USER,
   PUSH_PROVIDER_META,
   getPushChannelFingerprint,
+  mergeEditedChannelConfig,
   parseStoredPushChannels,
   pushChannelConfigSchema,
   pushChannelLabelSchema,
+  pushChannelPatchConfigSchema,
   sendPushViaConfig,
+  type PushChannelConfig,
 } from "@/lib/push";
 import { consumeRateLimit } from "@/lib/rate-limit";
 import {
@@ -36,18 +39,20 @@ const MAX_CHANNEL_OTP_ATTEMPTS = 5;
 const requestSchema = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("send"),
+    editingChannelId: z.string().trim().min(1).max(64).optional(),
     label: pushChannelLabelSchema,
-    config: pushChannelConfigSchema,
+    config: pushChannelPatchConfigSchema,
     locale: z.enum(["zh", "en"]).default("zh"),
   }),
   z.object({
     action: z.literal("verify"),
+    editingChannelId: z.string().trim().min(1).max(64).optional(),
     otpToken: z.string().min(20, "请先发送验证码").max(2048),
     otpCode: z
       .string()
       .trim()
       .regex(/^\d{6}$/, "请输入 6 位数字验证码"),
-    config: pushChannelConfigSchema,
+    config: pushChannelPatchConfigSchema,
     locale: z.enum(["zh", "en"]).default("zh"),
   }),
 ]);
@@ -117,17 +122,63 @@ export const POST = withEncryptedApi(
     const existingChannels = parseStoredPushChannels(
       decryptWithServerKey(user.pushdeerKeyEnc)
     );
-    if (existingChannels.length >= MAX_PUSH_CHANNELS_PER_USER) {
-      throw new ApiError(
-        isEn
-          ? `Up to ${MAX_PUSH_CHANNELS_PER_USER} push channels allowed per account`
-          : `每个账号最多绑定 ${MAX_PUSH_CHANNELS_PER_USER} 个推送渠道`,
-        400
+    const editingChannelId = parsed.data.editingChannelId;
+    let resolvedConfig: PushChannelConfig;
+
+    if (editingChannelId) {
+      const targetExisting = existingChannels.find(
+        (c) => c.id === editingChannelId
       );
+      if (!targetExisting) {
+        throw new ApiError(
+          isEn
+            ? "Target push channel not found. Refresh and retry."
+            : "要编辑的推送渠道不存在，请刷新后重试",
+          404
+        );
+      }
+      try {
+        const merged = mergeEditedChannelConfig(
+          targetExisting.config,
+          parsed.data.config
+        );
+        resolvedConfig = merged.config;
+      } catch (err) {
+        throw new ApiError(
+          err instanceof Error
+            ? err.message
+            : isEn
+              ? "Invalid push channel configuration"
+              : "推送渠道配置无效",
+          400
+        );
+      }
+    } else {
+      if (existingChannels.length >= MAX_PUSH_CHANNELS_PER_USER) {
+        throw new ApiError(
+          isEn
+            ? `Up to ${MAX_PUSH_CHANNELS_PER_USER} push channels allowed per account`
+            : `每个账号最多绑定 ${MAX_PUSH_CHANNELS_PER_USER} 个推送渠道`,
+          400
+        );
+      }
+      const fullCheck = pushChannelConfigSchema.safeParse(parsed.data.config);
+      if (!fullCheck.success) {
+        throw new ApiError(
+          fullCheck.error.issues[0]?.message ||
+            (isEn ? "Please complete push channel settings" : "请完整填写新推送渠道配置"),
+          400
+        );
+      }
+      resolvedConfig = fullCheck.data;
     }
 
-    if (parsed.data.config.type === "email") {
-      if (existingChannels.some((c) => c.config.type === "email")) {
+    if (resolvedConfig.type === "email") {
+      if (
+        existingChannels.some(
+          (c) => c.id !== editingChannelId && c.config.type === "email"
+        )
+      ) {
         throw new ApiError(
           isEn
             ? "Each account can link at most 1 email push channel. Edit the existing email channel instead."
@@ -135,7 +186,7 @@ export const POST = withEncryptedApi(
           400
         );
       }
-      const targetEmail = parsed.data.config.email.trim().toLowerCase();
+      const targetEmail = resolvedConfig.email.trim().toLowerCase();
       const conflict = await db
         .select({ id: users.id })
         .from(users)
@@ -151,9 +202,9 @@ export const POST = withEncryptedApi(
       }
     }
 
-    const fp = sha256Hex(getPushChannelFingerprint(parsed.data.config));
+    const fp = sha256Hex(getPushChannelFingerprint(resolvedConfig));
 
-    // 1. Send 6-digit verification code directly to the new push channel
+    // 1. Send 6-digit verification code directly to the target push channel
     if (parsed.data.action === "send") {
       const [userLimit, fpLimit] = await Promise.all([
         consumeRateLimit({
@@ -181,30 +232,30 @@ export const POST = withEncryptedApi(
         );
       }
 
-      const providerName = PUSH_PROVIDER_META[parsed.data.config.type].name;
+      const providerName = PUSH_PROVIDER_META[resolvedConfig.type].name;
       const channelLabel =
         (parsed.data.label || "").trim().slice(0, 32) || providerName;
       const code = String(crypto.randomInt(100000, 1000000));
       const jti = crypto.randomUUID();
 
-      const pushRes = await sendPushViaConfig(parsed.data.config, {
+      const pushRes = await sendPushViaConfig(resolvedConfig, {
         title: isEn
           ? `xHome Channel Verification Code: ${code}`
-          : `xHome 新推送渠道验证码：${code}`,
+          : `xHome 推送渠道验证码：${code}`,
         body: isEn
           ? [
               `Account: ${user.username}`,
               `Channel: ${channelLabel} (${providerName})`,
               `Code: ${code}`,
               `Valid for: 5 minutes`,
-              `Enter this code in xHome Settings to verify and bind this push channel.`,
+              `Enter this code in xHome Settings to verify this push channel.`,
             ].join("\n")
           : [
               `账号：${user.username}`,
               `渠道：${channelLabel}（${providerName}）`,
               `验证码：${code}`,
               `有效期：5 分钟`,
-              `请在 xHome 安全设置页输入此验证码以完成新推送渠道绑定。`,
+              `请在 xHome 安全设置页输入此验证码以完成推送渠道校验。`,
             ].join("\n"),
         markdownBody: isEn
           ? [
@@ -213,15 +264,15 @@ export const POST = withEncryptedApi(
               `- Channel: **${channelLabel}** (${providerName})`,
               `- Code: **\`${code}\`**`,
               `- Valid for: 5 minutes`,
-              `- Enter this code in xHome Settings to verify and bind this push channel.`,
+              `- Enter this code in xHome Settings to verify this push channel.`,
             ].join("\n")
           : [
-              `### xHome 新推送渠道验证`,
+              `### xHome 推送渠道验证`,
               `- 账号：**${user.username}**`,
               `- 渠道：**${channelLabel}**（${providerName}）`,
               `- 验证码：**\`${code}\`**`,
               `- 有效期：5 分钟`,
-              `- 请在 xHome 安全设置页输入此验证码以完成新推送渠道绑定。`,
+              `- 请在 xHome 安全设置页输入此验证码以完成推送渠道校验。`,
             ].join("\n"),
         otpCode: code,
         priority: "high",
@@ -252,7 +303,7 @@ export const POST = withEncryptedApi(
         sent: true,
         otpToken,
         expiresInSeconds: PUSH_CHANNEL_OTP_TOKEN_MAX_AGE_SECONDS,
-        type: parsed.data.config.type,
+        type: resolvedConfig.type,
       };
     }
 

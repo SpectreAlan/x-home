@@ -344,6 +344,8 @@ interface PushChannelFieldsProps {
   pushTested?: boolean;
   showLabelField?: boolean;
   compact?: boolean;
+  /** 禁用特定渠道类型及原因文案（例如已绑定 1 个 Email 时禁止重复新增） */
+  disabledTypes?: Partial<Record<PushChannelType, string>>;
   onNotify?: (msg: string, type: "success" | "info" | "error") => void;
 }
 
@@ -358,6 +360,7 @@ export function PushChannelFields({
   pushTested = false,
   showLabelField = true,
   compact = false,
+  disabledTypes,
   onNotify,
 }: PushChannelFieldsProps) {
   const { t } = useI18n();
@@ -413,6 +416,8 @@ export function PushChannelFields({
           {PUSH_CHANNEL_TYPES.map((typeKey, idx) => {
             const p = PUSH_PROVIDER_META[typeKey];
             const active = draft.type === typeKey;
+            const disabledReason = disabledTypes?.[typeKey];
+            const isDisabled = Boolean(disabledReason) && !active;
             const spanFull =
               PUSH_CHANNEL_TYPES.length % 2 === 1 &&
               idx === PUSH_CHANNEL_TYPES.length - 1;
@@ -420,13 +425,19 @@ export function PushChannelFields({
               <button
                 key={typeKey}
                 type="button"
-                onClick={() => update({ type: typeKey })}
+                disabled={isDisabled}
+                title={disabledReason}
+                onClick={() => {
+                  if (!isDisabled) update({ type: typeKey });
+                }}
                 className={`flex items-center gap-2.5 rounded-2xl border px-3 py-2.5 text-left transition ${
                   spanFull ? "col-span-2" : ""
                 } ${
-                  active
-                    ? "border-[var(--ios-tint)] bg-[var(--ios-tint)]/10 shadow-xs"
-                    : "border-[var(--ios-border)] bg-zinc-500/[0.04] hover:bg-zinc-500/[0.09]"
+                  isDisabled
+                    ? "cursor-not-allowed border-[var(--ios-border)] bg-zinc-500/[0.03] opacity-45"
+                    : active
+                      ? "border-[var(--ios-tint)] bg-[var(--ios-tint)]/10 shadow-xs"
+                      : "border-[var(--ios-border)] bg-zinc-500/[0.04] hover:bg-zinc-500/[0.09]"
                 }`}
               >
                 <div
@@ -441,7 +452,7 @@ export function PushChannelFields({
                     </span>
                   </div>
                   <p className="truncate text-[10px] text-[var(--ios-subtext)]">
-                    {t(BADGE_KEYS[typeKey])}
+                    {disabledReason || t(BADGE_KEYS[typeKey])}
                   </p>
                 </div>
               </button>

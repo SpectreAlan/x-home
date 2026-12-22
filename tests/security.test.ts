@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import {
   generateRandomUsername,
   normalizeEmail,
@@ -2689,6 +2691,152 @@ async function testEmailChannelRandomUsernameAndQuotaConfig() {
   );
 }
 
+async function testRound15SecurityAuditRemediations() {
+  // 1. Push channel edit target-change detection (drives mandatory OTP on edited targets)
+  const existingEmail = { type: "email" as const, email: "old@example.com" };
+  const emailUnchanged = mergeEditedChannelConfig(existingEmail, {
+    type: "email",
+    email: "",
+  });
+  assert.equal(emailUnchanged.configChanged, false);
+
+  const emailSameCaseDiff = mergeEditedChannelConfig(existingEmail, {
+    type: "email",
+    email: "OLD@Example.COM",
+  });
+  assert.equal(emailSameCaseDiff.configChanged, false);
+
+  const emailChanged = mergeEditedChannelConfig(existingEmail, {
+    type: "email",
+    email: "new@example.com",
+  });
+  assert.equal(emailChanged.configChanged, true);
+
+  const existingPushDeer = {
+    type: "pushdeer" as const,
+    pushKey: "PDU_ORIGINAL_SECRET_KEY",
+  };
+  const switchedToEmail = mergeEditedChannelConfig(existingPushDeer, {
+    type: "email",
+    email: "victim@example.com",
+  });
+  assert.equal(switchedToEmail.configChanged, true);
+
+  const serverChangedOnly = mergeEditedChannelConfig(
+    { type: "bark", deviceKey: "BarkKey123456" },
+    { type: "bark", deviceKey: "", serverUrl: "https://bark.example.com" }
+  );
+  assert.equal(serverChangedOnly.configChanged, true);
+  assert.equal(
+    serverChangedOnly.config.type === "bark" && serverChangedOnly.config.deviceKey,
+    "BarkKey123456"
+  );
+
+  // 2. Source-level security regression guards for all Round 15 audit fixes
+  const readSrc = (rel: string) =>
+    fs.readFileSync(path.join(process.cwd(), rel), "utf8");
+
+  // (a) bootstrap.ts checks role='admin' rather than username so renaming admin never creates shadow admins
+  const bootstrapSrc = readSrc("src/lib/bootstrap.ts");
+  assert.ok(bootstrapSrc.includes('eq(users.role, "admin")'));
+  assert.ok(
+    bootstrapSrc.includes("WHERE NOT EXISTS (SELECT 1 FROM users WHERE role = 'admin')")
+  );
+
+  // (b) test-push route strictly requires authentication (anonymous relay closed)
+  const testPushSrc = readSrc("src/app/api/auth/test-push/route.ts");
+  assert.ok(testPushSrc.includes("requireAuth: true"));
+  assert.equal(testPushSrc.includes("requireAuth: false"), false);
+
+  // (c) update-settings requires OTP verifiedToken whenever requiresOtpProof (new OR edited target)
+  const updateSettingsSrc = readSrc("src/app/api/auth/update-settings/route.ts");
+  assert.ok(updateSettingsSrc.includes("requiresOtpProof = merged.configChanged"));
+  assert.ok(updateSettingsSrc.includes("if (requiresOtpProof)"));
+  assert.equal(updateSettingsSrc.includes("sendPushViaChannel("), false);
+  assert.ok(updateSettingsSrc.includes("lower(u2.username) = lower("));
+
+  // (d) finalize enforces noteId ownership & live userQuotaBytes
+  const finalizeSrc = readSrc("src/app/api/files/finalize/route.ts");
+  assert.ok(finalizeSrc.includes("SELECT 1 FROM notes"));
+  assert.ok(finalizeSrc.includes("user_id = ${ownerId}::uuid"));
+  assert.ok(finalizeSrc.includes("getUserStorageQuotaMb"));
+
+  // (e) login-init unifies brute-force tracking by canonical user.id and case-insensitive username lookup
+  const loginInitSrc = readSrc("src/app/api/auth/login-init/route.ts");
+  assert.ok(loginInitSrc.includes("lower(${users.username}) = lower("));
+  assert.ok(loginInitSrc.includes("`uid:${normalizeUuid(user.id)}`"));
+
+  // (f) admin/route.ts returns userStorageQuotaBytes matching admin/page.tsx
+  const adminRouteSrc = readSrc("src/app/api/admin/route.ts");
+  assert.ok(adminRouteSrc.includes("userStorageQuotaBytes:"));
+
+  // (g) cleanup.ts atomically enqueues expired-note attached files into pending_storage_deletions
+  const cleanupSrc = readSrc("src/lib/cleanup.ts");
+  assert.ok(cleanupSrc.includes("deleted_note_files"));
+  assert.ok(cleanupSrc.includes("enqueued_note_chunks"));
+
+  // (h) rotate-server-key.ts runs full multi-pass engine on BOTH users and reminders
+  const rotateSrc = readSrc("src/db/rotate-server-key.ts");
+  const engineCalls = rotateSrc.match(/runServerKeyRotationEngine\(/g) || [];
+  assert.ok(
+    engineCalls.length >= 2,
+    "rotate-server-key must run full rotation engine for both users and reminders"
+  );
+
+  // (i) reminders/route.ts skips session touch on passive backgroundPoll
+  const remindersRouteSrc = readSrc("src/app/api/reminders/route.ts");
+  assert.ok(remindersRouteSrc.includes("shouldTouchSession"));
+  assert.ok(remindersRouteSrc.includes("backgroundPoll"));
+
+  // 3. Reminder metadata multi-pass CAS rotation engine test (reusing runServerKeyRotationEngine)
+  const keyV1 = "1".repeat(64);
+  const keyV2 = "2".repeat(64);
+  const remRows = [
+    {
+      id: FILE_1,
+      username: "reminder:test-1",
+      pushdeerKeyEnc: encryptWithServerKey(JSON.stringify({ title: "交房租" }), {
+        nodeEnv: "production",
+        serverDataKey: keyV1,
+        serverDataKeyId: "rem-v1",
+      }),
+    },
+  ];
+  const remRot = await runServerKeyRotationEngine(
+    {
+      fetchAllRows: async () => remRows.map((r) => ({ ...r })),
+      compareAndSwap: async (id, expected, next) => {
+        const row = remRows.find((r) => r.id === id);
+        if (!row || row.pushdeerKeyEnc !== expected) return false;
+        row.pushdeerKeyEnc = next;
+        return true;
+      },
+    },
+    {
+      env: {
+        nodeEnv: "production",
+        serverDataKey: keyV2,
+        serverDataKeyId: "rem-v2",
+        serverDataKeyPrevious: keyV1,
+        serverDataKeyPreviousId: "rem-v1",
+      },
+    }
+  );
+  assert.equal(remRot.rotatedCount, 1);
+  assert.equal(
+    canDecryptWithPrimaryKeyOnly(remRows[0].pushdeerKeyEnc, {
+      nodeEnv: "production",
+      serverDataKey: keyV2,
+      serverDataKeyId: "rem-v2",
+    }),
+    true
+  );
+
+  console.log(
+    "[PASS] 32. Audit remediations: role-based admin bootstrap, mandatory OTP on channel edits, noteId ownership & quota on finalize, closed anon test-push, unified uid lockout, safe note cleanup & full reminder key rotation"
+  );
+}
+
 async function main() {
   await testR2StoragePathAndEtagValidation();
   await testProdAdminCredentialsGuard();
@@ -2721,7 +2869,8 @@ async function main() {
   await testReminderPushAllVsSelectedChannelBroadcast();
   await testPushChannelOtpAndVerifiedTokenDomainSeparation();
   await testEmailChannelRandomUsernameAndQuotaConfig();
-  console.log("\nALL 31 SECURITY TEST SUITES PASSED!");
+  await testRound15SecurityAuditRemediations();
+  console.log("\nALL 32 SECURITY TEST SUITES PASSED!");
 }
 
 main().catch((err) => {

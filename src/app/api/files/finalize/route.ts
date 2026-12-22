@@ -4,6 +4,7 @@ import { z } from "zod";
 import { getDb, getNeonSql } from "@/db";
 import { uploadChunks, type StorageChunkRef } from "@/db/schema";
 import { ApiError, withEncryptedApi } from "@/lib/api-wrapper";
+import { getUserStorageQuotaMb } from "@/lib/bootstrap";
 import { assertSafeStoragePath, isValidStorageEtag } from "@/lib/r2-storage";
 import { normalizeUuid } from "@/lib/uuid";
 
@@ -128,8 +129,10 @@ export const POST = withEncryptedApi(
       throw validationErr;
     }
 
-    // 2. Atomically re-check user status + file count quota, insert `files`, and consume claimed chunks
+    // 2. Atomically re-check user status + noteId ownership + live byte/count quota, insert `files`, and consume claimed chunks
     const neonSql = getNeonSql();
+    const userQuotaMb = await getUserStorageQuotaMb();
+    const userQuotaBytes = userQuotaMb * 1024 * 1024;
     const chunksJson = JSON.stringify(verifiedChunks);
     const noteId = data.noteId ? normalizeUuid(data.noteId) : null;
     const expiresIso = data.expiresAt
@@ -149,7 +152,7 @@ export const POST = withEncryptedApi(
 
     try {
       // Strict global lock order: `user-sec` -> `upload-quota` -> `file-lifecycle`
-      // Re-verifies target user is active & not deleting so concurrent delete-user can NEVER race!
+      // Re-verifies target user is active & not deleting, noteId belongs to ownerId, and live quota is respected!
       const txRes = await neonSql.transaction((tx) => [
         tx`SELECT pg_advisory_xact_lock(hashtext(${`user-sec:${ownerId}`}))`,
         tx`SELECT pg_advisory_xact_lock(hashtext(${`upload-quota:${ownerId}`}))`,
@@ -179,16 +182,35 @@ export const POST = withEncryptedApi(
                   AND is_active = true
                   AND deleting_at IS NULL
               )
+              AND (
+                ${noteId}::uuid IS NULL
+                OR EXISTS (
+                  SELECT 1 FROM notes
+                  WHERE id = ${noteId}::uuid
+                    AND user_id = ${ownerId}::uuid
+                    AND (expires_at IS NULL OR expires_at > now())
+                )
+              )
               AND (${expiresIso}::timestamptz IS NULL OR ${expiresIso}::timestamptz > now())
               AND (SELECT count(*) FROM locked_chunks) = ${expectedTotal}::int
               AND (
                 EXISTS (SELECT 1 FROM users WHERE id = ${ownerId}::uuid AND role = 'admin')
                 OR (
-                  SELECT count(*) FROM files
-                  WHERE user_id = ${ownerId}::uuid
-                    AND deleting_at IS NULL
-                    AND (expires_at IS NULL OR expires_at > now())
-                ) < ${MAX_USER_FILE_COUNT}::int
+                  (
+                    SELECT count(*) FROM files
+                    WHERE user_id = ${ownerId}::uuid
+                      AND deleting_at IS NULL
+                      AND (expires_at IS NULL OR expires_at > now())
+                  ) < ${MAX_USER_FILE_COUNT}::int
+                  AND (
+                    (
+                      SELECT coalesce(sum(file_size), 0)::bigint FROM files
+                      WHERE user_id = ${ownerId}::uuid
+                        AND deleting_at IS NULL
+                        AND (expires_at IS NULL OR expires_at > now())
+                    ) + ${totalActualBytes}::bigint
+                  ) <= ${userQuotaBytes}::bigint
+                )
               )
             RETURNING id, is_pinned, file_size, encrypted_payload, iv, expires_at, created_at, updated_at
           ),
@@ -204,7 +226,10 @@ export const POST = withEncryptedApi(
       const insertedRows = txRes[3] as typeof createdRow[];
       if (insertedRows.length === 0) {
         await revertClaim();
-        throw new ApiError("上传租约已过期、账号不可写或超出文件数量配额，请重新提交", 409);
+        throw new ApiError(
+          `上传租约已过期、关联便签无效、账号不可写或已超出存储配额（${userQuotaMb} MB），请重新提交`,
+          409
+        );
       }
       createdRow = insertedRows[0];
     } catch (txErr) {

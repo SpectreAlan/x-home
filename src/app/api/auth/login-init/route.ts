@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { after } from "next/server";
 import { z } from "zod";
 import { getDb, getNeonSql } from "@/db";
@@ -241,16 +241,34 @@ export const POST = withEncryptedApi(
 
     const ip = getTrustedClientIp(req);
     const ipHash = sha256Hex(ip);
-    const unameHash = sha256Hex(parsed.data.username.toLowerCase());
-    const acctFailKey = `login-fail-acct:${unameHash}`;
+    const identifier = parsed.data.username.trim();
+    const isEmailLogin = identifier.includes("@");
+    const db = getDb();
+    const [user] = await db
+      .select()
+      .from(users)
+      .where(
+        isEmailLogin
+          ? eq(users.email, identifier.toLowerCase())
+          : sql`lower(${users.username}) = lower(${identifier})`
+      )
+      .limit(1);
 
-    // Read current distributed failure risk level for this username without mutating counters
+    // Unify brute-force accounting per canonical `user.id` when the account exists so trying
+    // both username AND bound email shares ONE circuit-breaker budget (while nonexistent inputs
+    // use an indistinguishable hashed identifier bucket to preserve anti-enumeration).
+    const canonicalIdentityKey = user
+      ? `uid:${normalizeUuid(user.id)}`
+      : `raw:${sha256Hex(identifier.toLowerCase())}`;
+    const acctFailKey = `login-fail-acct:${sha256Hex(canonicalIdentityKey)}`;
+
+    // Read current distributed failure risk level without mutating counters
     const acctFailState = await getRateLimitState(acctFailKey);
-    // Tighten per-(IP, username) budget dynamically when account is under distributed guessing
+    // Tighten per-(IP, account) budget dynamically when account is under distributed guessing
     const pairMax = acctFailState.count >= ACCOUNT_ALERT_WARN_THRESHOLD ? 4 : 8;
 
     const pairLimit = await consumeRateLimit({
-      key: `login-pair:${ipHash}:${unameHash}`,
+      key: `login-pair:${ipHash}:${sha256Hex(canonicalIdentityKey)}`,
       maxRequests: pairMax,
       windowSeconds: 600,
     });
@@ -260,19 +278,6 @@ export const POST = withEncryptedApi(
         429
       );
     }
-
-    const db = getDb();
-    const identifier = parsed.data.username.trim();
-    const isEmailLogin = identifier.includes("@");
-    const [user] = await db
-      .select()
-      .from(users)
-      .where(
-        isEmailLogin
-          ? eq(users.email, identifier.toLowerCase())
-          : eq(users.username, identifier)
-      )
-      .limit(1);
 
     const isTrustedDeviceForUser = Boolean(
       user &&

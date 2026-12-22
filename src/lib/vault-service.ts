@@ -554,11 +554,15 @@ function buildReminderPushMeta(
 
 export async function fetchReminders(
   dek: CryptoKey,
-  ownerUserId?: string
+  ownerUserId?: string,
+  opts?: { backgroundPoll?: boolean }
 ): Promise<DecryptedReminder[]> {
   const res = await securePost<{ items: EncryptedReminderDto[] }>(
     "/api/reminders",
-    { action: "list" }
+    {
+      action: "list",
+      ...(opts?.backgroundPoll ? { backgroundPoll: true } : {}),
+    }
   );
   return decryptRemindersList(res.items, dek, ownerUserId);
 }
@@ -717,14 +721,37 @@ export async function deleteReminder(id: string) {
 
 // ---- Files CRUD (Client AES-256 ZIP + Chunked Cloudflare R2 Upload) ----
 
+export interface FilesQuotaInfo {
+  usedBytes: number;
+  maxQuotaBytes: number | null;
+  maxQuotaMb: number | null;
+  fileCount: number;
+  maxFileCount: number | null;
+}
+
+export async function fetchFilesWithQuota(
+  dek: CryptoKey,
+  ownerUserId?: string
+): Promise<{ items: DecryptedFile[]; quota: FilesQuotaInfo | null }> {
+  const res = await securePost<{
+    items: EncryptedFileDto[];
+    quota?: FilesQuotaInfo;
+  }>("/api/files", {
+    action: "list",
+  });
+  const items = await decryptFilesList(res.items, dek, ownerUserId);
+  return {
+    items,
+    quota: res.quota ?? null,
+  };
+}
+
 export async function fetchFiles(
   dek: CryptoKey,
   ownerUserId?: string
 ): Promise<DecryptedFile[]> {
-  const res = await securePost<{ items: EncryptedFileDto[] }>("/api/files", {
-    action: "list",
-  });
-  return decryptFilesList(res.items, dek, ownerUserId);
+  const { items } = await fetchFilesWithQuota(dek, ownerUserId);
+  return items;
 }
 
 export async function uploadEncryptedFile(params: {

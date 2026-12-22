@@ -52,11 +52,9 @@ export function PushChannelsPanel() {
   const [channelSetDefault, setChannelSetDefault] = useState(false);
   const [pushLoginPassword, setPushLoginPassword] = useState("");
   const [pushVaultKey, setPushVaultKey] = useState("");
-  const [testingPush, setTestingPush] = useState(false);
-  const [pushTested, setPushTested] = useState(false);
   const [savingPush, setSavingPush] = useState(false);
 
-  // New-channel direct OTP send & verify state (replaces test-push when adding a channel)
+  // Direct 6-digit OTP send & verify state (required for new channels AND edited targets/secrets)
   const [otpToken, setOtpToken] = useState("");
   const [otpCode, setOtpCode] = useState("");
   const [verifiedToken, setVerifiedToken] = useState("");
@@ -122,13 +120,56 @@ export function PushChannelsPanel() {
     );
   };
 
+  const isEditTargetChanged = (
+    editing: PublicPushChannel | null,
+    draft: PushChannelDraft
+  ): boolean => {
+    if (!editing) return true;
+    if (editing.type !== draft.type) return true;
+    const oldServer = (editing.serverUrl || "").trim().replace(/\/+$/, "");
+    switch (draft.type) {
+      case "pushdeer":
+        return (
+          draft.pushdeerKey.trim() !== "" ||
+          draft.pushdeerServerUrl.trim().replace(/\/+$/, "") !== oldServer
+        );
+      case "bark":
+        return (
+          draft.barkDeviceKey.trim() !== "" ||
+          draft.barkServerUrl.trim().replace(/\/+$/, "") !== oldServer
+        );
+      case "ntfy":
+        return (
+          draft.ntfyTopic.trim() !== "" ||
+          draft.ntfyAccessToken.trim() !== "" ||
+          draft.ntfyClearAccessToken ||
+          draft.ntfyServerUrl.trim().replace(/\/+$/, "") !== oldServer
+        );
+      case "telegram":
+        return (
+          draft.telegramBotToken.trim() !== "" ||
+          draft.telegramChatId.trim() !== "" ||
+          draft.telegramApiBaseUrl.trim().replace(/\/+$/, "") !== oldServer
+        );
+      case "email":
+        return draft.emailAddress.trim() !== "";
+    }
+  };
+
+  const requiresOtpVerification = isEditTargetChanged(
+    editingChannel,
+    channelDraft
+  );
+  const hasOtherEmailChannel = pushChannels.some(
+    (c) => c.type === "email" && c.id !== editingChannel?.id
+  );
+
   const openAddChannelModal = () => {
     setEditingChannel(null);
     setChannelDraft(createEmptyPushDraft("bark"));
     setChannelSetDefault(pushChannels.length === 0);
     setPushLoginPassword("");
     setPushVaultKey("");
-    setPushTested(false);
     setInvalidPushField(null);
     resetNewChannelOtpState();
     clearAllErrors();
@@ -141,7 +182,6 @@ export function PushChannelsPanel() {
     setChannelSetDefault(ch.isDefault);
     setPushLoginPassword("");
     setPushVaultKey("");
-    setPushTested(false);
     setInvalidPushField(null);
     resetNewChannelOtpState();
     clearAllErrors();
@@ -153,18 +193,26 @@ export function PushChannelsPanel() {
     setEditingChannel(null);
     setPushLoginPassword("");
     setPushVaultKey("");
-    setPushTested(false);
     setInvalidPushField(null);
     resetNewChannelOtpState();
     clearAllErrors();
   };
 
   const handleSendChannelOtp = async () => {
-    const strict = buildStrictPushConfig(channelDraft, locale);
-    if (!strict.ok) {
-      setInvalidPushField(strict.field);
-      showToast(strict.error, "error");
-      return;
+    const isEditingSameType = Boolean(
+      editingChannel && editingChannel.type === channelDraft.type
+    );
+    let configToSend: ReturnType<typeof buildPushConfigPatch>;
+    if (!isEditingSameType) {
+      const strict = buildStrictPushConfig(channelDraft, locale);
+      if (!strict.ok) {
+        setInvalidPushField(strict.field);
+        showToast(strict.error, "error");
+        return;
+      }
+      configToSend = strict.config;
+    } else {
+      configToSend = buildPushConfigPatch(channelDraft);
     }
     setInvalidPushField(null);
     clearFieldError("otpCode");
@@ -177,8 +225,9 @@ export function PushChannelsPanel() {
         expiresInSeconds: number;
       }>("/api/auth/push-channel-otp", {
         action: "send",
+        editingChannelId: editingChannel?.id,
         label: channelDraft.label.trim() || undefined,
-        config: strict.config,
+        config: configToSend,
         locale,
       });
       setOtpToken(res.otpToken);
@@ -202,11 +251,20 @@ export function PushChannelsPanel() {
   };
 
   const verifyChannelOtpNow = async (): Promise<string | null> => {
-    const strict = buildStrictPushConfig(channelDraft, locale);
-    if (!strict.ok) {
-      setInvalidPushField(strict.field);
-      showToast(strict.error, "error");
-      return null;
+    const isEditingSameType = Boolean(
+      editingChannel && editingChannel.type === channelDraft.type
+    );
+    let configToSend: ReturnType<typeof buildPushConfigPatch>;
+    if (!isEditingSameType) {
+      const strict = buildStrictPushConfig(channelDraft, locale);
+      if (!strict.ok) {
+        setInvalidPushField(strict.field);
+        showToast(strict.error, "error");
+        return null;
+      }
+      configToSend = strict.config;
+    } else {
+      configToSend = buildPushConfigPatch(channelDraft);
     }
     if (!otpToken) {
       markInvalid(["otpCode"]);
@@ -229,9 +287,10 @@ export function PushChannelsPanel() {
         verifiedToken: string;
       }>("/api/auth/push-channel-otp", {
         action: "verify",
+        editingChannelId: editingChannel?.id,
         otpToken,
         otpCode: cleanCode,
-        config: strict.config,
+        config: configToSend,
         locale,
       });
       setVerifiedToken(res.verifiedToken);
@@ -251,47 +310,8 @@ export function PushChannelsPanel() {
     }
   };
 
-  const handleTestPush = async () => {
-    const isEditingSameType = Boolean(
-      editingChannel && editingChannel.type === channelDraft.type
-    );
-
-    if (!isEditingSameType) {
-      const strict = buildStrictPushConfig(channelDraft, locale);
-      if (!strict.ok) {
-        setInvalidPushField(strict.field);
-        showToast(strict.error, "error");
-        return;
-      }
-    }
-    setInvalidPushField(null);
-
-    setTestingPush(true);
-    try {
-      await securePost("/api/auth/test-push", {
-        channelId: isEditingSameType ? editingChannel?.id : undefined,
-        config: buildPushConfigPatch(channelDraft),
-      });
-      setPushTested(true);
-      showToast(
-        t("register.testPushSent", {
-          provider: PUSH_PROVIDER_META[channelDraft.type].name,
-        }),
-        "success"
-      );
-    } catch (err) {
-      showToast(
-        err instanceof Error ? err.message : t("register.testPushFailed"),
-        "error"
-      );
-    } finally {
-      setTestingPush(false);
-    }
-  };
-
   const handleSaveChannel = async (e: React.FormEvent) => {
     e.preventDefault();
-    const isEditing = Boolean(editingChannel);
     const isEditingSameType = Boolean(
       editingChannel && editingChannel.type === channelDraft.type
     );
@@ -305,8 +325,8 @@ export function PushChannelsPanel() {
       }
     }
 
-    // Adding a new channel requires 6-digit OTP verification (no test push)
-    if (!isEditing && !verifiedToken) {
+    // Adding a new channel OR modifying a channel's delivery target/secret requires 6-digit OTP verification
+    if (requiresOtpVerification && !verifiedToken) {
       if (!otpToken) {
         markInvalid(["otpCode"]);
         showToast(t("settings.channelOtpSendFirst"), "error");
@@ -333,7 +353,7 @@ export function PushChannelsPanel() {
     setSavingPush(true);
     try {
       let activeVerifiedToken = verifiedToken;
-      if (!isEditing && !activeVerifiedToken) {
+      if (requiresOtpVerification && !activeVerifiedToken) {
         const verified = await verifyChannelOtpNow();
         if (!verified) {
           return;
@@ -348,7 +368,9 @@ export function PushChannelsPanel() {
         label: channelDraft.label.trim() || undefined,
         isDefault: channelSetDefault,
         config: buildPushConfigPatch(channelDraft),
-        verifiedToken: isEditing ? undefined : activeVerifiedToken,
+        verifiedToken: requiresOtpVerification
+          ? activeVerifiedToken
+          : undefined,
       });
       showToast(
         editingChannel
@@ -582,13 +604,10 @@ export function PushChannelsPanel() {
               if (next.type !== channelDraft.type) {
                 setInvalidPushField(null);
               }
-              setPushTested(false);
-              if (!editingChannel && configChanged) {
-                if (otpToken || verifiedToken || otpCode) {
-                  setOtpToken("");
-                  setOtpCode("");
-                  setVerifiedToken("");
-                }
+              if (configChanged && (otpToken || verifiedToken || otpCode)) {
+                setOtpToken("");
+                setOtpCode("");
+                setVerifiedToken("");
               }
             }}
             editingChannel={editingChannel}
@@ -596,23 +615,27 @@ export function PushChannelsPanel() {
             onClearInvalidField={(f) => {
               if (invalidPushField === f) setInvalidPushField(null);
             }}
-            onTestPush={editingChannel ? handleTestPush : undefined}
-            testingPush={testingPush}
-            pushTested={pushTested}
+            disabledTypes={
+              hasOtherEmailChannel
+                ? { email: t("push.emailAlreadyBoundShort") }
+                : undefined
+            }
             showLabelField
             compact
             onNotify={(msg, kind) => showToast(msg, kind)}
           />
 
-          {/* Direct 6-digit OTP push & verification for newly added channels */}
-          {!editingChannel && (
+          {/* Direct 6-digit OTP push & verification for newly added channels OR edited delivery targets */}
+          {requiresOtpVerification && (
             <div className="space-y-2.5 rounded-2xl border border-[var(--ios-border)] bg-zinc-500/[0.03] p-3.5">
               <div className="flex items-center justify-between gap-2">
                 <label
                   htmlFor="settings-new-channel-otp"
                   className="text-xs font-semibold text-[var(--ios-text)]"
                 >
-                  {t("settings.channelOtpLabel")}
+                  {editingChannel
+                    ? t("settings.editChannelOtpLabel")
+                    : t("settings.channelOtpLabel")}
                 </label>
                 {verifiedToken && (
                   <span className="inline-flex items-center gap-1 rounded-full bg-[#34C759]/14 px-2.5 py-0.5 text-[11px] font-semibold text-[#248A3D] dark:text-[#30D158]">
@@ -682,7 +705,9 @@ export function PushChannelsPanel() {
               </div>
 
               <p className="text-[11px] leading-relaxed text-[var(--ios-subtext)]">
-                {t("settings.channelOtpHint")}
+                {editingChannel
+                  ? t("settings.editChannelOtpHint")
+                  : t("settings.channelOtpHint")}
               </p>
             </div>
           )}

@@ -48,6 +48,7 @@ export async function syncDatabaseSchema(): Promise<void> {
   `;
   await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS email text`;
   await sql`CREATE UNIQUE INDEX IF NOT EXISTS users_email_unique ON users (email) WHERE email IS NOT NULL`;
+  await sql`CREATE UNIQUE INDEX IF NOT EXISTS users_username_lower_unique ON users (lower(username))`;
   await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS username_changed_at timestamptz`;
   await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS locale text DEFAULT 'zh' NOT NULL`;
   await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS reminder_sound_enabled boolean DEFAULT true NOT NULL`;

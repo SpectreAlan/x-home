@@ -5,6 +5,7 @@ import { z } from "zod";
 import { getDb, getNeonSql } from "@/db";
 import { files } from "@/db/schema";
 import { ApiError, withEncryptedApi } from "@/lib/api-wrapper";
+import { getUserStorageQuotaMb } from "@/lib/bootstrap";
 import { cleanupExpiredRecords } from "@/lib/cleanup";
 import { deleteOwnedFileWithOutbox } from "@/lib/file-deletion";
 import { drainClaimedOutboxTasks } from "@/lib/r2-storage";
@@ -57,18 +58,38 @@ export const POST = withEncryptedApi(
         );
       });
 
-      const rows = await db
-        .select()
-        .from(files)
-        .where(
-          and(
-            eq(files.userId, ownerId),
-            isNull(files.noteId),
-            isNull(files.deletingAt),
-            or(isNull(files.expiresAt), sql`${files.expiresAt} > now()`)
+      const [rows, usageRows, userQuotaMb] = await Promise.all([
+        db
+          .select()
+          .from(files)
+          .where(
+            and(
+              eq(files.userId, ownerId),
+              isNull(files.noteId),
+              isNull(files.deletingAt),
+              or(isNull(files.expiresAt), sql`${files.expiresAt} > now()`)
+            )
           )
-        )
-        .orderBy(desc(files.isPinned), desc(files.updatedAt));
+          .orderBy(desc(files.isPinned), desc(files.updatedAt)),
+        db
+          .select({
+            cnt: sql<number>`count(*)::int`,
+            totalSize: sql<number>`coalesce(sum(${files.fileSize}), 0)::bigint`,
+          })
+          .from(files)
+          .where(
+            and(
+              eq(files.userId, ownerId),
+              isNull(files.deletingAt),
+              or(isNull(files.expiresAt), sql`${files.expiresAt} > now()`)
+            )
+          ),
+        getUserStorageQuotaMb(),
+      ]);
+
+      const isAdmin = session!.role === "admin";
+      const usedBytes = Number(usageRows[0]?.totalSize || 0);
+      const totalFileCount = Number(usageRows[0]?.cnt || 0);
 
       return {
         items: rows.map((r) => ({
@@ -82,6 +103,13 @@ export const POST = withEncryptedApi(
           createdAt: r.createdAt.toISOString(),
           updatedAt: r.updatedAt.toISOString(),
         })),
+        quota: {
+          usedBytes,
+          maxQuotaBytes: isAdmin ? null : userQuotaMb * 1024 * 1024,
+          maxQuotaMb: isAdmin ? null : userQuotaMb,
+          fileCount: totalFileCount,
+          maxFileCount: isAdmin ? null : 500,
+        },
       };
     }
 

@@ -31,6 +31,7 @@ const schema = z
   .discriminatedUnion("action", [
     z.object({
       action: z.literal("list"),
+      backgroundPoll: z.boolean().optional(),
     }),
     z.object({
       action: z.literal("create"),
@@ -136,7 +137,16 @@ function serializeReminder(r: {
 }
 
 export const POST = withEncryptedApi(
-  { requireAuth: true },
+  {
+    requireAuth: true,
+    shouldTouchSession: (body) =>
+      !(
+        body &&
+        typeof body === "object" &&
+        (body as { action?: unknown }).action === "list" &&
+        (body as { backgroundPoll?: unknown }).backgroundPoll === true
+      ),
+  },
   async ({ body, session }) => {
     const parsed = schema.safeParse(body);
     if (!parsed.success) {

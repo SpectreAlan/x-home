@@ -53,14 +53,35 @@ export function ReminderWatcher() {
       setAlerts([]);
       return;
     }
-    void refreshReminders({ silent: true }).catch(() => {});
+    void refreshReminders({ silent: true, backgroundPoll: true }).catch(
+      () => {}
+    );
 
     const syncTimer = window.setInterval(() => {
-      void refreshReminders({ force: true, silent: true }).catch(() => {});
+      // Pause foreground polling while tab is hidden (offline alerts are delivered by Cron)
+      // and mark backgroundPoll so server-side idle auto-lock is never inadvertently extended.
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+        return;
+      }
+      void refreshReminders({
+        force: true,
+        silent: true,
+        backgroundPoll: true,
+      }).catch(() => {});
     }, 60_000);
+
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        void refreshReminders({ silent: true, backgroundPoll: true }).catch(
+          () => {}
+        );
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
 
     return () => {
       window.clearInterval(syncTimer);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [isUnlocked, dek, user?.id, refreshReminders]);
 

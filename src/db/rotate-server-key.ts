@@ -6,11 +6,7 @@ dotenv.config();
 import { and, eq, isNotNull } from "drizzle-orm";
 import { getDb } from "./index";
 import { reminders, users } from "./schema";
-import {
-  canDecryptWithPrimaryKeyOnly,
-  reencryptWithActiveServerKey,
-  runServerKeyRotationEngine,
-} from "@/lib/crypto/server-crypto";
+import { runServerKeyRotationEngine } from "@/lib/crypto/server-crypto";
 
 const MAX_CONCURRENT_RETRY_PASSES = 3;
 
@@ -66,32 +62,53 @@ async function main() {
   );
 
   // Also rotate server-encrypted reminder offline push titles (`reminders.push_title_enc`)
-  const reminderRows = await db
-    .select({ id: reminders.id, pushTitleEnc: reminders.pushTitleEnc })
-    .from(reminders)
-    .where(isNotNull(reminders.pushTitleEnc));
-
-  let rotatedReminders = 0;
-  for (const row of reminderRows) {
-    if (!row.pushTitleEnc || canDecryptWithPrimaryKeyOnly(row.pushTitleEnc)) {
-      continue;
-    }
-    const nextEnc = reencryptWithActiveServerKey(row.pushTitleEnc);
-    const updated = await db
-      .update(reminders)
-      .set({ pushTitleEnc: nextEnc })
-      .where(
-        and(
-          eq(reminders.id, row.id),
-          eq(reminders.pushTitleEnc, row.pushTitleEnc)
-        )
-      )
-      .returning({ id: reminders.id });
-    if (updated.length > 0) rotatedReminders++;
-  }
+  // using the EXACT SAME multi-pass CAS engine + mandatory 100% primary-only verification!
+  const reminderResult = await runServerKeyRotationEngine(
+    {
+      fetchAllRows: async () => {
+        const rows = await db
+          .select({ id: reminders.id, pushTitleEnc: reminders.pushTitleEnc })
+          .from(reminders)
+          .where(isNotNull(reminders.pushTitleEnc));
+        return rows
+          .filter((r): r is { id: string; pushTitleEnc: string } =>
+            Boolean(r.pushTitleEnc)
+          )
+          .map((r) => ({
+            id: r.id,
+            username: `reminder:${r.id.slice(0, 8)}`,
+            pushdeerKeyEnc: r.pushTitleEnc,
+          }));
+      },
+      compareAndSwap: async (id, expectedCiphertext, newCiphertext) => {
+        const updated = await db
+          .update(reminders)
+          .set({ pushTitleEnc: newCiphertext })
+          .where(
+            and(
+              eq(reminders.id, id),
+              eq(reminders.pushTitleEnc, expectedCiphertext)
+            )
+          )
+          .returning({ id: reminders.id });
+        return updated.length > 0;
+      },
+      onRotated: (pass, label) => {
+        console.log(
+          `[rotate-server-key][pass ${pass}] Rotated reminder push metadata for: ${label}`
+        );
+      },
+      onConcurrentSkip: (pass, label) => {
+        console.warn(
+          `[rotate-server-key][pass ${pass}] Concurrent update skipped ${label}, will re-check...`
+        );
+      },
+    },
+    { maxPasses: MAX_CONCURRENT_RETRY_PASSES }
+  );
 
   console.log(
-    `[rotate-server-key] VERIFIED 100% (${result.totalRows}/${result.totalRows} user rows + ${rotatedReminders}/${reminderRows.length} reminder push metadata decryptable with ONLY kid="${result.primaryKid}", rotatedUsers=${result.rotatedCount}, passes=${result.passesUsed}). Safe to remove previous key after rolling deploy completes.`
+    `[rotate-server-key] VERIFIED 100% (${result.totalRows}/${result.totalRows} user rows + ${reminderResult.totalRows}/${reminderResult.totalRows} reminder push metadata decryptable with ONLY kid="${result.primaryKid}", rotatedUsers=${result.rotatedCount}, rotatedReminders=${reminderResult.rotatedCount}). Safe to remove previous key after rolling deploy completes.`
   );
 }
 

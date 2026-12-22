@@ -84,6 +84,7 @@ async function setupIsolatedSchema(sql: SqlClient, schemaName: string) {
       last_login_at timestamptz
     )
   `);
+  await sql(`CREATE UNIQUE INDEX users_username_lower_unique ON "${schemaName}".users (lower(username))`);
   await sql(`
     CREATE TABLE "${schemaName}".sessions (
       id uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,

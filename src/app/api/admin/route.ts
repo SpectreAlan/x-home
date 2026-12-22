@@ -196,7 +196,7 @@ export const POST = withEncryptedApi(
         });
       return {
         userStorageQuotaMb: data.quotaMb,
-        userQuotaBytes: data.quotaMb * 1024 * 1024,
+        userStorageQuotaBytes: data.quotaMb * 1024 * 1024,
       };
     }
 

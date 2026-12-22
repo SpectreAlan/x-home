@@ -20,10 +20,11 @@ import type {
 } from "@/lib/types";
 import {
   fetchBookmarks,
-  fetchFiles,
+  fetchFilesWithQuota,
   fetchNotes,
   fetchReminders,
   fetchTotpEntries,
+  type FilesQuotaInfo,
 } from "@/lib/vault-service";
 
 type ResourceKey =
@@ -42,6 +43,8 @@ export interface RefreshOptions {
   force?: boolean;
   /** Suppress throwing errors during background silent refresh when cached data already exists */
   silent?: boolean;
+  /** Marks a passive background poll so the server does not reset `sessions.last_seen_at` */
+  backgroundPoll?: boolean;
 }
 
 export interface AdminOverviewData {
@@ -57,6 +60,7 @@ interface VaultDataContextValue {
   totps: DecryptedTotp[];
   reminders: DecryptedReminder[];
   files: DecryptedFile[];
+  filesQuota: FilesQuotaInfo | null;
   adminOverview: AdminOverviewData;
 
   // Initial load flags (true once first fetch succeeds -> skeletons only show while false)
@@ -119,6 +123,7 @@ export function VaultDataProvider({ children }: { children: React.ReactNode }) {
   const [totps, setTotps] = useState<DecryptedTotp[]>([]);
   const [reminders, setReminders] = useState<DecryptedReminder[]>([]);
   const [files, setFiles] = useState<DecryptedFile[]>([]);
+  const [filesQuota, setFilesQuota] = useState<FilesQuotaInfo | null>(null);
   const [adminOverview, setAdminOverview] =
     useState<AdminOverviewData>(EMPTY_ADMIN);
 
@@ -169,6 +174,7 @@ export function VaultDataProvider({ children }: { children: React.ReactNode }) {
       setTotps([]);
       setReminders([]);
       setFiles([]);
+      setFilesQuota(null);
       setAdminOverview(EMPTY_ADMIN);
       setNotesLoaded(false);
       setBookmarksLoaded(false);
@@ -289,7 +295,10 @@ export function VaultDataProvider({ children }: { children: React.ReactNode }) {
     (opts?: RefreshOptions) =>
       runDeduplicatedFetch(
         "reminders",
-        () => fetchReminders(dek!, user!.id),
+        () =>
+          fetchReminders(dek!, user!.id, {
+            backgroundPoll: opts?.backgroundPoll,
+          }),
         setReminders,
         setRemindersLoaded,
         setRemindersRefreshing,
@@ -302,8 +311,11 @@ export function VaultDataProvider({ children }: { children: React.ReactNode }) {
     (opts?: RefreshOptions) =>
       runDeduplicatedFetch(
         "files",
-        () => fetchFiles(dek!, user!.id),
-        setFiles,
+        () => fetchFilesWithQuota(dek!, user!.id),
+        (res) => {
+          setFiles(res.items);
+          setFilesQuota(res.quota);
+        },
         setFilesLoaded,
         setFilesRefreshing,
         opts
@@ -368,6 +380,7 @@ export function VaultDataProvider({ children }: { children: React.ReactNode }) {
         totps,
         reminders,
         files,
+        filesQuota,
         adminOverview,
         notesLoaded,
         bookmarksLoaded,

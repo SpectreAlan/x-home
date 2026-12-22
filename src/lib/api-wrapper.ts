@@ -75,6 +75,8 @@ interface HandlerOptions {
     maxGlobal: number;
     windowSeconds: number;
   };
+  /** Optional predicate to skip refreshing `sessions.last_seen_at` (e.g. silent background polls) */
+  shouldTouchSession?: (body: unknown) => boolean;
 }
 
 function assertTrustedOrigin(req: NextRequest): void {
@@ -382,6 +384,10 @@ export function withEncryptedApi<
         }
 
         // Throttled refresh of server-side session lastSeenAt (scales with short autoLockMinutes)
+        // Skip refresh for passive background polls so server-side idle timeout remains accurate.
+        const touchAllowed = options.shouldTouchSession
+          ? options.shouldTouchSession(decrypted.payload)
+          : true;
         const refreshIntervalMs = session.autoLockEnabled
           ? Math.min(
               LAST_SEEN_REFRESH_INTERVAL_MS,
@@ -391,7 +397,7 @@ export function withEncryptedApi<
               )
             )
           : LAST_SEEN_REFRESH_INTERVAL_MS;
-        if (nowMs - session.lastSeenAt.getTime() >= refreshIntervalMs) {
+        if (touchAllowed && nowMs - session.lastSeenAt.getTime() >= refreshIntervalMs) {
           const db = getDb();
           await db
             .update(sessions)

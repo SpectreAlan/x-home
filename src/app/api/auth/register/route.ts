@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { getDb, getNeonSql } from "@/db";
 import { users } from "@/db/schema";
@@ -255,7 +255,7 @@ export const POST = withEncryptedApi(
       const existing = await db
         .select({ id: users.id })
         .from(users)
-        .where(eq(users.username, username))
+        .where(sql`lower(${users.username}) = lower(${username})`)
         .limit(1);
 
       return { available: existing.length === 0 };
@@ -341,7 +341,7 @@ export const POST = withEncryptedApi(
         const existingUser = await db
           .select({ id: users.id })
           .from(users)
-          .where(eq(users.username, username))
+          .where(sql`lower(${users.username}) = lower(${username})`)
           .limit(1);
         if (existingUser.length > 0) {
           throw new ApiError(
@@ -366,7 +366,7 @@ export const POST = withEncryptedApi(
             );
           }
         }
-        identityKey = `username:${username}`;
+        identityKey = `username:${username.toLowerCase()}`;
         displayTarget = username;
         effectiveConfig = pushChannel.config;
         effectiveLabel = pushChannel.label;
@@ -496,7 +496,7 @@ export const POST = withEncryptedApi(
         const dup = await db
           .select({ id: users.id })
           .from(users)
-          .where(eq(users.username, tryName))
+          .where(sql`lower(${users.username}) = lower(${tryName})`)
           .limit(1);
         if (dup.length === 0) {
           candidate = tryName;
@@ -512,7 +512,7 @@ export const POST = withEncryptedApi(
       finalUsername = candidate;
     } else {
       finalUsername = parsed.data.username!;
-      identityKey = `username:${finalUsername}`;
+      identityKey = `username:${finalUsername.toLowerCase()}`;
       effectiveConfig = parsed.data.pushChannel!.config;
       effectiveLabel = parsed.data.pushChannel!.label;
       if (effectiveConfig.type === "email") {
@@ -613,7 +613,7 @@ export const POST = withEncryptedApi(
             (SELECT value FROM system_config WHERE key = ${CONFIG_KEY_REG_ENABLED}::text LIMIT 1),
             'true'
           ) != 'false'
-          AND NOT EXISTS (SELECT 1 FROM users WHERE username = ${finalUsername}::text)
+          AND NOT EXISTS (SELECT 1 FROM users WHERE lower(username) = lower(${finalUsername}::text))
           AND (${boundEmail}::text IS NULL OR NOT EXISTS (SELECT 1 FROM users WHERE email = ${boundEmail}::text))
         ON CONFLICT DO NOTHING
         RETURNING id, username, email, created_at
@@ -663,7 +663,7 @@ export const POST = withEncryptedApi(
       const dup = await db
         .select({ id: users.id })
         .from(users)
-        .where(eq(users.username, finalUsername))
+        .where(sql`lower(${users.username}) = lower(${finalUsername})`)
         .limit(1);
       if (dup.length > 0) {
         throw new ApiError(

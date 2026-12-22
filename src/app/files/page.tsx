@@ -11,6 +11,8 @@ import {
   EyeOff,
   FileLock2,
   FolderArchive,
+  HardDrive,
+  Infinity as InfinityIcon,
   KeyRound,
   Pencil,
   Pin,
@@ -51,7 +53,8 @@ import {
 
 export default function FilesPage() {
   const { user, dek, isUnlocked } = useVault();
-  const { files, filesLoaded, setFiles, refreshFiles } = useVaultData();
+  const { files, filesQuota, filesLoaded, setFiles, refreshFiles } =
+    useVaultData();
   const { showToast } = useToast();
   const { confirm } = useConfirm();
   const { t } = useI18n();
@@ -188,6 +191,7 @@ export default function FilesPage() {
         },
       });
       setFiles((prev) => [created, ...prev]);
+      void refreshFiles({ force: true, silent: true });
       showToast(t("files.uploadedToast"), "success");
       setUploadOpen(false);
     } catch (err) {
@@ -294,6 +298,7 @@ export default function FilesPage() {
     try {
       await deleteFileRecord(f.id);
       setFiles((prev) => prev.filter((x) => x.id !== f.id));
+      void refreshFiles({ force: true, silent: true });
       showToast(t("files.deletedToast"), "success");
     } catch (err) {
       showToast(
@@ -402,6 +407,87 @@ export default function FilesPage() {
             {t("files.subtitle", { count: files.length })}
           </p>
         </header>
+
+        {/* Personal Storage Quota Card */}
+        {filesQuota && (
+          <div className="ios-card flex flex-col gap-2.5 rounded-[20px] px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-center gap-3">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--ios-tint)]/12 text-[var(--ios-tint)]">
+                <HardDrive className="h-4 w-4" />
+              </div>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-semibold">
+                    {t("files.quotaTitle")}
+                  </span>
+                  <span className="text-[11px] text-[var(--ios-subtext)]">
+                    · {t("files.quotaIncludesAttachments")}
+                  </span>
+                </div>
+                {filesQuota.maxQuotaBytes === null ? (
+                  <p className="mt-0.5 text-[11px] text-[var(--ios-subtext)]">
+                    {t("files.quotaUnlimitedNote")}
+                  </p>
+                ) : null}
+              </div>
+            </div>
+
+            {filesQuota.maxQuotaBytes === null ? (
+              <div className="flex items-center gap-1.5 font-mono text-xs text-[var(--ios-subtext)]">
+                <span>{formatFileSize(filesQuota.usedBytes)} /</span>
+                <span className="inline-flex items-center gap-0.5 rounded-full bg-[#34C759]/14 px-2 py-0.5 font-sans text-[11px] font-semibold text-[#248A3D] dark:text-[#30D158]">
+                  <InfinityIcon className="h-3 w-3" />
+                  {t("admin.quotaUnlimitedBadge")}
+                </span>
+              </div>
+            ) : (
+              (() => {
+                const pct = Math.min(
+                  100,
+                  Math.round(
+                    (filesQuota.usedBytes / Math.max(1, filesQuota.maxQuotaBytes)) *
+                      100
+                  )
+                );
+                return (
+                  <div className="w-full space-y-1 sm:w-64">
+                    <div className="flex items-center justify-between font-mono text-[11px] text-[var(--ios-subtext)]">
+                      <span>
+                        {formatFileSize(filesQuota.usedBytes)} /{" "}
+                        {formatFileSize(filesQuota.maxQuotaBytes)}
+                      </span>
+                      <span
+                        className={
+                          pct >= 85
+                            ? "font-semibold text-[#FF3B30]"
+                            : pct >= 60
+                              ? "font-semibold text-[#FF9500]"
+                              : ""
+                        }
+                      >
+                        {pct}%
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-500/15">
+                      <div
+                        className={`h-full rounded-full transition-all ${
+                          pct >= 85
+                            ? "bg-[#FF3B30]"
+                            : pct >= 60
+                              ? "bg-[#FF9500]"
+                              : "bg-[var(--ios-tint)]"
+                        }`}
+                        style={{
+                          width: `${Math.max(pct, filesQuota.usedBytes > 0 ? 2 : 0)}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+                );
+              })()
+            )}
+          </div>
+        )}
 
         <div className="relative">
           <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ios-subtext)]" />

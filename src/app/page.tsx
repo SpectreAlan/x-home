@@ -20,6 +20,8 @@ import {
   ShieldCheck,
   Sparkles,
   StickyNote,
+  UserPen,
+  X,
 } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { useI18n } from "@/components/providers/I18nProvider";
@@ -63,6 +65,25 @@ export default function HomePage() {
   const [completingReminderId, setCompletingReminderId] = useState<
     string | null
   >(null);
+  const [dismissedRandomBanner, setDismissedRandomBanner] = useState(false);
+
+  const isAutoAssignedUsername = Boolean(
+    user &&
+      /^u_[a-z0-9]{8}$/.test(user.username) &&
+      !user.usernameChangedAt &&
+      !dismissedRandomBanner
+  );
+
+  useEffect(() => {
+    if (!user?.id || typeof window === "undefined") return;
+    try {
+      setDismissedRandomBanner(
+        window.sessionStorage.getItem(`xhome:dismiss-rand-u:${user.id}`) === "1"
+      );
+    } catch {
+      setDismissedRandomBanner(false);
+    }
+  }, [user?.id]);
 
   const handleManualRefresh = useCallback(async () => {
     if (!dek) return;
@@ -328,6 +349,53 @@ export default function HomePage() {
             </Link>
           </div>
         </header>
+
+        {/* Dismissible Tip for Email-Registered Auto-Assigned Random Usernames */}
+        {isAutoAssignedUsername && user && (
+          <div className="ios-card flex items-start justify-between gap-3 rounded-[20px] border border-[var(--ios-tint)]/20 bg-[var(--ios-tint)]/[0.06] px-4 py-3">
+            <div className="flex min-w-0 items-start gap-3">
+              <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[var(--ios-tint)]/14 text-[var(--ios-tint)]">
+                <UserPen className="h-4 w-4" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-[var(--ios-text)]">
+                  {t("home.randomUsernameBannerTitle", {
+                    username: user.username,
+                  })}
+                </p>
+                <p className="mt-0.5 text-[11px] leading-relaxed text-[var(--ios-subtext)]">
+                  {t("home.randomUsernameBannerDesc")}
+                </p>
+              </div>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <Link
+                href="/settings?tab=credentials"
+                className="ios-btn-primary inline-flex items-center gap-1 whitespace-nowrap rounded-full px-3 py-1.5 text-[11px] font-semibold"
+              >
+                {t("home.randomUsernameBannerBtn")}
+              </Link>
+              <button
+                type="button"
+                aria-label={t("common.close")}
+                onClick={() => {
+                  setDismissedRandomBanner(true);
+                  try {
+                    window.sessionStorage.setItem(
+                      `xhome:dismiss-rand-u:${user.id}`,
+                      "1"
+                    );
+                  } catch {
+                    // ignore
+                  }
+                }}
+                className="flex h-7 w-7 items-center justify-center rounded-full text-[var(--ios-subtext)] transition hover:bg-zinc-500/15"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Spotlight Global In-Memory Search */}
         <div className="relative">

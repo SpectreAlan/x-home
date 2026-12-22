@@ -22,6 +22,7 @@ import {
   deleteFileChunksWithRetryQueue,
   drainClaimedOutboxTasks,
   inspectR2Object,
+  type ClaimedOutboxTask,
 } from "./r2-storage";
 import { parseStoredPushChannels, sendReminderAlert } from "./push";
 import { normalizeUuid } from "./uuid";
@@ -149,9 +150,6 @@ export async function cleanupExpiredRecords(
     }
   }
 
-  const noteCond = normUserId
-    ? and(eq(notes.userId, normUserId), sql`${notes.expiresAt} <= now()`)
-    : sql`${notes.expiresAt} <= now()`;
   const bookmarkCond = normUserId
     ? and(eq(bookmarks.userId, normUserId), sql`${bookmarks.expiresAt} <= now()`)
     : sql`${bookmarks.expiresAt} <= now()`;
@@ -685,8 +683,127 @@ export async function cleanupExpiredRecords(
     await dispatchBatch("due");
   }
 
+  // 6. Atomically delete expired notes WITH any still-attached files and enqueue their R2 chunks
+  // into `pending_storage_deletions` BEFORE cascading delete, so ON DELETE CASCADE can never orphan R2 objects!
+  const expiredNotesRes = normUserId
+    ? ((await neonSql`
+        WITH target_notes AS (
+          SELECT id, user_id FROM notes
+          WHERE user_id = ${normUserId}::uuid
+            AND expires_at <= now()
+          LIMIT 50
+          FOR UPDATE SKIP LOCKED
+        ),
+        deleted_notes AS (
+          DELETE FROM notes
+          WHERE id IN (SELECT id FROM target_notes)
+          RETURNING id, user_id
+        ),
+        deleted_note_files AS (
+          DELETE FROM files
+          WHERE note_id IN (SELECT id FROM deleted_notes)
+          RETURNING id, user_id, storage_chunks
+        ),
+        enqueued_note_chunks AS (
+          INSERT INTO pending_storage_deletions (
+            owner_user_id, storage_path, storage_etag, attempts,
+            claim_token, lease_expires_at, next_retry_at
+          )
+          SELECT
+            f.user_id,
+            elem->>'path',
+            elem->>'etag',
+            0,
+            ${claimToken}::text,
+            ${leaseUntilIso}::timestamptz,
+            now()
+          FROM deleted_note_files f,
+               jsonb_array_elements(f.storage_chunks) AS elem
+          WHERE elem->>'path' IS NOT NULL
+            AND elem->>'etag' IS NOT NULL
+            AND NOT EXISTS (
+              SELECT 1 FROM pending_storage_deletions p
+              WHERE p.storage_path = elem->>'path'
+            )
+          RETURNING id, storage_path, storage_etag
+        )
+        SELECT
+          (SELECT count(*)::int FROM deleted_notes) AS notes_deleted,
+          (SELECT count(*)::int FROM deleted_note_files) AS note_files_deleted,
+          COALESCE(
+            (SELECT jsonb_agg(jsonb_build_object('id', id, 'storagePath', storage_path, 'storageEtag', storage_etag)) FROM enqueued_note_chunks),
+            '[]'::jsonb
+          ) AS tasks
+      `) as Array<{
+        notes_deleted: number;
+        note_files_deleted: number;
+        tasks: ClaimedOutboxTask[];
+      }>)
+    : ((await neonSql`
+        WITH target_notes AS (
+          SELECT id, user_id FROM notes
+          WHERE expires_at <= now()
+          LIMIT 50
+          FOR UPDATE SKIP LOCKED
+        ),
+        deleted_notes AS (
+          DELETE FROM notes
+          WHERE id IN (SELECT id FROM target_notes)
+          RETURNING id, user_id
+        ),
+        deleted_note_files AS (
+          DELETE FROM files
+          WHERE note_id IN (SELECT id FROM deleted_notes)
+          RETURNING id, user_id, storage_chunks
+        ),
+        enqueued_note_chunks AS (
+          INSERT INTO pending_storage_deletions (
+            owner_user_id, storage_path, storage_etag, attempts,
+            claim_token, lease_expires_at, next_retry_at
+          )
+          SELECT
+            f.user_id,
+            elem->>'path',
+            elem->>'etag',
+            0,
+            ${claimToken}::text,
+            ${leaseUntilIso}::timestamptz,
+            now()
+          FROM deleted_note_files f,
+               jsonb_array_elements(f.storage_chunks) AS elem
+          WHERE elem->>'path' IS NOT NULL
+            AND elem->>'etag' IS NOT NULL
+            AND NOT EXISTS (
+              SELECT 1 FROM pending_storage_deletions p
+              WHERE p.storage_path = elem->>'path'
+            )
+          RETURNING id, storage_path, storage_etag
+        )
+        SELECT
+          (SELECT count(*)::int FROM deleted_notes) AS notes_deleted,
+          (SELECT count(*)::int FROM deleted_note_files) AS note_files_deleted,
+          COALESCE(
+            (SELECT jsonb_agg(jsonb_build_object('id', id, 'storagePath', storage_path, 'storageEtag', storage_etag)) FROM enqueued_note_chunks),
+            '[]'::jsonb
+          ) AS tasks
+      `) as Array<{
+        notes_deleted: number;
+        note_files_deleted: number;
+        tasks: ClaimedOutboxTask[];
+      }>);
+
+  const noteSummary = expiredNotesRes[0] ?? {
+    notes_deleted: 0,
+    note_files_deleted: 0,
+    tasks: [],
+  };
+  if (Array.isArray(noteSummary.tasks) && noteSummary.tasks.length > 0) {
+    await drainClaimedOutboxTasks(noteSummary.tasks, claimToken, {
+      timeBudgetMs: 4_000,
+    });
+  }
+
   const [
-    deletedNotes,
     deletedBookmarks,
     deletedTotps,
     deletedReminders,
@@ -695,7 +812,6 @@ export async function cleanupExpiredRecords(
     deletedRateLimits,
     deletedNonces,
   ] = await Promise.all([
-    db.delete(notes).where(noteCond).returning({ id: notes.id }),
     db.delete(bookmarks).where(bookmarkCond).returning({ id: bookmarks.id }),
     db
       .delete(totpEntries)
@@ -724,12 +840,12 @@ export async function cleanupExpiredRecords(
   ]);
 
   return {
-    notesDeleted: deletedNotes.length,
+    notesDeleted: noteSummary.notes_deleted,
     bookmarksDeleted: deletedBookmarks.length,
     totpDeleted: deletedTotps.length,
     remindersDeleted: deletedReminders.length,
     remindersPushed,
-    filesDeleted,
+    filesDeleted: filesDeleted + noteSummary.note_files_deleted,
     usersFinalized,
     recoveredLeases,
     reconciledChunks,

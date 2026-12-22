@@ -279,6 +279,7 @@ export const zhMessages = {
   "push.emailLabel": "接收邮箱地址",
   "push.emailPlaceholderNew": "例如：you@example.com",
   "push.emailPlaceholderEdit": "留空保留当前邮箱，或输入新邮箱地址",
+  "push.emailAlreadyBoundShort": "已绑定（限 1 个）",
   "push.remarkLabel": "渠道备注名称（选填，登录多渠道选择时用于区分设备）",
   "push.remarkPlaceholder": "如：主力 iPhone / {{defaultLabel}}",
   "push.editingCurrentSummary": "当前配置摘要：",
@@ -452,6 +453,9 @@ export const zhMessages = {
   "home.catFilesTitle": "加密文件备份",
   "home.catFilesDesc": "本地 AES-256 压缩加密后同步至 Cloudflare R2",
   "home.reminderClosedToast": "已完成并关闭「{{title}}」",
+  "home.randomUsernameBannerTitle": "当前为系统自动分配的随机账号：{{username}}",
+  "home.randomUsernameBannerDesc": "你可随时修改一次自定义账号名（之后每 30 天限改一次），也可继续使用已绑定邮箱登录。",
+  "home.randomUsernameBannerBtn": "去修改账号",
 
   // ===== 便签页 (Notes) =====
   "notes.title": "工作便签",
@@ -741,6 +745,9 @@ export const zhMessages = {
   "files.rawZipSavedToast": "已保存加密压缩包（可用 7-Zip/Keka 解压）",
   "files.downloadFailed": "下载失败",
   "files.decryptFailed": "解密下载失败",
+  "files.quotaTitle": "个人存储空间配额",
+  "files.quotaUnlimitedNote": "管理员账号无存储空间上限",
+  "files.quotaIncludesAttachments": "含加密文件与便签附件",
 
   // ===== 安全与设置页 (Settings) =====
   "settings.title": "安全与设置",
@@ -781,9 +788,11 @@ export const zhMessages = {
   "settings.pushSecurityFoot": "安全保护：所有推送密钥均经服务端独立密钥 AES-256-GCM 加密存库；新增、编辑、删除渠道均需重新验证登录密码与个人数据密钥，变更后自动注销其他设备会话并通知旧渠道。",
   "settings.editChannelTitle": "编辑推送渠道",
   "settings.addChannelTitle": "新增推送渠道",
-  "settings.channelModalSubtitle": "提交前服务端会自动验证新配置可达，并重新核验登录密码与个人数据密钥",
+  "settings.channelModalSubtitle": "仅改备注名或默认开关无需验证码；若修改投递目标或密钥，需先校验 6 位验证码",
   "settings.addChannelModalSubtitle": "请先向新渠道发送并校验 6 位验证码，再核验登录密码与个人数据密钥完成绑定",
   "settings.channelOtpLabel": "新渠道验证码校验（必填）",
+  "settings.editChannelOtpLabel": "新目标渠道验证码校验（修改投递目标时必填）",
+  "settings.editChannelOtpHint": "你修改了该渠道的投递目标或密钥，请先点击「发送验证码」并验证 6 位数字，以防绑定他人邮箱或误填导致无法登录。",
   "settings.channelOtpPlaceholder": "输入 6 位数字验证码",
   "settings.channelOtpSendBtn": "发送验证码",
   "settings.channelOtpSendingBtn": "发送中...",

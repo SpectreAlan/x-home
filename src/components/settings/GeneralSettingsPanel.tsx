@@ -2,19 +2,80 @@
 
 import React, { useState } from "react";
 import { motion } from "framer-motion";
-import { Languages, Monitor, Moon, Palette, Sun } from "lucide-react";
+import {
+  BellRing,
+  Languages,
+  Monitor,
+  Moon,
+  Palette,
+  Sun,
+  Volume2,
+} from "lucide-react";
 import { useI18n } from "@/components/providers/I18nProvider";
 import { useTheme } from "@/components/providers/ThemeProvider";
 import { useToast } from "@/components/providers/ToastProvider";
 import { useVault } from "@/components/providers/VaultProvider";
+import { IosSwitch } from "@/components/ui/IosSwitch";
 import { translate, type Locale } from "@/lib/i18n";
 
 export function GeneralSettingsPanel() {
-  const { updateLocale } = useVault();
+  const { user, updateLocale, updateReminderPrefs } = useVault();
   const { theme, setTheme } = useTheme();
   const { showToast } = useToast();
   const { locale, t } = useI18n();
   const [savingLocale, setSavingLocale] = useState(false);
+  const [savingReminderPrefs, setSavingReminderPrefs] = useState(false);
+
+  const reminderSoundEnabled = user?.reminderSoundEnabled ?? true;
+  const reminderPushEnabled = user?.reminderPushEnabled ?? true;
+
+  const handleToggleReminderSound = async (next: boolean) => {
+    if (savingReminderPrefs) return;
+    setSavingReminderPrefs(true);
+    try {
+      await updateReminderPrefs({
+        reminderSoundEnabled: next,
+        reminderPushEnabled,
+      });
+      showToast(
+        next
+          ? t("settings.reminderSoundOnToast")
+          : t("settings.reminderSoundOffToast"),
+        "success"
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : t("common.saveFailed"),
+        "error"
+      );
+    } finally {
+      setSavingReminderPrefs(false);
+    }
+  };
+
+  const handleToggleReminderPush = async (next: boolean) => {
+    if (savingReminderPrefs) return;
+    setSavingReminderPrefs(true);
+    try {
+      await updateReminderPrefs({
+        reminderSoundEnabled,
+        reminderPushEnabled: next,
+      });
+      showToast(
+        next
+          ? t("settings.reminderPushOnToast")
+          : t("settings.reminderPushOffToast"),
+        "success"
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : t("common.saveFailed"),
+        "error"
+      );
+    } finally {
+      setSavingReminderPrefs(false);
+    }
+  };
 
   const handleSelectLocale = async (next: Locale) => {
     if (next === locale || savingLocale) return;
@@ -141,6 +202,63 @@ export function GeneralSettingsPanel() {
                 );
               })}
             </div>
+          </div>
+        </div>
+      </div>
+
+      {/* iOS Inset Grouped List: Reminder Alert Switches (DB-Backed) */}
+      <div>
+        <p className="mb-2 px-3 text-[11px] font-semibold uppercase tracking-wider text-[var(--ios-subtext)]">
+          {t("settings.section.remindersGroup")}
+        </p>
+
+        <div className="ios-card divide-y divide-[var(--ios-border)] overflow-hidden rounded-[22px]">
+          {/* Reminder Sound Switch */}
+          <div className="flex items-center justify-between gap-4 p-4 sm:p-5">
+            <div className="flex min-w-0 items-start gap-3">
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[9px] bg-[#FF2D55] text-white shadow-xs">
+                <Volume2 className="h-4 w-4" />
+              </div>
+              <div className="min-w-0">
+                <h2 className="text-sm font-bold leading-snug">
+                  {t("settings.reminderSoundTitle")}
+                </h2>
+                <p className="mt-0.5 text-xs leading-relaxed text-[var(--ios-subtext)]">
+                  {t("settings.reminderSoundDesc")}
+                </p>
+              </div>
+            </div>
+            <IosSwitch
+              id="settings-reminder-sound-switch"
+              ariaLabel={t("settings.reminderSoundTitle")}
+              checked={reminderSoundEnabled}
+              onChange={(v) => void handleToggleReminderSound(v)}
+              disabled={savingReminderPrefs}
+            />
+          </div>
+
+          {/* Reminder Mobile Push Switch */}
+          <div className="flex items-center justify-between gap-4 p-4 sm:p-5">
+            <div className="flex min-w-0 items-start gap-3">
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[9px] bg-[#FF9500] text-white shadow-xs">
+                <BellRing className="h-4 w-4" />
+              </div>
+              <div className="min-w-0">
+                <h2 className="text-sm font-bold leading-snug">
+                  {t("settings.reminderPushTitle")}
+                </h2>
+                <p className="mt-0.5 text-xs leading-relaxed text-[var(--ios-subtext)]">
+                  {t("settings.reminderPushDesc")}
+                </p>
+              </div>
+            </div>
+            <IosSwitch
+              id="settings-reminder-push-switch"
+              ariaLabel={t("settings.reminderPushTitle")}
+              checked={reminderPushEnabled}
+              onChange={(v) => void handleToggleReminderPush(v)}
+              disabled={savingReminderPrefs}
+            />
           </div>
         </div>
       </div>

@@ -55,6 +55,10 @@ interface VaultContextValue {
     currentPassword?: string
   ) => Promise<void>;
   updateLocale: (next: Locale) => Promise<void>;
+  updateReminderPrefs: (prefs: {
+    reminderSoundEnabled: boolean;
+    reminderPushEnabled: boolean;
+  }) => Promise<void>;
   upsertPushChannel: (params: {
     currentPassword: string;
     currentVaultKey: string;
@@ -506,6 +510,56 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
     [locale, setLocale, user?.locale]
   );
 
+  const updateReminderPrefs = useCallback(
+    async (prefs: {
+      reminderSoundEnabled: boolean;
+      reminderPushEnabled: boolean;
+    }) => {
+      const prevSound = user?.reminderSoundEnabled ?? true;
+      const prevPush = user?.reminderPushEnabled ?? true;
+      setUser((prev) =>
+        prev
+          ? {
+              ...prev,
+              reminderSoundEnabled: prefs.reminderSoundEnabled,
+              reminderPushEnabled: prefs.reminderPushEnabled,
+            }
+          : prev
+      );
+      try {
+        const res = await securePost<{
+          reminderSoundEnabled: boolean;
+          reminderPushEnabled: boolean;
+        }>("/api/auth/update-settings", {
+          action: "update-reminder-prefs",
+          reminderSoundEnabled: prefs.reminderSoundEnabled,
+          reminderPushEnabled: prefs.reminderPushEnabled,
+        });
+        setUser((prev) =>
+          prev
+            ? {
+                ...prev,
+                reminderSoundEnabled: res.reminderSoundEnabled,
+                reminderPushEnabled: res.reminderPushEnabled,
+              }
+            : prev
+        );
+      } catch (err) {
+        setUser((prev) =>
+          prev
+            ? {
+                ...prev,
+                reminderSoundEnabled: prevSound,
+                reminderPushEnabled: prevPush,
+              }
+            : prev
+        );
+        throw err;
+      }
+    },
+    [user?.reminderPushEnabled, user?.reminderSoundEnabled]
+  );
+
   const updateAutoLock = useCallback(
     async (enabled: boolean, minutes: number, currentPassword?: string) => {
       const res = await securePost<{
@@ -742,6 +796,7 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
         retryServerLock,
         updateAutoLock,
         updateLocale,
+        updateReminderPrefs,
         upsertPushChannel,
         deletePushChannel,
         setDefaultPushChannel,

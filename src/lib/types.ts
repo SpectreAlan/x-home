@@ -170,6 +170,8 @@ export interface UserProfile {
   autoLockEnabled: boolean;
   autoLockMinutes: number;
   locale: Locale;
+  reminderSoundEnabled: boolean;
+  reminderPushEnabled: boolean;
   isLocked: boolean;
   lockFailedAttempts: number;
   createdAt: string;

@@ -205,6 +205,8 @@ export const POST = withEncryptedApi(
         autoLockEnabled: user.autoLockEnabled,
         autoLockMinutes: user.autoLockMinutes,
         locale: normalizeLocale(user.locale),
+        reminderSoundEnabled: user.reminderSoundEnabled,
+        reminderPushEnabled: user.reminderPushEnabled,
         isLocked: true,
         lockFailedAttempts: 0,
         createdAt: user.createdAt.toISOString(),

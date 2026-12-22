@@ -65,6 +65,11 @@ const schema = z.discriminatedUnion("action", [
     locale: z.enum(["zh", "en"]),
   }),
   z.object({
+    action: z.literal("update-reminder-prefs"),
+    reminderSoundEnabled: z.boolean(),
+    reminderPushEnabled: z.boolean(),
+  }),
+  z.object({
     action: z.literal("update-password"),
     currentPassword: z.string().min(1, "请输入当前密码").max(128),
     newPassword: z.string().superRefine((val, ctx) => {
@@ -524,6 +529,53 @@ export const POST = withEncryptedApi(
       return {
         updated: true,
         locale: nextLocale,
+      };
+    }
+
+    if (parsed.data.action === "update-reminder-prefs") {
+      const { reminderSoundEnabled, reminderPushEnabled } = parsed.data;
+      const txRes = await neonSql.transaction((tx) => [
+        tx`
+          WITH active_session AS (
+            SELECT id FROM sessions
+            WHERE id = ${sid}::uuid
+              AND user_id = ${uid}::uuid
+              AND revoked_at IS NULL
+              AND is_locked = false
+              AND credential_version = ${expectedVersion}::int
+              AND expires_at > now()
+          ),
+          updated_user AS (
+            UPDATE users
+            SET reminder_sound_enabled = ${reminderSoundEnabled}::boolean,
+                reminder_push_enabled = ${reminderPushEnabled}::boolean
+            WHERE id = ${uid}::uuid
+              AND is_active = true
+              AND deleting_at IS NULL
+              AND EXISTS (SELECT 1 FROM active_session)
+            RETURNING id, reminder_sound_enabled, reminder_push_enabled
+          ),
+          touch_session AS (
+            UPDATE sessions
+            SET last_seen_at = now()
+            WHERE id IN (SELECT id FROM active_session)
+              AND EXISTS (SELECT 1 FROM updated_user)
+          )
+          SELECT id, reminder_sound_enabled, reminder_push_enabled FROM updated_user
+        `,
+      ]);
+      const updatedRows = txRes[0] as Array<{
+        id: string;
+        reminder_sound_enabled: boolean;
+        reminder_push_enabled: boolean;
+      }>;
+      if (updatedRows.length === 0) {
+        throw new ApiError("当前会话已失效或处于锁定状态，请刷新后重试", 409);
+      }
+      return {
+        updated: true,
+        reminderSoundEnabled: updatedRows[0].reminder_sound_enabled,
+        reminderPushEnabled: updatedRows[0].reminder_push_enabled,
       };
     }
 

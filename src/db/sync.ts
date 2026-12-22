@@ -34,12 +34,17 @@ export async function syncDatabaseSchema(): Promise<void> {
       auto_lock_enabled boolean DEFAULT false NOT NULL,
       auto_lock_minutes integer DEFAULT 5 NOT NULL,
       locale text DEFAULT 'zh' NOT NULL,
+      reminder_sound_enabled boolean DEFAULT true NOT NULL,
+      reminder_push_enabled boolean DEFAULT true NOT NULL,
       is_active boolean DEFAULT true NOT NULL,
       deleting_at timestamptz,
       created_at timestamptz DEFAULT now() NOT NULL,
       last_login_at timestamptz
     )
   `;
+  await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS locale text DEFAULT 'zh' NOT NULL`;
+  await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS reminder_sound_enabled boolean DEFAULT true NOT NULL`;
+  await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS reminder_push_enabled boolean DEFAULT true NOT NULL`;
 
   await sql`
     CREATE TABLE IF NOT EXISTS sessions (

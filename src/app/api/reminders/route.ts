@@ -193,6 +193,7 @@ export const POST = withEncryptedApi(
       const [owner] = await db
         .select({
           pushdeerKeyEnc: users.pushdeerKeyEnc,
+          reminderPushEnabled: users.reminderPushEnabled,
           isActive: users.isActive,
           deletingAt: users.deletingAt,
         })
@@ -202,6 +203,10 @@ export const POST = withEncryptedApi(
 
       if (!owner || !owner.isActive || owner.deletingAt) {
         return { sent: false, alreadyNotified: false };
+      }
+
+      if (!owner.reminderPushEnabled) {
+        return { sent: false, alreadyNotified: false, pushDisabled: true };
       }
 
       let fallbackMeta: {

@@ -586,6 +586,7 @@ export async function cleanupExpiredRecords(
                   AND (r2.expires_at IS NULL OR r2.expires_at > now())
                   AND u2.is_active = true
                   AND u2.deleting_at IS NULL
+                  AND u2.reminder_push_enabled = true
                 ORDER BY r2.advance_trigger_at ASC
                 LIMIT 20
                 FOR UPDATE OF r2 SKIP LOCKED
@@ -610,6 +611,7 @@ export async function cleanupExpiredRecords(
                   AND (r2.expires_at IS NULL OR r2.expires_at > now())
                   AND u2.is_active = true
                   AND u2.deleting_at IS NULL
+                  AND u2.reminder_push_enabled = true
                 ORDER BY r2.next_trigger_at ASC
                 LIMIT 20
                 FOR UPDATE OF r2 SKIP LOCKED

@@ -45,6 +45,14 @@ export const users = pgTable("users", {
   locale: text("locale", { enum: ["zh", "en"] })
     .default("zh")
     .notNull(),
+  /** 事件提醒到期/提前提醒时是否播放网页响铃（默认开启） */
+  reminderSoundEnabled: boolean("reminder_sound_enabled")
+    .default(true)
+    .notNull(),
+  /** 事件提醒到期/提前提醒时是否推送 PushDeer / Bark / ntfy / Telegram 等手机消息（默认开启） */
+  reminderPushEnabled: boolean("reminder_push_enabled")
+    .default(true)
+    .notNull(),
   isActive: boolean("is_active").default(true).notNull(),
   deletingAt: timestamp("deleting_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true })

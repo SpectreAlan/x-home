@@ -27,9 +27,9 @@ import type { AdminUserSummary } from "@/lib/types";
 import { useFieldErrors } from "@/lib/use-field-errors";
 import { formatFileSize } from "@/lib/vault-service";
 
-const QUOTA_PRESETS_MB = [50, 100, 200, 500, 1024] as const;
+const QUOTA_PRESETS_MB = [50, 100, 200] as const;
 const MIN_QUOTA_MB = 1;
-const MAX_QUOTA_MB = 10240;
+const MAX_QUOTA_MB = 200;
 
 export default function AdminPage() {
   const { user, isUnlocked } = useVault();

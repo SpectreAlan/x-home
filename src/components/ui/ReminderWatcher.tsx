@@ -30,6 +30,7 @@ export function ReminderWatcher() {
   const { locale, t } = useI18n();
 
   const remindersRef = useRef<DecryptedReminder[]>([]);
+  const reminderSoundEnabledRef = useRef<boolean>(true);
   const firedKeysRef = useRef<Set<string>>(new Set());
   const [alerts, setAlerts] = useState<ActiveAlert[]>([]);
   const [completingId, setCompletingId] = useState<string | null>(null);
@@ -37,6 +38,10 @@ export function ReminderWatcher() {
   useEffect(() => {
     remindersRef.current = reminders;
   }, [reminders]);
+
+  useEffect(() => {
+    reminderSoundEnabledRef.current = user?.reminderSoundEnabled ?? true;
+  }, [user?.reminderSoundEnabled]);
 
   useEffect(() => {
     primeReminderAudio();
@@ -87,8 +92,10 @@ export function ReminderWatcher() {
           const repeatLabel = formatRepeatLabel(r.data, locale);
           const eventTimeText = formatReminderDateTime(r.nextTriggerAt, locale);
 
-          // 1. Play crisp iOS Web Audio chime
-          void playReminderChime(phase);
+          // 1. Play crisp iOS Web Audio chime (respects user's DB-backed preference)
+          if (reminderSoundEnabledRef.current) {
+            void playReminderChime(phase);
+          }
 
           // 2. Pop in-app iOS reminder banner + Toast
           setAlerts((prev) => {

@@ -65,6 +65,16 @@ const schema = z.discriminatedUnion("action", [
     locale: z.enum(["zh", "en"]),
   }),
   z.object({
+    action: z.literal("update-reminder-prefs"),
+    reminderSoundEnabled: z.boolean(),
+    reminderPushEnabled: z.boolean(),
+    reminderPushMode: z.enum(["all", "selected"]).optional(),
+    reminderPushChannelIds: z
+      .array(z.string().trim().min(1).max(64))
+      .max(20)
+      .optional(),
+  }),
+  z.object({
     action: z.literal("update-password"),
     currentPassword: z.string().min(1, "请输入当前密码").max(128),
     newPassword: z.string().superRefine((val, ctx) => {
@@ -129,8 +139,20 @@ async function commitPushChannelsAtomically(params: {
   expectedVersion: number;
   nextVersion: number;
   newPushEnc: string;
+  nextReminderChannelIds?: string[];
 }): Promise<boolean> {
-  const { uid, sid, expectedVersion, nextVersion, newPushEnc } = params;
+  const {
+    uid,
+    sid,
+    expectedVersion,
+    nextVersion,
+    newPushEnc,
+    nextReminderChannelIds,
+  } = params;
+  const reminderIdsJson =
+    nextReminderChannelIds !== undefined
+      ? JSON.stringify(nextReminderChannelIds)
+      : null;
   const neonSql = getNeonSql();
   const txRes = await neonSql.transaction((tx) => [
     tx`SELECT pg_advisory_xact_lock(hashtext(${`user-sec:${uid}`}))`,
@@ -148,6 +170,7 @@ async function commitPushChannelsAtomically(params: {
       updated_user AS (
         UPDATE users
         SET pushdeer_key_enc = ${newPushEnc}::text,
+            reminder_push_channel_ids = COALESCE(${reminderIdsJson}::jsonb, reminder_push_channel_ids),
             credential_version = ${nextVersion}::int
         WHERE id = ${uid}::uuid
           AND is_active = true
@@ -400,12 +423,30 @@ export const POST = withEncryptedApi(
         serializePushChannelStore(nextChannels)
       );
 
+      // Prune deleted channel ID from reminder_push_channel_ids; if in "selected" mode and empty, fall back to the remaining default channel
+      const remainingIds = new Set(nextChannels.map((c) => c.id));
+      let nextReminderChannelIds = (
+        Array.isArray(user.reminderPushChannelIds)
+          ? user.reminderPushChannelIds
+          : []
+      ).filter((id) => id !== target.id && remainingIds.has(id));
+      if (
+        user.reminderPushMode === "selected" &&
+        nextReminderChannelIds.length === 0 &&
+        nextChannels.length > 0
+      ) {
+        const fallbackDefault =
+          nextChannels.find((c) => c.isDefault) || nextChannels[0];
+        nextReminderChannelIds = [fallbackDefault.id];
+      }
+
       const committed = await commitPushChannelsAtomically({
         uid,
         sid,
         expectedVersion,
         nextVersion,
         newPushEnc,
+        nextReminderChannelIds,
       });
 
       if (!committed) {
@@ -425,6 +466,7 @@ export const POST = withEncryptedApi(
         pushChannels: toPublicPushChannels(nextChannels, {
           includeServerUrl: true,
         }),
+        reminderPushChannelIds: nextReminderChannelIds,
       };
     }
 
@@ -524,6 +566,92 @@ export const POST = withEncryptedApi(
       return {
         updated: true,
         locale: nextLocale,
+      };
+    }
+
+    if (parsed.data.action === "update-reminder-prefs") {
+      const { reminderSoundEnabled, reminderPushEnabled } = parsed.data;
+      const nextMode: "all" | "selected" =
+        parsed.data.reminderPushMode ??
+        (user.reminderPushMode === "selected" ? "selected" : "all");
+
+      const existingChannels = parseStoredPushChannels(
+        decryptWithServerKey(user.pushdeerKeyEnc)
+      );
+      const ownedIds = new Set(existingChannels.map((c) => c.id));
+      const rawSelectedIds =
+        parsed.data.reminderPushChannelIds !== undefined
+          ? parsed.data.reminderPushChannelIds
+          : Array.isArray(user.reminderPushChannelIds)
+            ? user.reminderPushChannelIds
+            : [];
+      const validSelectedIds = Array.from(
+        new Set(rawSelectedIds.filter((id) => ownedIds.has(id)))
+      );
+
+      if (
+        reminderPushEnabled &&
+        nextMode === "selected" &&
+        existingChannels.length > 0 &&
+        validSelectedIds.length === 0
+      ) {
+        throw new ApiError("请至少选择 1 个事件提醒推送通道", 400);
+      }
+
+      const selectedJson = JSON.stringify(validSelectedIds);
+      const txRes = await neonSql.transaction((tx) => [
+        tx`
+          WITH active_session AS (
+            SELECT id FROM sessions
+            WHERE id = ${sid}::uuid
+              AND user_id = ${uid}::uuid
+              AND revoked_at IS NULL
+              AND is_locked = false
+              AND credential_version = ${expectedVersion}::int
+              AND expires_at > now()
+          ),
+          updated_user AS (
+            UPDATE users
+            SET reminder_sound_enabled = ${reminderSoundEnabled}::boolean,
+                reminder_push_enabled = ${reminderPushEnabled}::boolean,
+                reminder_push_mode = ${nextMode}::text,
+                reminder_push_channel_ids = ${selectedJson}::jsonb
+            WHERE id = ${uid}::uuid
+              AND is_active = true
+              AND deleting_at IS NULL
+              AND EXISTS (SELECT 1 FROM active_session)
+            RETURNING id, reminder_sound_enabled, reminder_push_enabled, reminder_push_mode, reminder_push_channel_ids
+          ),
+          touch_session AS (
+            UPDATE sessions
+            SET last_seen_at = now()
+            WHERE id IN (SELECT id FROM active_session)
+              AND EXISTS (SELECT 1 FROM updated_user)
+          )
+          SELECT id, reminder_sound_enabled, reminder_push_enabled, reminder_push_mode, reminder_push_channel_ids FROM updated_user
+        `,
+      ]);
+      const updatedRows = txRes[0] as Array<{
+        id: string;
+        reminder_sound_enabled: boolean;
+        reminder_push_enabled: boolean;
+        reminder_push_mode: string;
+        reminder_push_channel_ids: string[];
+      }>;
+      if (updatedRows.length === 0) {
+        throw new ApiError("当前会话已失效或处于锁定状态，请刷新后重试", 409);
+      }
+      return {
+        updated: true,
+        reminderSoundEnabled: updatedRows[0].reminder_sound_enabled,
+        reminderPushEnabled: updatedRows[0].reminder_push_enabled,
+        reminderPushMode:
+          updatedRows[0].reminder_push_mode === "selected" ? "selected" : "all",
+        reminderPushChannelIds: Array.isArray(
+          updatedRows[0].reminder_push_channel_ids
+        )
+          ? updatedRows[0].reminder_push_channel_ids
+          : [],
       };
     }
 

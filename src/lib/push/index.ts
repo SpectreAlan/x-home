@@ -85,6 +85,93 @@ export async function sendPushWithFallback(
   return { ok: false, error: lastError };
 }
 
+/**
+ * 并行推送到指定的一组渠道（任一渠道送达即视为成功，避免单个渠道故障影响其他渠道）
+ */
+export async function sendPushToAll(
+  channels: StoredPushChannel[],
+  message: PushMessage,
+  opts?: PushSendOptions
+): Promise<
+  PushResult & {
+    deliveredChannelIds: string[];
+    totalTargets: number;
+  }
+> {
+  if (channels.length === 0) {
+    return {
+      ok: false,
+      error: "尚未配置任何可用的推送渠道",
+      deliveredChannelIds: [],
+      totalTargets: 0,
+    };
+  }
+
+  const results = await Promise.all(
+    channels.map(async (ch) => {
+      try {
+        const res = await sendPushViaChannel(ch, message, opts);
+        return { ch, res };
+      } catch (err) {
+        return {
+          ch,
+          res: {
+            ok: false,
+            error: err instanceof Error ? err.message : "推送发送异常",
+          } as PushResult,
+        };
+      }
+    })
+  );
+
+  const deliveredChannelIds: string[] = [];
+  let lastError = "推送发送失败";
+  for (const item of results) {
+    if (item.res.ok) {
+      deliveredChannelIds.push(item.ch.id);
+    } else if (item.res.error) {
+      lastError = item.res.error;
+    }
+  }
+
+  if (deliveredChannelIds.length > 0) {
+    return {
+      ok: true,
+      deliveredChannelIds,
+      totalTargets: channels.length,
+    };
+  }
+
+  return {
+    ok: false,
+    error: lastError,
+    deliveredChannelIds: [],
+    totalTargets: channels.length,
+  };
+}
+
+/**
+ * 解析事件提醒实际推送的目标渠道列表：
+ * - mode === "all"（默认）：返回全部已绑定渠道（默认渠道排前）
+ * - mode === "selected"：返回选中的已绑定渠道；若所选渠道均已失效/被删除，则优雅回退至全部渠道列表交由容灾兜底
+ */
+export function resolveReminderPushTargets(
+  channels: StoredPushChannel[],
+  mode: "all" | "selected" = "all",
+  selectedChannelIds?: string[] | null
+): { targets: StoredPushChannel[]; usedFallback: boolean } {
+  const ordered = sortPushChannelsDefaultFirst(channels);
+  if (mode === "selected" && Array.isArray(selectedChannelIds) && selectedChannelIds.length > 0) {
+    const idSet = new Set(selectedChannelIds);
+    const matched = ordered.filter((c) => idSet.has(c.id));
+    if (matched.length > 0) {
+      return { targets: matched, usedFallback: false };
+    }
+    return { targets: ordered, usedFallback: true };
+  }
+  return { targets: ordered, usedFallback: false };
+}
+
 export async function sendLoginOtpViaChannel(
   channel: StoredPushChannel,
   username: string,
@@ -196,9 +283,11 @@ export async function sendReminderAlert(
     eventTimeText?: string;
     advanceLabel?: string | null;
     repeatLabel?: string | null;
+    mode?: "all" | "selected";
+    selectedChannelIds?: string[] | null;
   },
   opts?: PushSendOptions
-): Promise<PushResult> {
+): Promise<PushResult & { deliveredChannelIds?: string[] }> {
   const safeTitle = (params.title || "未命名提醒事项").trim().slice(0, 120);
   const heading =
     params.phase === "advance"
@@ -233,14 +322,28 @@ export async function sendReminderAlert(
     `- 提示：完成后可在 xHome 首页或提醒事项页点击「完成」关闭或进入下一周期。`
   );
 
-  return sendPushWithFallback(
+  const message: PushMessage = {
+    title: heading,
+    body: plainLines.join("\n"),
+    markdownBody: mdLines.join("\n"),
+    priority: "high",
+  };
+
+  const { targets, usedFallback } = resolveReminderPushTargets(
     channels,
-    {
-      title: heading,
-      body: plainLines.join("\n"),
-      markdownBody: mdLines.join("\n"),
-      priority: "high",
-    },
-    opts
+    params.mode ?? "all",
+    params.selectedChannelIds
   );
+
+  // If selected channels were all deleted, gracefully fall back to default-first single delivery
+  if (usedFallback) {
+    const fb = await sendPushWithFallback(targets, message, opts);
+    return {
+      ok: fb.ok,
+      error: fb.error,
+      deliveredChannelIds: fb.usedChannelId ? [fb.usedChannelId] : [],
+    };
+  }
+
+  return sendPushToAll(targets, message, opts);
 }

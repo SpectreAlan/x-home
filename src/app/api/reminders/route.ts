@@ -193,6 +193,9 @@ export const POST = withEncryptedApi(
       const [owner] = await db
         .select({
           pushdeerKeyEnc: users.pushdeerKeyEnc,
+          reminderPushEnabled: users.reminderPushEnabled,
+          reminderPushMode: users.reminderPushMode,
+          reminderPushChannelIds: users.reminderPushChannelIds,
           isActive: users.isActive,
           deletingAt: users.deletingAt,
         })
@@ -202,6 +205,10 @@ export const POST = withEncryptedApi(
 
       if (!owner || !owner.isActive || owner.deletingAt) {
         return { sent: false, alreadyNotified: false };
+      }
+
+      if (!owner.reminderPushEnabled) {
+        return { sent: false, alreadyNotified: false, pushDisabled: true };
       }
 
       let fallbackMeta: {
@@ -230,6 +237,10 @@ export const POST = withEncryptedApi(
           advanceLabel: data.advanceLabel ?? fallbackMeta.advanceLabel,
           repeatLabel: data.repeatLabel ?? fallbackMeta.repeatLabel,
           eventTimeText: data.eventTimeText ?? fallbackMeta.eventTimeText ?? undefined,
+          mode: owner.reminderPushMode === "selected" ? "selected" : "all",
+          selectedChannelIds: Array.isArray(owner.reminderPushChannelIds)
+            ? owner.reminderPushChannelIds
+            : [],
         });
 
         if (!res.ok) {

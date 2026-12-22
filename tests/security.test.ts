@@ -87,7 +87,9 @@ import {
   mergeEditedChannelConfig,
   parseBarkQuickInput,
   parseStoredPushChannels,
+  resolveReminderPushTargets,
   sendLoginOtpViaChannel,
+  sendPushToAll,
   sendPushViaConfig,
   sendPushWithFallback,
   sendReminderAlert,
@@ -2249,6 +2251,169 @@ async function testRegisterOtpTokenSecurityAndDomainSeparation() {
   );
 }
 
+async function testReminderPushAllVsSelectedChannelBroadcast() {
+  const chBark = createStoredPushChannel({
+    id: "rem-ch-bark",
+    label: "iPhone Bark",
+    isDefault: true,
+    config: {
+      type: "bark",
+      serverUrl: "https://api.day.app",
+      deviceKey: "BarkKeyRemTest123456",
+    },
+  });
+  const chNtfy = createStoredPushChannel({
+    id: "rem-ch-ntfy",
+    label: "Android ntfy",
+    isDefault: false,
+    config: {
+      type: "ntfy",
+      topic: "xhome-rem-test-topic",
+      accessToken: "tk_rem_test_999",
+    },
+  });
+  const chTg = createStoredPushChannel({
+    id: "rem-ch-tg",
+    label: "Telegram Bot",
+    isDefault: false,
+    config: {
+      type: "telegram",
+      botToken: "123456789:AAH_remTestToken_1234567890abcdef",
+      chatId: "987654321",
+    },
+  });
+  const allChannels: StoredPushChannel[] = [chNtfy, chBark, chTg];
+
+  // 1. resolveReminderPushTargets: "all" orders default-first and uses no fallback
+  const rAll = resolveReminderPushTargets(allChannels, "all", ["rem-ch-tg"]);
+  assert.equal(rAll.usedFallback, false);
+  assert.deepEqual(
+    rAll.targets.map((c) => c.id),
+    ["rem-ch-bark", "rem-ch-ntfy", "rem-ch-tg"]
+  );
+
+  // 2. resolveReminderPushTargets: "selected" picks exact matching channels
+  const rSel = resolveReminderPushTargets(allChannels, "selected", [
+    "rem-ch-tg",
+    "rem-ch-bark",
+  ]);
+  assert.equal(rSel.usedFallback, false);
+  assert.deepEqual(
+    rSel.targets.map((c) => c.id),
+    ["rem-ch-bark", "rem-ch-tg"]
+  );
+
+  // 3. resolveReminderPushTargets: deleted/stale IDs trigger fallback flag
+  const rDeleted = resolveReminderPushTargets(allChannels, "selected", [
+    "non-existent-id",
+  ]);
+  assert.equal(rDeleted.usedFallback, true);
+  assert.equal(rDeleted.targets.length, 3);
+
+  const makeMockFetch = (
+    calledUrls: string[],
+    failSubstr?: string
+  ): typeof fetch => {
+    return async (input) => {
+      const url = String(input);
+      calledUrls.push(url);
+      if (failSubstr && url.includes(failSubstr)) {
+        return new Response("Simulated failure", { status: 500 });
+      }
+      if (url.includes("api.day.app")) {
+        return new Response(JSON.stringify({ code: 200, message: "success" }), {
+          status: 200,
+        });
+      }
+      if (url.includes("ntfy.sh")) {
+        return new Response(
+          JSON.stringify({ id: "msg_ok", topic: "xhome-rem-test-topic" }),
+          { status: 200 }
+        );
+      }
+      return new Response(
+        JSON.stringify({ ok: true, result: { message_id: 42 } }),
+        { status: 200 }
+      );
+    };
+  };
+
+  // 4. sendReminderAlert default (mode omitted -> "all") broadcasts to ALL 3 channels
+  const urlsAll: string[] = [];
+  const resAll = await sendReminderAlert(
+    allChannels,
+    { title: "提交周报", phase: "due" },
+    { fetchImpl: makeMockFetch(urlsAll) }
+  );
+  assert.equal(resAll.ok, true);
+  assert.equal(urlsAll.length, 3);
+  assert.deepEqual(resAll.deliveredChannelIds, [
+    "rem-ch-bark",
+    "rem-ch-ntfy",
+    "rem-ch-tg",
+  ]);
+
+  // 5. Partial failure in "all" mode: 1 channel fails, remaining 2 still deliver -> ok=true
+  const urlsPartial: string[] = [];
+  const resPartial = await sendPushToAll(
+    allChannels,
+    { title: "Partial test", body: "body", priority: "high" },
+    { fetchImpl: makeMockFetch(urlsPartial, "ntfy.sh") }
+  );
+  assert.equal(resPartial.ok, true);
+  assert.equal(urlsPartial.length, 3);
+  assert.equal(resPartial.totalTargets, 3);
+  assert.deepEqual(resPartial.deliveredChannelIds.sort(), [
+    "rem-ch-bark",
+    "rem-ch-tg",
+  ]);
+
+  // 6. sendReminderAlert mode="selected" delivers ONLY to the selected 2 channels
+  const urlsSelected: string[] = [];
+  const resSelected = await sendReminderAlert(
+    allChannels,
+    {
+      title: "体检提醒",
+      phase: "advance",
+      advanceLabel: "提前 30 分钟",
+      mode: "selected",
+      selectedChannelIds: ["rem-ch-bark", "rem-ch-tg"],
+    },
+    { fetchImpl: makeMockFetch(urlsSelected) }
+  );
+  assert.equal(resSelected.ok, true);
+  assert.equal(urlsSelected.length, 2);
+  assert.equal(
+    urlsSelected.some((u) => u.includes("ntfy.sh")),
+    false,
+    "Unselected channel must NOT receive reminder alert"
+  );
+  assert.deepEqual(resSelected.deliveredChannelIds, [
+    "rem-ch-bark",
+    "rem-ch-tg",
+  ]);
+
+  // 7. sendReminderAlert mode="selected" with stale deleted IDs falls back cleanly to default-first single delivery
+  const urlsFallback: string[] = [];
+  const resFallback = await sendReminderAlert(
+    allChannels,
+    {
+      title: "兜底测试",
+      phase: "due",
+      mode: "selected",
+      selectedChannelIds: ["deleted-channel-id"],
+    },
+    { fetchImpl: makeMockFetch(urlsFallback) }
+  );
+  assert.equal(resFallback.ok, true);
+  assert.equal(urlsFallback.length, 1);
+  assert.deepEqual(resFallback.deliveredChannelIds, ["rem-ch-bark"]);
+
+  console.log(
+    "[PASS] 29. Reminder push broadcast (all channels default vs selected channels vs partial failure & deleted-ID fallback)"
+  );
+}
+
 async function main() {
   await testGitHubStoragePathValidation();
   await testProdAdminCredentialsGuard();
@@ -2278,7 +2443,8 @@ async function main() {
   await testI18nDictionaryParityNormalizationAndHelpers();
   await testStrictUsernameAndAccountPasswordValidation();
   await testRegisterOtpTokenSecurityAndDomainSeparation();
-  console.log("\nALL 28 SECURITY TEST SUITES PASSED!");
+  await testReminderPushAllVsSelectedChannelBroadcast();
+  console.log("\nALL 29 SECURITY TEST SUITES PASSED!");
 }
 
 main().catch((err) => {

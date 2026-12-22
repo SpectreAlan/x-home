@@ -26,7 +26,7 @@ import type {
   PublicPushChannel,
   PushChannelConfigPatch,
 } from "@/lib/push/types";
-import type { UserProfile } from "@/lib/types";
+import type { ReminderPushMode, UserProfile } from "@/lib/types";
 
 const MAX_HEARTBEAT_INTERVAL_MS = 25_000;
 const MIN_HEARTBEAT_INTERVAL_MS = 10_000;
@@ -55,6 +55,12 @@ interface VaultContextValue {
     currentPassword?: string
   ) => Promise<void>;
   updateLocale: (next: Locale) => Promise<void>;
+  updateReminderPrefs: (prefs: {
+    reminderSoundEnabled: boolean;
+    reminderPushEnabled: boolean;
+    reminderPushMode?: ReminderPushMode;
+    reminderPushChannelIds?: string[];
+  }) => Promise<void>;
   upsertPushChannel: (params: {
     currentPassword: string;
     currentVaultKey: string;
@@ -506,6 +512,85 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
     [locale, setLocale, user?.locale]
   );
 
+  const updateReminderPrefs = useCallback(
+    async (prefs: {
+      reminderSoundEnabled: boolean;
+      reminderPushEnabled: boolean;
+      reminderPushMode?: ReminderPushMode;
+      reminderPushChannelIds?: string[];
+    }) => {
+      const prevSound = user?.reminderSoundEnabled ?? true;
+      const prevPush = user?.reminderPushEnabled ?? true;
+      const prevMode: ReminderPushMode =
+        user?.reminderPushMode === "selected" ? "selected" : "all";
+      const prevIds = user?.reminderPushChannelIds ?? [];
+
+      const nextMode = prefs.reminderPushMode ?? prevMode;
+      const nextIds = prefs.reminderPushChannelIds ?? prevIds;
+
+      setUser((prev) =>
+        prev
+          ? {
+              ...prev,
+              reminderSoundEnabled: prefs.reminderSoundEnabled,
+              reminderPushEnabled: prefs.reminderPushEnabled,
+              reminderPushMode: nextMode,
+              reminderPushChannelIds: nextIds,
+            }
+          : prev
+      );
+      try {
+        const res = await securePost<{
+          reminderSoundEnabled: boolean;
+          reminderPushEnabled: boolean;
+          reminderPushMode: ReminderPushMode;
+          reminderPushChannelIds: string[];
+        }>("/api/auth/update-settings", {
+          action: "update-reminder-prefs",
+          reminderSoundEnabled: prefs.reminderSoundEnabled,
+          reminderPushEnabled: prefs.reminderPushEnabled,
+          reminderPushMode: nextMode,
+          reminderPushChannelIds: nextIds,
+        });
+        setUser((prev) =>
+          prev
+            ? {
+                ...prev,
+                reminderSoundEnabled: res.reminderSoundEnabled,
+                reminderPushEnabled: res.reminderPushEnabled,
+                reminderPushMode:
+                  res.reminderPushMode === "selected" ? "selected" : "all",
+                reminderPushChannelIds: Array.isArray(
+                  res.reminderPushChannelIds
+                )
+                  ? res.reminderPushChannelIds
+                  : [],
+              }
+            : prev
+        );
+      } catch (err) {
+        setUser((prev) =>
+          prev
+            ? {
+                ...prev,
+                reminderSoundEnabled: prevSound,
+                reminderPushEnabled: prevPush,
+                reminderPushMode: prevMode,
+                reminderPushChannelIds: prevIds,
+              }
+            : prev
+        );
+        throw err;
+      }
+    },
+    [
+      user?.reminderPushChannelIds,
+      user?.reminderPushEnabled,
+      user?.reminderPushMode,
+      user?.reminderSoundEnabled,
+    ]
+  );
+
   const updateAutoLock = useCallback(
     async (enabled: boolean, minutes: number, currentPassword?: string) => {
       const res = await securePost<{
@@ -599,6 +684,7 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
       const res = await securePost<{
         updated: boolean;
         pushChannels: PublicPushChannel[];
+        reminderPushChannelIds?: string[];
       }>("/api/auth/update-settings", {
         action: "delete-push-channel",
         currentPassword: params.currentPassword,
@@ -611,6 +697,11 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
               ...prev,
               hasPushKey: res.pushChannels.length > 0,
               pushChannels: res.pushChannels,
+              reminderPushChannelIds: Array.isArray(res.reminderPushChannelIds)
+                ? res.reminderPushChannelIds
+                : prev.reminderPushChannelIds.filter(
+                    (id) => id !== params.channelId
+                  ),
             }
           : prev
       );
@@ -742,6 +833,7 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
         retryServerLock,
         updateAutoLock,
         updateLocale,
+        updateReminderPrefs,
         upsertPushChannel,
         deletePushChannel,
         setDefaultPushChannel,

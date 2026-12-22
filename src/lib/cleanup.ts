@@ -586,16 +586,19 @@ export async function cleanupExpiredRecords(
                   AND (r2.expires_at IS NULL OR r2.expires_at > now())
                   AND u2.is_active = true
                   AND u2.deleting_at IS NULL
+                  AND u2.reminder_push_enabled = true
                 ORDER BY r2.advance_trigger_at ASC
                 LIMIT 20
                 FOR UPDATE OF r2 SKIP LOCKED
               )
               AND u.id = r.user_id
-              RETURNING r.id, r.push_title_enc, u.pushdeer_key_enc
+              RETURNING r.id, r.push_title_enc, u.pushdeer_key_enc, u.reminder_push_mode, u.reminder_push_channel_ids
             `) as Array<{
               id: string;
               push_title_enc: string | null;
               pushdeer_key_enc: string;
+              reminder_push_mode: string | null;
+              reminder_push_channel_ids: string[] | null;
             }>)
           : ((await neonSql`
               UPDATE reminders r
@@ -610,16 +613,19 @@ export async function cleanupExpiredRecords(
                   AND (r2.expires_at IS NULL OR r2.expires_at > now())
                   AND u2.is_active = true
                   AND u2.deleting_at IS NULL
+                  AND u2.reminder_push_enabled = true
                 ORDER BY r2.next_trigger_at ASC
                 LIMIT 20
                 FOR UPDATE OF r2 SKIP LOCKED
               )
               AND u.id = r.user_id
-              RETURNING r.id, r.push_title_enc, u.pushdeer_key_enc
+              RETURNING r.id, r.push_title_enc, u.pushdeer_key_enc, u.reminder_push_mode, u.reminder_push_channel_ids
             `) as Array<{
               id: string;
               push_title_enc: string | null;
               pushdeer_key_enc: string;
+              reminder_push_mode: string | null;
+              reminder_push_channel_ids: string[] | null;
             }>);
 
       for (const row of claimedRows) {
@@ -647,6 +653,10 @@ export async function cleanupExpiredRecords(
             advanceLabel: meta.advanceLabel,
             repeatLabel: meta.repeatLabel,
             eventTimeText: meta.eventTimeText ?? undefined,
+            mode: row.reminder_push_mode === "selected" ? "selected" : "all",
+            selectedChannelIds: Array.isArray(row.reminder_push_channel_ids)
+              ? row.reminder_push_channel_ids
+              : [],
           });
           if (res.ok) {
             remindersPushed++;

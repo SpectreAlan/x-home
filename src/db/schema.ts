@@ -45,6 +45,23 @@ export const users = pgTable("users", {
   locale: text("locale", { enum: ["zh", "en"] })
     .default("zh")
     .notNull(),
+  /** 事件提醒到期/提前提醒时是否播放网页响铃（默认开启） */
+  reminderSoundEnabled: boolean("reminder_sound_enabled")
+    .default(true)
+    .notNull(),
+  /** 事件提醒到期/提前提醒时是否推送 PushDeer / Bark / ntfy / Telegram 等手机消息（默认开启） */
+  reminderPushEnabled: boolean("reminder_push_enabled")
+    .default(true)
+    .notNull(),
+  /** 事件提醒推送范围：all=全部已绑定通道同时推送（默认），selected=仅推送指定通道 */
+  reminderPushMode: text("reminder_push_mode", { enum: ["all", "selected"] })
+    .default("all")
+    .notNull(),
+  /** reminder_push_mode='selected' 时指定的推送渠道 ID 列表 */
+  reminderPushChannelIds: jsonb("reminder_push_channel_ids")
+    .$type<string[]>()
+    .default([])
+    .notNull(),
   isActive: boolean("is_active").default(true).notNull(),
   deletingAt: timestamp("deleting_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true })

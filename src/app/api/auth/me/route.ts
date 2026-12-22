@@ -44,6 +44,13 @@ export const POST = withEncryptedApi(
         autoLockEnabled: user.autoLockEnabled,
         autoLockMinutes: user.autoLockMinutes,
         locale: normalizeLocale(user.locale),
+        reminderSoundEnabled: user.reminderSoundEnabled,
+        reminderPushEnabled: user.reminderPushEnabled,
+        reminderPushMode:
+          user.reminderPushMode === "selected" ? "selected" : "all",
+        reminderPushChannelIds: Array.isArray(user.reminderPushChannelIds)
+          ? user.reminderPushChannelIds
+          : [],
         // Per-session lock status from authoritative sessions table
         isLocked: session!.isLocked,
         lockFailedAttempts: session!.lockFailedAttempts,

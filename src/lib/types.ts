@@ -159,6 +159,8 @@ export interface EncryptedReminderDto extends EncryptedRecordDto {
   completedAt: string | null;
 }
 
+export type ReminderPushMode = "all" | "selected";
+
 export interface UserProfile {
   id: string;
   username: string;
@@ -170,6 +172,10 @@ export interface UserProfile {
   autoLockEnabled: boolean;
   autoLockMinutes: number;
   locale: Locale;
+  reminderSoundEnabled: boolean;
+  reminderPushEnabled: boolean;
+  reminderPushMode: ReminderPushMode;
+  reminderPushChannelIds: string[];
   isLocked: boolean;
   lockFailedAttempts: number;
   createdAt: string;

@@ -33,6 +33,7 @@ import { useToast } from "@/components/providers/ToastProvider";
 import { useVaultData } from "@/components/providers/VaultDataProvider";
 import { useVault } from "@/components/providers/VaultProvider";
 import { IosModal } from "@/components/ui/IosModal";
+import { copyTextToClipboard } from "@/lib/clipboard";
 import { IosSwitch } from "@/components/ui/IosSwitch";
 import { TtlBadge, TtlSelector } from "@/components/ui/TtlSelector";
 import { toIntlLocale, type Locale, type TranslationKey } from "@/lib/i18n";
@@ -825,11 +826,17 @@ function NotesContent() {
                     <div className="flex items-center gap-1">
                       <button
                         type="button"
-                        onClick={async () => {
-                          await navigator.clipboard.writeText(
-                            note.data.content
+                        onClick={async (e) => {
+                          const ok = await copyTextToClipboard(
+                            note.data.content,
+                            e.currentTarget
                           );
-                          showToast(t("notes.copiedContentToast"), "success");
+                          showToast(
+                            ok
+                              ? t("notes.copiedContentToast")
+                              : t("common.copyFailed"),
+                            ok ? "success" : "error"
+                          );
                         }}
                         className="rounded-lg p-1.5 text-[var(--ios-subtext)] transition hover:bg-zinc-500/12 hover:text-[var(--ios-text)]"
                         title={t("notes.copyContentTitle")}

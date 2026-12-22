@@ -11,7 +11,15 @@ configure({ useWebWorkers: false });
 
 export const ARCHIVE_PASSWORD_LENGTH = 12;
 export const MIN_ARCHIVE_PASSWORD_LENGTH = 12;
-export const OPAQUE_ZIP_ENTRY_NAME = "payload.bin";
+/**
+ * 匿名化后的 ZIP 内部条目名：
+ * 选用 `.dat` 而非 `.bin`，避免 macOS 归档实用工具将 `.bin` 误识别为 MacBinary 二次压缩包而报「无法解压缩」。
+ */
+export const OPAQUE_ZIP_ENTRY_NAME = "payload.dat";
+export const LEGACY_OPAQUE_ZIP_ENTRY_NAMES = new Set([
+  OPAQUE_ZIP_ENTRY_NAME,
+  "payload.bin",
+]);
 
 const ALPHANUMERIC_ALPHABET =
   "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
@@ -42,7 +50,7 @@ export function generateArchivePassword(
 /**
  * 在浏览器端将原始文件压缩并加密为标准 WinZip AES-256（strength=3）.zip Blob：
  * - 强制要求 ≥12 位随机密码；
- * - ZIP 内部文件名固定匿名化为 `payload.bin`，避免在 Cloudflare R2 的 ZIP 中央目录明文泄露真实文件名。
+ * - ZIP 内部文件名固定匿名化为 `payload.dat`，避免在 Cloudflare R2 的 ZIP 中央目录明文泄露真实文件名，且避免 macOS 误将 `.bin` 识别为 MacBinary 归档。
  */
 export async function compressAndEncryptFile(
   file: File,

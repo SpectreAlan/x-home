@@ -33,6 +33,7 @@ import {
   type PushFieldKey,
 } from "@/components/ui/PushChannelFields";
 import { XHomeLogo } from "@/components/ui/XHomeLogo";
+import { copyTextToClipboard } from "@/lib/clipboard";
 import { ClientApiError, securePost } from "@/lib/api-client";
 import { useFieldErrors } from "@/lib/use-field-errors";
 import {
@@ -778,19 +779,21 @@ export default function RegisterPage() {
                       </div>
                       <button
                         type="button"
-                        onClick={async () => {
+                        onClick={async (e) => {
                           const randKey = generateArchivePassword(16);
                           setVaultKey(randKey);
                           setConfirmVaultKey(randKey);
                           setShowVaultKey(true);
-                          await navigator.clipboard
-                            .writeText(randKey)
-                            .then(() =>
-                              showToast(t("register.randKeyCopied"), "success")
-                            )
-                            .catch(() =>
-                              showToast(t("register.randKeyGenerated"), "info")
-                            );
+                          const copied = await copyTextToClipboard(
+                            randKey,
+                            e.currentTarget
+                          );
+                          showToast(
+                            copied
+                              ? t("register.randKeyCopied")
+                              : t("register.randKeyGenerated"),
+                            copied ? "success" : "info"
+                          );
                         }}
                         className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-[#FF9500]/18 py-2 text-xs font-semibold text-[#A85600] transition hover:bg-[#FF9500]/26 dark:text-[#FFB340]"
                       >
@@ -826,18 +829,17 @@ export default function RegisterPage() {
                               <button
                                 type="button"
                                 aria-label={t("register.copyVk")}
-                                onClick={async () => {
-                                  await navigator.clipboard
-                                    .writeText(vaultKey)
-                                    .then(() =>
-                                      showToast(
-                                        t("register.vkCopied"),
-                                        "success"
-                                      )
-                                    )
-                                    .catch(() =>
-                                      showToast(t("common.copyFailed"), "error")
-                                    );
+                                onClick={async (e) => {
+                                  const copied = await copyTextToClipboard(
+                                    vaultKey,
+                                    e.currentTarget
+                                  );
+                                  showToast(
+                                    copied
+                                      ? t("register.vkCopied")
+                                      : t("common.copyFailed"),
+                                    copied ? "success" : "error"
+                                  );
                                 }}
                                 className="rounded-lg p-1.5 text-[var(--ios-subtext)] transition hover:bg-zinc-500/12"
                               >

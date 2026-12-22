@@ -13,6 +13,7 @@ import {
   Smartphone,
 } from "lucide-react";
 import { useI18n } from "@/components/providers/I18nProvider";
+import { copyTextToClipboard } from "@/lib/clipboard";
 import { translate, type Locale, type TranslationKey } from "@/lib/i18n";
 import {
   PUSH_CHANNEL_TYPES,
@@ -520,23 +521,16 @@ export function PushChannelFields({
               </label>
               <button
                 type="button"
-                onClick={async () => {
+                onClick={async (e) => {
                   const topic = generateRandomNtfyTopic();
                   update({ ntfyTopic: topic });
-                  await navigator.clipboard
-                    .writeText(topic)
-                    .then(() =>
-                      onNotify?.(
-                        t("push.ntfyRandomTopicCopied", { topic }),
-                        "success"
-                      )
-                    )
-                    .catch(() =>
-                      onNotify?.(
-                        t("push.ntfyRandomTopicGenerated", { topic }),
-                        "info"
-                      )
-                    );
+                  const ok = await copyTextToClipboard(topic, e.currentTarget);
+                  onNotify?.(
+                    ok
+                      ? t("push.ntfyRandomTopicCopied", { topic })
+                      : t("push.ntfyRandomTopicGenerated", { topic }),
+                    ok ? "success" : "info"
+                  );
                 }}
                 className="inline-flex items-center gap-1 rounded-lg bg-[#34C759]/12 px-2 py-0.5 text-[11px] font-semibold text-[#248A3D] transition hover:bg-[#34C759]/20 dark:text-[#30D158]"
               >

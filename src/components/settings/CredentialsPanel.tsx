@@ -11,6 +11,7 @@ import {
   validateAccountPassword,
 } from "@/lib/auth-validation";
 import { generateArchivePassword } from "@/lib/crypto/file-crypto";
+import { copyTextToClipboard } from "@/lib/clipboard";
 import { useFieldErrors } from "@/lib/use-field-errors";
 
 type CredentialSubTab = "password" | "vault-key";
@@ -367,19 +368,21 @@ export function CredentialsPanel() {
                     </label>
                     <button
                       type="button"
-                      onClick={async () => {
+                      onClick={async (e) => {
                         const randKey = generateArchivePassword(16);
                         setNewVaultKey(randKey);
                         setConfirmNewVaultKey(randKey);
                         setShowNewVk(true);
-                        await navigator.clipboard
-                          .writeText(randKey)
-                          .then(() =>
-                            showToast(t("settings.vkRandCopied"), "success")
-                          )
-                          .catch(() =>
-                            showToast(t("settings.vkRandGenerated"), "info")
-                          );
+                        const ok = await copyTextToClipboard(
+                          randKey,
+                          e.currentTarget
+                        );
+                        showToast(
+                          ok
+                            ? t("settings.vkRandCopied")
+                            : t("settings.vkRandGenerated"),
+                          ok ? "success" : "info"
+                        );
                       }}
                       className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-[var(--ios-tint)]/10 px-2 py-0.5 text-[11px] font-semibold text-[var(--ios-tint)] transition hover:bg-[var(--ios-tint)]/18"
                     >

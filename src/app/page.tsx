@@ -29,6 +29,7 @@ import { useVault } from "@/components/providers/VaultProvider";
 import { TotpCodeDisplay } from "@/components/ui/TotpCodeDisplay";
 import { TtlBadge } from "@/components/ui/TtlSelector";
 import { XHomeLogo, XHomeWordmark } from "@/components/ui/XHomeLogo";
+import { copyTextToClipboard } from "@/lib/clipboard";
 import {
   HomeCalendarWidget,
   HomeTodayRemindersWidget,
@@ -118,10 +119,10 @@ export default function HomePage() {
   );
 
   const copyText = async (text: string, label: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
+    const ok = await copyTextToClipboard(text);
+    if (ok) {
       showToast(t("common.copiedItem", { label }), "success");
-    } catch {
+    } else {
       showToast(t("common.copyFailed"), "error");
     }
   };

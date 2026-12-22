@@ -29,6 +29,7 @@ import { IosSwitch } from "@/components/ui/IosSwitch";
 import { TotpCodeDisplay } from "@/components/ui/TotpCodeDisplay";
 import { TotpQrImportBox } from "@/components/ui/TotpQrImportBox";
 import { TtlBadge, TtlSelector } from "@/components/ui/TtlSelector";
+import { copyTextToClipboard } from "@/lib/clipboard";
 import {
   normalizeBase32Secret,
   type ParsedOtpAuth,
@@ -339,10 +340,10 @@ export default function BookmarksPage() {
   };
 
   const copySecret = async (text: string, label: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
+    const ok = await copyTextToClipboard(text);
+    if (ok) {
       showToast(t("common.copiedItem", { label }), "success");
-    } catch {
+    } else {
       showToast(t("common.copyFailed"), "error");
     }
   };

@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import {
   Archive,
+  Check,
   Copy,
   Download,
   Eye,
@@ -28,9 +29,10 @@ import { useVault } from "@/components/providers/VaultProvider";
 import { IosModal } from "@/components/ui/IosModal";
 import { IosSwitch } from "@/components/ui/IosSwitch";
 import { TtlBadge, TtlSelector } from "@/components/ui/TtlSelector";
+import { copyTextToClipboard } from "@/lib/clipboard";
 import {
   ARCHIVE_PASSWORD_LENGTH,
-  OPAQUE_ZIP_ENTRY_NAME,
+  LEGACY_OPAQUE_ZIP_ENTRY_NAMES,
   generateArchivePassword,
 } from "@/lib/crypto/file-crypto";
 import { computeExpiresAt, type TtlPreset } from "@/lib/ttl";
@@ -87,6 +89,9 @@ export default function FilesPage() {
   );
   const [downloadPwd, setDownloadPwd] = useState("");
   const [showDownloadPwd, setShowDownloadPwd] = useState(false);
+  const [copiedPwdTarget, setCopiedPwdTarget] = useState<
+    "upload" | "download" | null
+  >(null);
   const [downloading, setDownloading] = useState(false);
   const [dlStage, setDlStage] = useState("");
   const [dlPct, setDlPct] = useState(0);
@@ -118,11 +123,19 @@ export default function FilesPage() {
     setUploadOpen(true);
   };
 
-  const copyArchivePassword = async (pwd: string) => {
-    try {
-      await navigator.clipboard.writeText(pwd);
+  const copyArchivePassword = async (
+    pwd: string,
+    target: "upload" | "download",
+    anchorEl?: HTMLElement | null
+  ) => {
+    const ok = await copyTextToClipboard(pwd, anchorEl);
+    if (ok) {
+      setCopiedPwdTarget(target);
+      window.setTimeout(() => {
+        setCopiedPwdTarget((prev) => (prev === target ? null : prev));
+      }, 1800);
       showToast(t("files.copiedArchivePwd"), "success");
-    } catch {
+    } else {
       showToast(t("common.copyFailed"), "error");
     }
   };
@@ -312,7 +325,7 @@ export default function FilesPage() {
         },
       });
       const outFilename =
-        res.filename && res.filename !== OPAQUE_ZIP_ENTRY_NAME
+        res.filename && !LEGACY_OPAQUE_ZIP_ENTRY_NAMES.has(res.filename)
           ? res.filename
           : downloadingFile.data.originalName;
       triggerBrowserDownload(res.blob, outFilename);
@@ -629,7 +642,7 @@ export default function FilesPage() {
                 type={showUploadPwd ? "text" : "password"}
                 readOnly
                 value={archivePassword}
-                className="ios-input flex-1 rounded-xl px-3.5 py-2 font-mono text-sm tracking-wider"
+                className="ios-input min-w-0 flex-1 rounded-xl px-3.5 py-2 font-mono text-sm tracking-wider"
               />
               <button
                 type="button"
@@ -639,7 +652,7 @@ export default function FilesPage() {
                     : t("files.showArchivePwd")
                 }
                 onClick={() => setShowUploadPwd((s) => !s)}
-                className="rounded-xl bg-zinc-500/12 p-2 text-[var(--ios-subtext)] transition hover:bg-zinc-500/20"
+                className="shrink-0 cursor-pointer rounded-xl bg-zinc-500/12 p-2 text-[var(--ios-subtext)] transition hover:bg-zinc-500/20"
               >
                 {showUploadPwd ? (
                   <EyeOff className="h-4 w-4" />
@@ -650,10 +663,20 @@ export default function FilesPage() {
               <button
                 type="button"
                 aria-label={t("files.copyArchivePwd")}
-                onClick={() => void copyArchivePassword(archivePassword)}
-                className="rounded-xl bg-zinc-500/12 p-2 text-[var(--ios-subtext)] transition hover:bg-zinc-500/20"
+                onClick={(e) =>
+                  void copyArchivePassword(
+                    archivePassword,
+                    "upload",
+                    e.currentTarget
+                  )
+                }
+                className="shrink-0 cursor-pointer rounded-xl bg-zinc-500/12 p-2 text-[var(--ios-subtext)] transition hover:bg-zinc-500/20"
               >
-                <Copy className="h-4 w-4" />
+                {copiedPwdTarget === "upload" ? (
+                  <Check className="h-4 w-4 text-[#34C759]" />
+                ) : (
+                  <Copy className="h-4 w-4" />
+                )}
               </button>
             </div>
             <p className="text-[11px] leading-relaxed text-[var(--ios-subtext)]">
@@ -817,7 +840,7 @@ export default function FilesPage() {
                   type={showDownloadPwd ? "text" : "password"}
                   readOnly
                   value={downloadingFile.data.archivePassword}
-                  className="ios-input flex-1 rounded-xl px-3.5 py-2 font-mono text-sm tracking-wider"
+                  className="ios-input min-w-0 flex-1 rounded-xl px-3.5 py-2 font-mono text-sm tracking-wider"
                 />
                 <button
                   type="button"
@@ -827,7 +850,7 @@ export default function FilesPage() {
                       : t("bookmarks.showPassword")
                   }
                   onClick={() => setShowDownloadPwd((s) => !s)}
-                  className="rounded-xl bg-zinc-500/12 p-2 text-[var(--ios-subtext)] hover:bg-zinc-500/20"
+                  className="shrink-0 cursor-pointer rounded-xl bg-zinc-500/12 p-2 text-[var(--ios-subtext)] transition hover:bg-zinc-500/20"
                 >
                   {showDownloadPwd ? (
                     <EyeOff className="h-4 w-4" />
@@ -838,14 +861,20 @@ export default function FilesPage() {
                 <button
                   type="button"
                   aria-label={t("files.copy12PwdAria")}
-                  onClick={() =>
+                  onClick={(e) =>
                     void copyArchivePassword(
-                      downloadingFile.data.archivePassword!
+                      downloadingFile.data.archivePassword!,
+                      "download",
+                      e.currentTarget
                     )
                   }
-                  className="rounded-xl bg-zinc-500/12 p-2 text-[var(--ios-subtext)] hover:bg-zinc-500/20"
+                  className="shrink-0 cursor-pointer rounded-xl bg-zinc-500/12 p-2 text-[var(--ios-subtext)] transition hover:bg-zinc-500/20"
                 >
-                  <Copy className="h-4 w-4" />
+                  {copiedPwdTarget === "download" ? (
+                    <Check className="h-4 w-4 text-[#34C759]" />
+                  ) : (
+                    <Copy className="h-4 w-4" />
+                  )}
                 </button>
               </div>
             </div>
@@ -904,6 +933,12 @@ export default function FilesPage() {
           >
             {t("files.downloadRawZipBtn")}
           </button>
+
+          <p className="px-1 text-[11px] leading-relaxed text-[var(--ios-subtext)]">
+            {t("files.rawZipPayloadHint", {
+              name: downloadingFile?.data.originalName || "",
+            })}
+          </p>
         </form>
       </IosModal>
     </AppShell>

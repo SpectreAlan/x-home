@@ -4,6 +4,7 @@ import React, { useEffect, useState } from "react";
 import { Check, Copy, ShieldCheck } from "lucide-react";
 import { useI18n } from "@/components/providers/I18nProvider";
 import { useToast } from "@/components/providers/ToastProvider";
+import { copyTextToClipboard } from "@/lib/clipboard";
 import {
   generateTotpCode,
   type GeneratedTotp,
@@ -153,11 +154,11 @@ export function TotpCodeDisplay({
   const { totp, error } = useLiveTotp(config);
   const [copied, setCopied] = useState(false);
 
-  const handleCopy = async (e?: React.MouseEvent) => {
+  const handleCopy = async (e?: React.MouseEvent<HTMLElement>) => {
     e?.stopPropagation();
     if (!totp?.code) return;
-    try {
-      await navigator.clipboard.writeText(totp.code);
+    const ok = await copyTextToClipboard(totp.code, e?.currentTarget);
+    if (ok) {
       setCopied(true);
       showToast(
         label
@@ -166,7 +167,7 @@ export function TotpCodeDisplay({
         "success"
       );
       window.setTimeout(() => setCopied(false), 1600);
-    } catch {
+    } else {
       showToast(t("common.copyFailed"), "error");
     }
   };

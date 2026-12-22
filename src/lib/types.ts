@@ -78,7 +78,7 @@ export interface FilePayload {
   encryptionMode: "aes256-zip";
   /** Auto-generated 12-char alphanumeric ZIP password (stored ONLY inside DEK-encrypted payload) */
   archivePassword?: string;
-  /** True when ZIP internal entry name is obfuscated as `payload.bin` */
+  /** True when ZIP internal entry name is obfuscated as `payload.dat` (or legacy `payload.bin`) */
   opaqueEntryName?: boolean;
 }
 

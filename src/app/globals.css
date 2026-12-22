@@ -104,56 +104,72 @@ body {
 @keyframes ios-input-error-breathe {
   0%,
   100% {
-    border-color: rgba(255, 59, 48, 0.72);
-    box-shadow: 0 0 0 2px rgba(255, 59, 48, 0.12);
+    border-color: rgba(255, 59, 48, 0.44);
+    box-shadow:
+      0 0 0 2.5px rgba(255, 59, 48, 0.11),
+      0 2px 10px rgba(255, 105, 97, 0.08);
   }
   50% {
-    border-color: rgba(255, 59, 48, 0.96);
+    border-color: rgba(255, 59, 48, 0);
     box-shadow:
-      0 0 0 4px rgba(255, 59, 48, 0.22),
-      0 2px 10px rgba(255, 59, 48, 0.12);
+      0 0 0 0 rgba(255, 59, 48, 0),
+      0 0 0 rgba(255, 105, 97, 0);
   }
 }
 
 @keyframes ios-input-error-breathe-dark {
   0%,
   100% {
-    border-color: rgba(255, 69, 58, 0.68);
-    box-shadow: 0 0 0 2px rgba(255, 69, 58, 0.16);
+    border-color: rgba(255, 69, 58, 0.48);
+    box-shadow:
+      0 0 0 2.5px rgba(255, 69, 58, 0.14),
+      0 2px 12px rgba(255, 105, 97, 0.1);
   }
   50% {
-    border-color: rgba(255, 69, 58, 0.98);
+    border-color: rgba(255, 69, 58, 0);
     box-shadow:
-      0 0 0 4.5px rgba(255, 69, 58, 0.28),
-      0 2px 12px rgba(255, 69, 58, 0.18);
+      0 0 0 0 rgba(255, 69, 58, 0),
+      0 0 0 rgba(255, 105, 97, 0);
   }
 }
 
 .ios-input-error {
-  border-color: rgba(255, 59, 48, 0.45) !important;
-  background-color: rgba(255, 59, 48, 0.065) !important;
+  border-color: rgba(255, 59, 48, 0.44);
+  background-image: linear-gradient(
+    135deg,
+    rgba(255, 59, 48, 0.055) 0%,
+    rgba(255, 105, 97, 0.02) 55%,
+    rgba(255, 59, 48, 0) 100%
+  );
   animation:
-    ios-input-error-shake 0.36s cubic-bezier(0.36, 0.07, 0.19, 0.97) 1,
-    ios-input-error-breathe 1.8s cubic-bezier(0.4, 0, 0.6, 1) 0.36s infinite;
+    ios-input-error-shake 0.34s cubic-bezier(0.36, 0.07, 0.19, 0.97) 1,
+    ios-input-error-breathe 2.2s ease-in-out 0.34s infinite;
 }
 
 .dark .ios-input-error {
-  border-color: rgba(255, 69, 58, 0.88) !important;
-  background-color: rgba(255, 69, 58, 0.12) !important;
+  border-color: rgba(255, 69, 58, 0.48);
+  background-image: linear-gradient(
+    135deg,
+    rgba(255, 69, 58, 0.095) 0%,
+    rgba(255, 105, 97, 0.035) 55%,
+    rgba(255, 69, 58, 0) 100%
+  );
   animation:
-    ios-input-error-shake 0.36s cubic-bezier(0.36, 0.07, 0.19, 0.97) 1,
-    ios-input-error-breathe-dark 1.8s cubic-bezier(0.4, 0, 0.6, 1) 0.36s infinite;
+    ios-input-error-shake 0.34s cubic-bezier(0.36, 0.07, 0.19, 0.97) 1,
+    ios-input-error-breathe-dark 2.2s ease-in-out 0.34s infinite;
 }
 
 .ios-input-error:focus {
   animation: none;
-  border-color: var(--ios-tint) !important;
-  background-color: var(--ios-surface) !important;
+  background-image: none;
+  border-color: var(--ios-tint);
+  background-color: var(--ios-surface);
   box-shadow: 0 0 0 3px rgba(0, 122, 255, 0.16);
 }
 
 .dark .ios-input-error:focus {
-  background-color: #2c2c2e !important;
+  background-image: none;
+  background-color: #2c2c2e;
   box-shadow: 0 0 0 3px rgba(10, 132, 255, 0.25);
 }
 

@@ -451,9 +451,23 @@ const telegramAdapter: PushProviderAdapter<TelegramConfig> = {
  * 5. Email 适配器（Resend HTTP API）
  * 使用零依赖原生 fetch 调用 `https://api.resend.com/emails`，
  * 严格校验 HTTP 2xx 且返回 JSON 包含有效邮件 `id`。
+ * 为防止在 Resend 后台邮件列表或邮件头日志中直接暴露验证码，自动从邮件主题中剥离 otpCode。
  */
-function buildEmailHtml(message: PushMessage): string {
-  const safeTitle = escapeHtml(message.title);
+function sanitizeEmailSubject(message: PushMessage): string {
+  let subject = message.title.trim();
+  const code = message.otpCode?.trim();
+  if (code) {
+    const escapedCode = code.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    subject = subject
+      .replace(new RegExp(`[：:\\-\\s]*${escapedCode}`, "g"), "")
+      .replace(/[：:\-\s]+$/g, "")
+      .trim();
+  }
+  return subject || "xHome 安全验证通知";
+}
+
+function buildEmailHtml(message: PushMessage, displayTitle: string): string {
+  const safeTitle = escapeHtml(displayTitle);
   const plainLines = getPlainBody(message)
     .split(/\r?\n/)
     .map((line) => line.trim())
@@ -521,6 +535,7 @@ const emailAdapter: PushProviderAdapter<EmailConfig> = {
       };
     }
 
+    const emailSubject = sanitizeEmailSubject(message);
     const fetchImpl = opts?.fetchImpl ?? fetch;
     try {
       const response = await fetchImpl(apiUrl, {
@@ -532,9 +547,9 @@ const emailAdapter: PushProviderAdapter<EmailConfig> = {
         body: JSON.stringify({
           from,
           to: [recipient],
-          subject: message.title,
+          subject: emailSubject,
           text: getPlainBody(message),
-          html: buildEmailHtml(message),
+          html: buildEmailHtml(message, emailSubject),
         }),
         cache: "no-store",
         redirect: "error",

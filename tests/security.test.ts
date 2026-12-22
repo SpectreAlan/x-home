@@ -2608,7 +2608,9 @@ async function testEmailChannelRandomUsernameAndQuotaConfig() {
   // 4. Resend HTTP API adapter via mocked fetch
   let capturedUrl = "";
   let capturedAuth = "";
-  const captured: { body?: { to?: string[]; from?: string; html?: string } } = {};
+  const captured: {
+    body?: { to?: string[]; from?: string; subject?: string; html?: string };
+  } = {};
   const mockResendFetch: typeof fetch = async (input, init) => {
     capturedUrl = String(input);
     const headers = init?.headers as Record<string, string> | undefined;
@@ -2641,6 +2643,12 @@ async function testEmailChannelRandomUsernameAndQuotaConfig() {
   assert.equal(capturedAuth, "Bearer re_test_key_999");
   assert.deepEqual(captured.body?.to, ["alice.wonder@example.com"]);
   assert.equal(captured.body?.from, "xHome <noreply@example.com>");
+  assert.equal(captured.body?.subject, "xHome 登录验证码");
+  assert.equal(
+    String(captured.body?.subject || "").includes("849201"),
+    false,
+    "Email subject must NEVER expose the OTP code in Resend dashboard logs"
+  );
   assert.ok(String(captured.body?.html || "").includes("849201"));
 
   // 5. Resend HTTP error & missing-id responses MUST fail closed

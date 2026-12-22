@@ -12,13 +12,16 @@ import {
   Users,
 } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
+import { useI18n } from "@/components/providers/I18nProvider";
 import { useToast } from "@/components/providers/ToastProvider";
 import { useVaultData } from "@/components/providers/VaultDataProvider";
 import { useVault } from "@/components/providers/VaultProvider";
 import { IosModal } from "@/components/ui/IosModal";
 import { IosSwitch } from "@/components/ui/IosSwitch";
 import { securePost } from "@/lib/api-client";
+import { toIntlLocale } from "@/lib/i18n";
 import type { AdminUserSummary } from "@/lib/types";
+import { useFieldErrors } from "@/lib/use-field-errors";
 import { formatFileSize } from "@/lib/vault-service";
 
 const DEFAULT_QUOTA_BYTES = 200 * 1024 * 1024;
@@ -33,6 +36,7 @@ export default function AdminPage() {
     refreshAdminOverview,
   } = useVaultData();
   const { showToast } = useToast();
+  const { locale, t } = useI18n();
 
   const loading = !adminLoaded;
   const registrationEnabled = adminOverview.registrationEnabled;
@@ -45,25 +49,30 @@ export default function AdminPage() {
   );
   const [confirmUsername, setConfirmUsername] = useState("");
   const [deletingUser, setDeletingUser] = useState(false);
+  const { markInvalid, clearFieldError, fieldErrorClass } =
+    useFieldErrors<"confirmUsername">();
 
   const handleManualRefresh = useCallback(async () => {
     try {
       await refreshAdminOverview({ force: true });
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "加载管理面板失败", "error");
+      showToast(
+        err instanceof Error ? err.message : t("admin.loadFailed"),
+        "error"
+      );
     }
-  }, [refreshAdminOverview, showToast]);
+  }, [refreshAdminOverview, showToast, t]);
 
   useEffect(() => {
     if (isUnlocked && user?.role === "admin") {
       refreshAdminOverview({ silent: true }).catch((err) => {
         showToast(
-          err instanceof Error ? err.message : "加载管理面板失败",
+          err instanceof Error ? err.message : t("admin.loadFailed"),
           "error"
         );
       });
     }
-  }, [isUnlocked, user?.role, refreshAdminOverview, showToast]);
+  }, [isUnlocked, user?.role, refreshAdminOverview, showToast, t]);
 
   const handleToggleRegistration = async (next: boolean) => {
     setTogglingReg(true);
@@ -73,9 +82,15 @@ export default function AdminPage() {
         enabled: next,
       });
       setAdminOverview((prev) => ({ ...prev, registrationEnabled: next }));
-      showToast(next ? "已开启新用户注册通道" : "已关闭新用户注册通道", "success");
+      showToast(
+        next ? t("admin.regOpenedToast") : t("admin.regClosedToast"),
+        "success"
+      );
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "操作失败", "error");
+      showToast(
+        err instanceof Error ? err.message : t("common.operationFailed"),
+        "error"
+      );
     } finally {
       setTogglingReg(false);
     }
@@ -96,12 +111,15 @@ export default function AdminPage() {
       }));
       showToast(
         !target.isActive
-          ? `已恢复用户 ${target.username}`
-          : `已停用用户 ${target.username}`,
+          ? t("admin.userEnabledToast", { username: target.username })
+          : t("admin.userDisabledToast", { username: target.username }),
         "info"
       );
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "操作失败", "error");
+      showToast(
+        err instanceof Error ? err.message : t("common.operationFailed"),
+        "error"
+      );
     }
   };
 
@@ -109,9 +127,11 @@ export default function AdminPage() {
     e.preventDefault();
     if (!deleteTarget) return;
     if (confirmUsername.trim() !== deleteTarget.username) {
-      showToast("输入的用户名不匹配", "error");
+      markInvalid("confirmUsername");
+      showToast(t("admin.usernameMismatch"), "error");
       return;
     }
+    clearFieldError("confirmUsername");
     setDeletingUser(true);
     try {
       const res = await securePost<{ purgedFiles: number }>("/api/admin", {
@@ -123,13 +143,19 @@ export default function AdminPage() {
         users: prev.users.filter((u) => u.id !== deleteTarget.id),
       }));
       showToast(
-        `已删除账号 ${deleteTarget.username}，并同步清理 ${res.purgedFiles} 个 GitHub 文件与全部资料`,
+        t("admin.deletedUserToast", {
+          username: deleteTarget.username,
+          files: res.purgedFiles,
+        }),
         "success"
       );
       setDeleteTarget(null);
       setConfirmUsername("");
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "删除失败", "error");
+      showToast(
+        err instanceof Error ? err.message : t("common.deleteFailed"),
+        "error"
+      );
     } finally {
       setDeletingUser(false);
     }
@@ -140,7 +166,7 @@ export default function AdminPage() {
       <AppShell>
         <div className="ios-card rounded-[24px] p-10 text-center">
           <p className="text-sm font-semibold text-[#FF3B30]">
-            仅管理员账户（xHome）可访问此页面
+            {t("admin.onlyAdmin")}
           </p>
         </div>
       </AppShell>
@@ -162,6 +188,8 @@ export default function AdminPage() {
     0
   );
 
+  const intlLocale = toIntlLocale(locale);
+
   return (
     <AppShell>
       <div className="space-y-6">
@@ -169,10 +197,10 @@ export default function AdminPage() {
           <div className="min-w-0">
             <h1 className="flex items-center gap-2 text-2xl font-bold tracking-tight sm:text-3xl">
               <Shield className="h-6 w-6 shrink-0 text-[#FF3B30]" />
-              管理员控制台
+              {t("admin.title")}
             </h1>
             <p className="mt-0.5 text-xs text-[var(--ios-subtext)]">
-              严格零知识模式 · 仅管理系统开关、账号启停/级联删号与配额统计
+              {t("admin.subtitle")}
             </p>
           </div>
           <button
@@ -180,9 +208,11 @@ export default function AdminPage() {
             onClick={handleManualRefresh}
             disabled={adminRefreshing}
             className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-zinc-500/12 transition hover:bg-zinc-500/20"
-            title="刷新"
+            title={t("common.refresh")}
           >
-            <RefreshCw className={`h-4 w-4 ${adminRefreshing ? "animate-spin" : ""}`} />
+            <RefreshCw
+              className={`h-4 w-4 ${adminRefreshing ? "animate-spin" : ""}`}
+            />
           </button>
         </header>
 
@@ -193,10 +223,10 @@ export default function AdminPage() {
           </div>
           <div className="min-w-0 space-y-1">
             <h2 className="text-sm font-bold text-[#1D7332] dark:text-[#30D158]">
-              严格零知识加密隔离已启用
+              {t("admin.zkNoticeTitle")}
             </h2>
             <p className="text-xs leading-relaxed text-[var(--ios-subtext)]">
-              系统无任何管理员托管密钥或全局后门。每位用户的便签、收藏密码、2FA 密钥、提醒与文件仅由其本人的 Vault Key 独立封装，即使获得源码、数据库备份与管理员全部凭证，也无法解密其他用户的任何内容。
+              {t("admin.zkNoticeBody")}
             </p>
           </div>
         </section>
@@ -205,9 +235,11 @@ export default function AdminPage() {
         <section className="grid grid-cols-1 gap-3.5 md:grid-cols-3">
           <div className="ios-card flex items-center justify-between gap-4 rounded-[24px] p-5 md:col-span-2">
             <div>
-              <h2 className="text-base font-bold">开放新用户注册通道</h2>
+              <h2 className="text-base font-bold">
+                {t("admin.regToggleTitle")}
+              </h2>
               <p className="mt-0.5 text-xs text-[var(--ios-subtext)]">
-                关闭后，外部访问注册页将被拦截，仅现有用户可登录使用。
+                {t("admin.regToggleDesc")}
               </p>
             </div>
             <IosSwitch
@@ -223,13 +255,16 @@ export default function AdminPage() {
             </div>
             <div className="min-w-0">
               <p className="text-[11px] font-medium text-[var(--ios-subtext)]">
-                全站已用存储 / 加密条目
+                {t("admin.globalStatsLabel")}
               </p>
               <p className="mt-0.5 truncate text-base font-bold">
                 {formatFileSize(totalStorageUsed)}
               </p>
               <p className="text-[11px] text-[var(--ios-subtext)]">
-                共 {usersList.length} 位用户 · {totalRecordsCount} 条记录
+                {t("admin.globalStatsSub", {
+                  users: usersList.length,
+                  records: totalRecordsCount,
+                })}
               </p>
             </div>
           </div>
@@ -240,7 +275,7 @@ export default function AdminPage() {
           <div className="flex items-center justify-between">
             <h2 className="flex items-center gap-2 text-[17px] font-bold">
               <Users className="h-4 w-4 text-[var(--ios-tint)]" />
-              账号与配额统计（共 {usersList.length} 位用户）
+              {t("admin.accountsSection", { count: usersList.length })}
             </h2>
           </div>
 
@@ -273,32 +308,44 @@ export default function AdminPage() {
                         </span>
                         {u.role === "admin" && (
                           <span className="rounded-full bg-[#FF3B30]/12 px-2 py-0.5 text-[10px] font-semibold text-[#FF3B30]">
-                            管理员
+                            {t("common.admin")}
                           </span>
                         )}
                         {!u.isActive && (
                           <span className="rounded-full bg-zinc-500/20 px-2 py-0.5 text-[10px] font-semibold text-[var(--ios-subtext)]">
-                            已停用
+                            {t("admin.disabledBadge")}
                           </span>
                         )}
                       </div>
 
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--ios-subtext)]">
-                        <span>便签 {u.noteCount}</span>
-                        <span>网站 {u.bookmarkCount}</span>
-                        <span>2FA {u.totpCount ?? 0}</span>
-                        <span>提醒 {u.reminderCount ?? 0}</span>
-                        <span>文件 {u.fileCount}</span>
+                        <span>{t("admin.statNotes", { count: u.noteCount })}</span>
                         <span>
-                          注册于{" "}
-                          {new Date(u.createdAt).toLocaleDateString("zh-CN")}
+                          {t("admin.statBookmarks", { count: u.bookmarkCount })}
+                        </span>
+                        <span>
+                          {t("admin.statTotp", { count: u.totpCount ?? 0 })}
+                        </span>
+                        <span>
+                          {t("admin.statReminders", {
+                            count: u.reminderCount ?? 0,
+                          })}
+                        </span>
+                        <span>{t("admin.statFiles", { count: u.fileCount })}</span>
+                        <span>
+                          {t("admin.registeredAt", {
+                            date: new Date(u.createdAt).toLocaleDateString(
+                              intlLocale
+                            ),
+                          })}
                         </span>
                         {u.lastLoginAt && (
                           <span>
-                            最近登录{" "}
-                            {new Date(u.lastLoginAt).toLocaleDateString(
-                              "zh-CN"
-                            )}
+                            {t("admin.lastLoginAt", {
+                              date: new Date(u.lastLoginAt).toLocaleDateString(
+                                intlLocale
+                              ),
+                            })}
                           </span>
                         )}
                       </div>
@@ -306,7 +353,7 @@ export default function AdminPage() {
                       {/* Storage Quota Progress Bar */}
                       <div className="max-w-sm space-y-1 pt-0.5">
                         <div className="flex items-center justify-between text-[11px] text-[var(--ios-subtext)]">
-                          <span>文件存储配额</span>
+                          <span>{t("admin.storageQuota")}</span>
                           <span className="font-mono">
                             {formatFileSize(u.totalFileSize)} /{" "}
                             {formatFileSize(quotaMax)} ({quotaPct}%)
@@ -321,7 +368,9 @@ export default function AdminPage() {
                                   ? "bg-[#FF9500]"
                                   : "bg-[var(--ios-tint)]"
                             }`}
-                            style={{ width: `${Math.max(quotaPct, u.totalFileSize > 0 ? 2 : 0)}%` }}
+                            style={{
+                              width: `${Math.max(quotaPct, u.totalFileSize > 0 ? 2 : 0)}%`,
+                            }}
                           />
                         </div>
                       </div>
@@ -337,12 +386,12 @@ export default function AdminPage() {
                           {u.isActive ? (
                             <>
                               <UserX className="h-3.5 w-3.5 text-[#FF9500]" />{" "}
-                              停用
+                              {t("admin.disableUser")}
                             </>
                           ) : (
                             <>
                               <UserCheck className="h-3.5 w-3.5 text-[#34C759]" />{" "}
-                              启用
+                              {t("admin.enableUser")}
                             </>
                           )}
                         </button>
@@ -354,7 +403,8 @@ export default function AdminPage() {
                           }}
                           className="inline-flex items-center gap-1 rounded-full bg-[#FF3B30]/12 px-3.5 py-2 text-xs font-semibold text-[#FF3B30] transition hover:bg-[#FF3B30]/20"
                         >
-                          <Trash2 className="h-3.5 w-3.5" /> 删除账号
+                          <Trash2 className="h-3.5 w-3.5" />{" "}
+                          {t("admin.deleteAccount")}
                         </button>
                       </div>
                     )}
@@ -370,27 +420,33 @@ export default function AdminPage() {
       <IosModal
         open={Boolean(deleteTarget)}
         onClose={() => !deletingUser && setDeleteTarget(null)}
-        title="确认删除账号及全部资料"
-        subtitle="此操作不可恢复，将同步清空数据库记录与 GitHub 仓库备份文件"
+        title={t("admin.deleteModalTitle")}
+        subtitle={t("admin.deleteModalSubtitle")}
       >
         <form onSubmit={handleDeleteUser} className="space-y-4">
           <div className="rounded-2xl bg-[#FF3B30]/10 p-3.5 text-xs text-[#FF3B30]">
-            即将永久删除用户 <strong>{deleteTarget?.username}</strong>，以及其名下的{" "}
-            {deleteTarget?.noteCount} 条便签、{deleteTarget?.bookmarkCount} 个网站、
-            {deleteTarget?.totpCount ?? 0} 个 2FA 令牌、
-            {deleteTarget?.reminderCount ?? 0} 条提醒事项和{" "}
-            {deleteTarget?.fileCount} 个 GitHub 备份文件。
+            {t("admin.deleteWarning", {
+              username: deleteTarget?.username || "",
+              notes: deleteTarget?.noteCount ?? 0,
+              bookmarks: deleteTarget?.bookmarkCount ?? 0,
+              totps: deleteTarget?.totpCount ?? 0,
+              reminders: deleteTarget?.reminderCount ?? 0,
+              files: deleteTarget?.fileCount ?? 0,
+            })}
           </div>
           <div>
             <label className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]">
-              请输入用户名「{deleteTarget?.username}」以确认删除
+              {t("admin.deleteConfirmPrompt", {
+                username: deleteTarget?.username || "",
+              })}
             </label>
             <input
               type="text"
               value={confirmUsername}
+              onFocus={() => clearFieldError("confirmUsername")}
               onChange={(e) => setConfirmUsername(e.target.value)}
               placeholder={deleteTarget?.username}
-              className="ios-input w-full rounded-2xl px-4 py-2.5 text-sm"
+              className={`ios-input w-full rounded-2xl px-4 py-2.5 text-sm ${fieldErrorClass("confirmUsername")}`}
             />
           </div>
           <div className="flex gap-2.5">
@@ -400,14 +456,16 @@ export default function AdminPage() {
               onClick={() => setDeleteTarget(null)}
               className="flex-1 rounded-2xl bg-zinc-500/12 py-3 text-sm font-semibold"
             >
-              取消
+              {t("common.cancel")}
             </button>
             <button
               type="submit"
               disabled={deletingUser}
               className="flex-1 rounded-2xl bg-[#FF3B30] py-3 text-sm font-semibold text-white transition hover:opacity-90 disabled:opacity-50"
             >
-              {deletingUser ? "正在级联清空..." : "确认彻底删除"}
+              {deletingUser
+                ? t("admin.deletingCascade")
+                : t("admin.confirmCascadeDelete")}
             </button>
           </div>
         </form>

@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { useConfirm } from "@/components/providers/ConfirmProvider";
+import { useI18n } from "@/components/providers/I18nProvider";
 import { useToast } from "@/components/providers/ToastProvider";
 import { useVaultData } from "@/components/providers/VaultDataProvider";
 import { useVault } from "@/components/providers/VaultProvider";
@@ -32,11 +33,14 @@ import {
 } from "@/lib/crypto/totp";
 import { computeExpiresAt, type TtlPreset } from "@/lib/ttl";
 import type { DecryptedTotp, TotpPayload } from "@/lib/types";
+import { useFieldErrors } from "@/lib/use-field-errors";
 import {
   createTotpEntry,
   deleteTotpEntry,
   updateTotpEntry,
 } from "@/lib/vault-service";
+
+const ALL_FILTER = "__ALL__";
 
 function getIssuerInitial(issuer: string): string {
   const clean = (issuer || "2F").trim();
@@ -53,10 +57,11 @@ export default function TotpPage() {
   } = useVaultData();
   const { showToast } = useToast();
   const { confirm } = useConfirm();
+  const { t } = useI18n();
 
   const loading = !totpsLoaded;
   const [query, setQuery] = useState("");
-  const [selectedCat, setSelectedCat] = useState("全部");
+  const [selectedCat, setSelectedCat] = useState(ALL_FILTER);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<DecryptedTotp | null>(null);
@@ -74,17 +79,19 @@ export default function TotpPage() {
   const [ttlPreset, setTtlPreset] = useState<TtlPreset>("permanent");
   const [customDate, setCustomDate] = useState("");
   const [saving, setSaving] = useState(false);
+  const { markInvalid, clearFieldError, clearAllErrors, fieldErrorClass } =
+    useFieldErrors<"issuer" | "secret" | "period">();
 
   useEffect(() => {
     if (isUnlocked) {
       refreshTotps({ silent: true }).catch((err) => {
         showToast(
-          err instanceof Error ? err.message : "加载 2FA 令牌失败",
+          err instanceof Error ? err.message : t("totp.loadFailed"),
           "error"
         );
       });
     }
-  }, [isUnlocked, refreshTotps, showToast]);
+  }, [isUnlocked, refreshTotps, showToast, t]);
 
   const openCreate = () => {
     setEditing(null);
@@ -159,7 +166,8 @@ export default function TotpPage() {
     e.preventDefault();
     if (!dek) return;
     if (!issuer.trim()) {
-      showToast("请填写 App / 服务名称", "error");
+      markInvalid("issuer");
+      showToast(t("totp.fillIssuer"), "error");
       return;
     }
 
@@ -167,14 +175,20 @@ export default function TotpPage() {
     try {
       normalizedSecret = normalizeBase32Secret(secret);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "2FA 密钥格式无效", "error");
+      markInvalid("secret");
+      showToast(
+        err instanceof Error ? err.message : t("bookmarks.invalidTotpSecret"),
+        "error"
+      );
       return;
     }
 
     if (!Number.isInteger(period) || period < 10 || period > 120) {
-      showToast("刷新周期须为 10–120 秒之间的整数", "error");
+      markInvalid("period");
+      showToast(t("totp.invalidPeriod"), "error");
       return;
     }
+    clearAllErrors();
 
     const expiresAt = computeExpiresAt(
       ttlPreset,
@@ -184,7 +198,7 @@ export default function TotpPage() {
       ttlPreset === "custom" &&
       (!expiresAt || new Date(expiresAt) <= new Date())
     ) {
-      showToast("自定义销毁时间必须晚于当前时间", "error");
+      showToast(t("common.customTtlMustBeFuture"), "error");
       return;
     }
 
@@ -210,7 +224,7 @@ export default function TotpPage() {
         setEntries((prev) =>
           prev.map((x) => (x.id === editing.id ? updated : x))
         );
-        showToast("2FA 令牌已加密更新", "success");
+        showToast(t("totp.updatedToast"), "success");
       } else {
         const created = await createTotpEntry(dek, payload, {
           isPinned,
@@ -218,11 +232,14 @@ export default function TotpPage() {
           ownerUserId: user?.id,
         });
         setEntries((prev) => [created, ...prev]);
-        showToast("2FA 令牌已加密保存", "success");
+        showToast(t("totp.savedToast"), "success");
       }
       setModalOpen(false);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "保存失败", "error");
+      showToast(
+        err instanceof Error ? err.message : t("common.saveFailed"),
+        "error"
+      );
     } finally {
       setSaving(false);
     }
@@ -237,26 +254,35 @@ export default function TotpPage() {
         ownerUserId: user?.id,
       });
       setEntries((prev) => prev.map((x) => (x.id === entry.id ? updated : x)));
-      showToast(updated.isPinned ? "已置顶到首页常用区" : "已取消置顶", "info");
+      showToast(
+        updated.isPinned ? t("common.pinnedToast") : t("common.unpinnedToast"),
+        "info"
+      );
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "操作失败", "error");
+      showToast(
+        err instanceof Error ? err.message : t("common.operationFailed"),
+        "error"
+      );
     }
   };
 
   const handleDelete = async (entry: DecryptedTotp) => {
     const ok = await confirm({
-      title: "删除 2FA 令牌",
+      title: t("totp.deleteTitle"),
       itemName: entry.data.issuer,
-      description: "删除后将无法恢复该动态验证码密钥，请确认你已备份或在目标平台解绑。",
-      confirmText: "确认删除",
+      description: t("totp.deleteDesc"),
+      confirmText: t("common.confirmDelete"),
     });
     if (!ok) return;
     try {
       await deleteTotpEntry(entry.id);
       setEntries((prev) => prev.filter((x) => x.id !== entry.id));
-      showToast("已删除 2FA 令牌", "success");
+      showToast(t("totp.deletedToast"), "success");
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "删除失败", "error");
+      showToast(
+        err instanceof Error ? err.message : t("common.deleteFailed"),
+        "error"
+      );
     }
   };
 
@@ -265,14 +291,14 @@ export default function TotpPage() {
     entries.forEach((e) => {
       if (e.data.category) set.add(e.data.category);
     });
-    return ["全部", ...Array.from(set)];
+    return [ALL_FILTER, ...Array.from(set)];
   }, [entries]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return entries
       .filter((e) => {
-        if (selectedCat !== "全部" && e.data.category !== selectedCat) {
+        if (selectedCat !== ALL_FILTER && e.data.category !== selectedCat) {
           return false;
         }
         if (!q) return true;
@@ -292,7 +318,7 @@ export default function TotpPage() {
         <header className="space-y-1">
           <div className="flex items-center justify-between gap-3">
             <h1 className="truncate text-2xl font-bold tracking-tight sm:text-3xl">
-              2FA 令牌
+              {t("totp.title")}
             </h1>
             <button
               type="button"
@@ -300,12 +326,11 @@ export default function TotpPage() {
               className="ios-btn-primary inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-3.5 py-2 text-xs font-semibold sm:gap-1.5 sm:px-4 sm:py-2.5 sm:text-sm"
             >
               <Plus className="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" />
-              添加令牌
+              {t("totp.addBtn")}
             </button>
           </div>
           <p className="text-xs leading-relaxed text-[var(--ios-subtext)]">
-            App 与独立账号动态验证码 · 本地实时计算、密钥全密文存储 · 共{" "}
-            {entries.length} 个令牌
+            {t("totp.subtitle", { count: entries.length })}
           </p>
         </header>
 
@@ -314,10 +339,10 @@ export default function TotpPage() {
             <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ios-subtext)]" />
             <input
               type="search"
-              aria-label="搜索 2FA 令牌"
+              aria-label={t("totp.searchAria")}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="搜索 App 名称、账号邮箱、分类或备注..."
+              placeholder={t("totp.searchPlaceholder")}
               className="ios-input w-full rounded-2xl py-3 pl-10 pr-4 text-sm"
             />
           </div>
@@ -335,7 +360,7 @@ export default function TotpPage() {
                       : "bg-zinc-500/12 text-[var(--ios-text)] hover:bg-zinc-500/20"
                   }`}
                 >
-                  {cat}
+                  {cat === ALL_FILTER ? t("common.all") : cat}
                 </button>
               ))}
             </div>
@@ -355,9 +380,9 @@ export default function TotpPage() {
           entries.length === 0 ? (
             <div className="ios-card flex flex-col items-center justify-center rounded-[24px] py-14 text-center">
               <ShieldCheck className="mb-3 h-10 w-10 text-[#00B8B0]/70" />
-              <p className="text-sm font-semibold">还没有添加任何 2FA 令牌</p>
+              <p className="text-sm font-semibold">{t("totp.emptyTitle")}</p>
               <p className="mt-1 max-w-sm text-xs text-[var(--ios-subtext)]">
-                支持手动输入 Base32 密钥、导入二维码图片或粘贴 otpauth:// 链接，纯浏览器本地生成动态验证码
+                {t("totp.emptyDesc")}
               </p>
               <button
                 type="button"
@@ -365,22 +390,22 @@ export default function TotpPage() {
                 className="ios-btn-primary mt-4 inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold"
               >
                 <Plus className="h-3.5 w-3.5" />
-                立即添加首个 2FA 令牌
+                {t("totp.addFirstBtn")}
               </button>
             </div>
           ) : (
             <div className="ios-card flex flex-col items-center justify-center rounded-[24px] py-14 text-center">
               <Search className="mb-3 h-10 w-10 text-[#00B8B0]/60" />
-              <p className="text-sm font-semibold">未找到匹配的 2FA 令牌</p>
+              <p className="text-sm font-semibold">{t("totp.noMatchTitle")}</p>
               <button
                 type="button"
                 onClick={() => {
                   setQuery("");
-                  setSelectedCat("全部");
+                  setSelectedCat(ALL_FILTER);
                 }}
                 className="mt-4 rounded-full bg-zinc-500/12 px-4 py-2 text-xs font-semibold text-[var(--ios-text)] transition hover:bg-zinc-500/20"
               >
-                清除搜索与筛选
+                {t("common.clearSearchAndFilter")}
               </button>
             </div>
           )
@@ -410,7 +435,7 @@ export default function TotpPage() {
                           )}
                         </div>
                         <p className="mt-0.5 truncate text-xs text-[var(--ios-subtext)]">
-                          {entry.data.account || "未填写账号标识"}
+                          {entry.data.account || t("totp.noAccount")}
                         </p>
                       </div>
                     </div>
@@ -418,11 +443,15 @@ export default function TotpPage() {
                     <button
                       type="button"
                       onClick={() => handleTogglePin(entry)}
-                      title={entry.isPinned ? "取消常用置顶" : "置顶到首页常用区"}
+                      title={
+                        entry.isPinned
+                          ? t("common.unpin")
+                          : t("common.pinToHome")
+                      }
                       aria-label={
                         entry.isPinned
-                          ? `取消置顶 ${entry.data.issuer}`
-                          : `置顶 ${entry.data.issuer}`
+                          ? t("common.unpin")
+                          : t("common.pinToHome")
                       }
                       className={`shrink-0 rounded-full p-1.5 transition ${
                         entry.isPinned
@@ -460,8 +489,11 @@ export default function TotpPage() {
                       entry.data.digits !== 6 ||
                       entry.data.period !== 30) && (
                       <span className="rounded-full bg-zinc-500/10 px-2 py-0.5 text-[10px] font-medium text-[var(--ios-subtext)]">
-                        {entry.data.algorithm} · {entry.data.digits}位 ·{" "}
-                        {entry.data.period}s
+                        {t("totp.paramsTag", {
+                          algo: entry.data.algorithm,
+                          digits: entry.data.digits,
+                          period: entry.data.period,
+                        })}
                       </span>
                     )}
                   </div>
@@ -469,8 +501,8 @@ export default function TotpPage() {
                     <button
                       type="button"
                       onClick={() => openEdit(entry)}
-                      title="编辑 2FA 令牌"
-                      aria-label={`编辑 ${entry.data.issuer}`}
+                      title={t("totp.editTitle")}
+                      aria-label={t("totp.editTitle")}
                       className="rounded-lg p-1.5 text-[var(--ios-subtext)] transition hover:bg-zinc-500/12 hover:text-[var(--ios-tint)]"
                     >
                       <Pencil className="h-3.5 w-3.5" />
@@ -478,8 +510,8 @@ export default function TotpPage() {
                     <button
                       type="button"
                       onClick={() => handleDelete(entry)}
-                      title="删除 2FA 令牌"
-                      aria-label={`删除 ${entry.data.issuer}`}
+                      title={t("totp.deleteTitle")}
+                      aria-label={t("totp.deleteTitle")}
                       className="rounded-lg p-1.5 text-[var(--ios-subtext)] transition hover:bg-[#FF3B30]/12 hover:text-[#FF3B30]"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
@@ -495,8 +527,8 @@ export default function TotpPage() {
       <IosModal
         open={modalOpen}
         onClose={() => setModalOpen(false)}
-        title={editing ? "编辑 2FA 令牌" : "添加 2FA 令牌"}
-        subtitle="支持二维码导入与手动输入，密钥经本地 AES-256-GCM 加密后入库"
+        title={editing ? t("totp.editTitle") : t("totp.addModalTitle")}
+        subtitle={t("totp.modalSubtitle")}
       >
         <form onSubmit={handleSave} className="space-y-3.5">
           {/* QR Image / otpauth:// Quick Import */}
@@ -508,15 +540,16 @@ export default function TotpPage() {
                 htmlFor="totp-issuer"
                 className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]"
               >
-                App / 服务名称 *
+                {t("totp.issuerLabel")}
               </label>
               <input
                 id="totp-issuer"
                 type="text"
                 value={issuer}
+                onFocus={() => clearFieldError("issuer")}
                 onChange={(e) => setIssuer(e.target.value)}
-                placeholder="例如：Steam / Apple / 微信"
-                className="ios-input w-full rounded-2xl px-3.5 py-2.5 text-sm"
+                placeholder={t("totp.issuerPlaceholder")}
+                className={`ios-input w-full rounded-2xl px-3.5 py-2.5 text-sm ${fieldErrorClass("issuer")}`}
               />
             </div>
             <div>
@@ -524,14 +557,14 @@ export default function TotpPage() {
                 htmlFor="totp-category"
                 className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]"
               >
-                分类
+                {t("common.category")}
               </label>
               <input
                 id="totp-category"
                 type="text"
                 value={category}
                 onChange={(e) => setCategory(e.target.value)}
-                placeholder="App / 工作 / 金融 / 社交"
+                placeholder={t("totp.categoryPlaceholder")}
                 className="ios-input w-full rounded-2xl px-3.5 py-2.5 text-sm"
               />
             </div>
@@ -542,14 +575,14 @@ export default function TotpPage() {
               htmlFor="totp-account"
               className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]"
             >
-              账号 / 邮箱（可选）
+              {t("totp.accountLabel")}
             </label>
             <input
               id="totp-account"
               type="text"
               value={account}
               onChange={(e) => setAccount(e.target.value)}
-              placeholder="例如：name@example.com"
+              placeholder={t("totp.accountPlaceholder")}
               className="ios-input w-full rounded-2xl px-3.5 py-2.5 text-sm"
             />
           </div>
@@ -559,7 +592,7 @@ export default function TotpPage() {
               htmlFor="totp-secret"
               className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]"
             >
-              2FA 密钥（Base32 手动输入） *
+              {t("bookmarks.totpSecretLabel")}
             </label>
             <div className="relative">
               <KeyRound className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ios-subtext)]" />
@@ -567,13 +600,16 @@ export default function TotpPage() {
                 id="totp-secret"
                 type={showSecret ? "text" : "password"}
                 value={secret}
+                onFocus={() => clearFieldError("secret")}
                 onChange={(e) => setSecret(e.target.value)}
-                placeholder="输入如 JBSW Y3DP EHPK 3PXP（自动忽略空格与大小写）"
-                className="ios-input w-full rounded-2xl py-2.5 pl-10 pr-10 font-mono text-sm"
+                placeholder={t("totp.secretPlaceholder")}
+                className={`ios-input w-full rounded-2xl py-2.5 pl-10 pr-10 font-mono text-sm ${fieldErrorClass("secret")}`}
               />
               <button
                 type="button"
-                aria-label={showSecret ? "隐藏密钥" : "显示密钥"}
+                aria-label={
+                  showSecret ? t("totp.hideSecret") : t("totp.showSecret")
+                }
                 onClick={() => setShowSecret((v) => !v)}
                 className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--ios-subtext)]"
               >
@@ -594,7 +630,7 @@ export default function TotpPage() {
               className="flex w-full items-center justify-between text-xs font-medium text-[var(--ios-subtext)]"
             >
               <span>
-                高级参数（默认 {algorithm} · {digits} 位 · {period} 秒）
+                {t("totp.advancedParams", { algo: algorithm, digits, period })}
               </span>
               {showAdvanced ? (
                 <ChevronUp className="h-4 w-4" />
@@ -606,7 +642,7 @@ export default function TotpPage() {
               <div className="mt-3 grid grid-cols-3 gap-2.5">
                 <div>
                   <label className="mb-1 block text-[11px] text-[var(--ios-subtext)]">
-                    哈希算法
+                    {t("totp.hashAlgo")}
                   </label>
                   <select
                     value={algorithm}
@@ -622,7 +658,7 @@ export default function TotpPage() {
                 </div>
                 <div>
                   <label className="mb-1 block text-[11px] text-[var(--ios-subtext)]">
-                    验证码位数
+                    {t("totp.codeDigits")}
                   </label>
                   <select
                     value={digits}
@@ -631,21 +667,26 @@ export default function TotpPage() {
                     }
                     className="ios-input w-full rounded-xl px-2.5 py-2 text-xs"
                   >
-                    <option value={6}>6 位</option>
-                    <option value={8}>8 位</option>
+                    <option value={6}>
+                      {t("bookmarks.digitsOption", { count: 6 })}
+                    </option>
+                    <option value={8}>
+                      {t("bookmarks.digitsOption", { count: 8 })}
+                    </option>
                   </select>
                 </div>
                 <div>
                   <label className="mb-1 block text-[11px] text-[var(--ios-subtext)]">
-                    刷新周期(秒)
+                    {t("totp.refreshPeriod")}
                   </label>
                   <input
                     type="number"
                     min={10}
                     max={120}
                     value={period}
+                    onFocus={() => clearFieldError("period")}
                     onChange={(e) => setPeriod(Number(e.target.value) || 30)}
-                    className="ios-input w-full rounded-xl px-2.5 py-2 text-xs"
+                    className={`ios-input w-full rounded-xl px-2.5 py-2 text-xs ${fieldErrorClass("period")}`}
                   />
                 </div>
               </div>
@@ -657,22 +698,22 @@ export default function TotpPage() {
               htmlFor="totp-note"
               className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]"
             >
-              备注（可选）
+              {t("totp.noteLabel")}
             </label>
             <textarea
               id="totp-note"
               rows={2}
               value={note}
               onChange={(e) => setNote(e.target.value)}
-              placeholder="可选：恢复码提示或用途说明"
+              placeholder={t("totp.notePlaceholder")}
               className="ios-input w-full resize-none rounded-2xl px-3.5 py-2.5 text-sm"
             />
           </div>
 
           <div className="flex items-center justify-between rounded-2xl bg-zinc-500/8 px-4 py-3">
-            <span className="text-xs font-medium">置顶到首页常用区</span>
+            <span className="text-xs font-medium">{t("common.pinToHome")}</span>
             <IosSwitch
-              ariaLabel="置顶到首页常用区"
+              ariaLabel={t("common.pinToHome")}
               checked={isPinned}
               onChange={setIsPinned}
             />
@@ -691,14 +732,16 @@ export default function TotpPage() {
               onClick={() => setModalOpen(false)}
               className="flex-1 rounded-2xl bg-zinc-500/12 py-3 text-sm font-semibold"
             >
-              取消
+              {t("common.cancel")}
             </button>
             <button
               type="submit"
               disabled={saving}
               className="ios-btn-primary flex-1 rounded-2xl py-3 text-sm font-semibold"
             >
-              {saving ? "加密保存中..." : "加密保存"}
+              {saving
+                ? t("common.encryptingAndSaving")
+                : t("common.encryptAndSave")}
             </button>
           </div>
         </form>

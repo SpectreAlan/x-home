@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import {
+  validateAccountPassword,
+  validateUsername,
+} from "../src/lib/auth-validation";
 import { PROTECTED_BOTID_ROUTES } from "../src/lib/botid-routes";
 import { validateAdminInitCredentials } from "../src/lib/bootstrap";
 import { bytesToBase64, randomBytes } from "../src/lib/crypto/encoding";
@@ -68,16 +72,37 @@ import {
   type GitHubStorageConfig,
 } from "../src/lib/github-storage";
 import {
+  enMessages,
+  normalizeLocale,
+  toHtmlLang,
+  toIntlLocale,
+  translate,
+  zhMessages,
+  type TranslationKey,
+} from "../src/lib/i18n";
+import {
+  createStoredPushChannel,
+  isPrivateOrReservedIp,
   maskClientIp,
-  sendPushDeerMessage,
-  sendReminderAlertViaPushDeer,
-  sendSuspiciousLoginAlertViaPushDeer,
-} from "../src/lib/pushdeer";
+  mergeEditedChannelConfig,
+  parseBarkQuickInput,
+  parseStoredPushChannels,
+  sendLoginOtpViaChannel,
+  sendPushViaConfig,
+  sendPushWithFallback,
+  sendReminderAlert,
+  sendSuspiciousLoginAlert,
+  serializePushChannelStore,
+  toPublicPushChannels,
+  validatePublicHttpsUrl,
+  type StoredPushChannel,
+} from "../src/lib/push";
 import {
   computeAdvanceTriggerAt,
   computeNextOccurrence,
   expandReminderDaysInMonth,
   formatAdvanceLabel,
+  formatReminderDateTime,
   formatRepeatLabel,
   resolveLunarDateToGregorian,
   wallClockToUtcDate,
@@ -95,8 +120,12 @@ import {
   validateAndNormalizeBookmarkUrl,
 } from "../src/lib/safe-url";
 import {
+  signOtpSelectToken,
+  signRegisterOtpToken,
   signSessionToken,
   signTrustedDeviceToken,
+  verifyOtpSelectToken,
+  verifyRegisterOtpToken,
   verifySessionToken,
   verifyTrustedDeviceToken,
 } from "../src/lib/session";
@@ -664,48 +693,70 @@ async function testPreDbEnvelopeStructuralValidation() {
 
 async function testPushDeerStrictResponseValidation() {
   const secretKey = "PDU_SUPER_SECRET_KEY_12345";
+  const cfg = { type: "pushdeer" as const, pushKey: secretKey };
 
   // 1. Valid 200 JSON with code === 0 -> ok
-  const okRes = await sendPushDeerMessage(secretKey, "test", "body", {
-    fetchImpl: async () =>
-      new Response(JSON.stringify({ code: 0, content: { result: ["ok"] } }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      }),
-  });
+  const okRes = await sendPushViaConfig(
+    cfg,
+    { title: "test", markdownBody: "body" },
+    {
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ code: 0, content: { result: ["ok"] } }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+    }
+  );
   assert.equal(okRes.ok, true);
 
   // 2. HTTP 200 with non-JSON HTML (e.g. proxy splash/error page) -> MUST FAIL
-  const htmlRes = await sendPushDeerMessage(secretKey, "test", undefined, {
-    fetchImpl: async () =>
-      new Response("<html><body>Gateway OK</body></html>", { status: 200 }),
-  });
+  const htmlRes = await sendPushViaConfig(
+    cfg,
+    { title: "test" },
+    {
+      fetchImpl: async () =>
+        new Response("<html><body>Gateway OK</body></html>", { status: 200 }),
+    }
+  );
   assert.equal(htmlRes.ok, false);
   assert.ok(!htmlRes.error?.includes(secretKey));
 
   // 3. HTTP 200 with non-zero business code -> MUST FAIL
-  const badCodeRes = await sendPushDeerMessage(secretKey, "test", undefined, {
-    fetchImpl: async () =>
-      new Response(JSON.stringify({ code: 80403, error: "invalid pushkey" }), {
-        status: 200,
-      }),
-  });
+  const badCodeRes = await sendPushViaConfig(
+    cfg,
+    { title: "test" },
+    {
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ code: 80403, error: "invalid pushkey" }), {
+          status: 200,
+        }),
+    }
+  );
   assert.equal(badCodeRes.ok, false);
 
   // 4. HTTP 200 with JSON missing `code` -> MUST FAIL
-  const missingCodeRes = await sendPushDeerMessage(secretKey, "test", undefined, {
-    fetchImpl: async () => new Response(JSON.stringify({ ok: true }), { status: 200 }),
-  });
+  const missingCodeRes = await sendPushViaConfig(
+    cfg,
+    { title: "test" },
+    {
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ ok: true }), { status: 200 }),
+    }
+  );
   assert.equal(missingCodeRes.ok, false);
 
   // 5. TimeoutError -> MUST FAIL cleanly without leaking key
-  const timeoutRes = await sendPushDeerMessage(secretKey, "test", undefined, {
-    fetchImpl: async () => {
-      const err = new Error("timed out");
-      err.name = "TimeoutError";
-      throw err;
-    },
-  });
+  const timeoutRes = await sendPushViaConfig(
+    cfg,
+    { title: "test" },
+    {
+      fetchImpl: async () => {
+        const err = new Error("timed out");
+        err.name = "TimeoutError";
+        throw err;
+      },
+    }
+  );
   assert.equal(timeoutRes.ok, false);
   assert.ok(timeoutRes.error?.includes("超时"));
   assert.ok(!timeoutRes.error?.includes(secretKey));
@@ -1339,12 +1390,12 @@ async function testHardeningMimeSanitizationRedirectsAndBotId() {
 }
 
 async function testBotIdRoutesTrustedDeviceAndSuspiciousAlert() {
-  // 1. BotID protected routes must cover public auth mutation endpoints (including test-pushdeer) and exclude cron endpoints
+  // 1. BotID protected routes must cover public auth mutation endpoints (including test-push) and exclude cron endpoints
   const routeKeys = PROTECTED_BOTID_ROUTES.map((r) => `${r.method}:${r.path}`);
   assert.ok(routeKeys.includes("POST:/api/auth/login-init"));
   assert.ok(routeKeys.includes("POST:/api/auth/login-verify"));
   assert.ok(routeKeys.includes("POST:/api/auth/register"));
-  assert.ok(routeKeys.includes("POST:/api/auth/test-pushdeer"));
+  assert.ok(routeKeys.includes("POST:/api/auth/test-push"));
   assert.ok(
     !PROTECTED_BOTID_ROUTES.some((r) => r.path.includes("/api/cron")),
     "Cron routes must never be gated by browser BotID"
@@ -1396,8 +1447,9 @@ async function testBotIdRoutesTrustedDeviceAndSuspiciousAlert() {
     });
   };
 
-  const warnRes = await sendSuspiciousLoginAlertViaPushDeer(
-    "PDU_TEST_KEY",
+  const alertChannels: StoredPushChannel[] = parseStoredPushChannels("PDU_TEST_KEY");
+  const warnRes = await sendSuspiciousLoginAlert(
+    alertChannels,
     {
       username: "alan",
       failedCount: 5,
@@ -1411,8 +1463,8 @@ async function testBotIdRoutesTrustedDeviceAndSuspiciousAlert() {
   assert.ok(decodeURIComponent(capturedBody).includes("安全告警"));
   assert.ok(decodeURIComponent(capturedBody).includes("203.0.*.*"));
 
-  const tripRes = await sendSuspiciousLoginAlertViaPushDeer(
-    "PDU_TEST_KEY",
+  const tripRes = await sendSuspiciousLoginAlert(
+    alertChannels,
     {
       username: "alan",
       failedCount: 15,
@@ -1701,8 +1753,8 @@ async function testReminderSchedulingLunarRepeatAdvanceAndAad() {
       headers: { "Content-Type": "application/json" },
     });
   };
-  const advPush = await sendReminderAlertViaPushDeer(
-    "PDU_TEST",
+  const advPush = await sendReminderAlert(
+    parseStoredPushChannels("PDU_TEST"),
     {
       title: "交房租",
       phase: "advance",
@@ -1744,6 +1796,459 @@ async function testReminderSchedulingLunarRepeatAdvanceAndAad() {
   );
 }
 
+async function testMultiChannelPushSsrfFallbackAndSelectToken() {
+  // 1. Strict SSRF validation blocks private/loopback/cloud-metadata/non-HTTPS/credentials/privileged ports
+  for (const ip of [
+    "127.0.0.1",
+    "10.0.0.1",
+    "172.16.5.10",
+    "192.168.1.1",
+    "169.254.169.254",
+    "100.64.0.1",
+    "0.0.0.0",
+    "::1",
+    "::",
+    "fc00::1",
+    "fe80::1",
+    "::ffff:127.0.0.1",
+    "::ffff:169.254.169.254",
+  ]) {
+    assert.equal(isPrivateOrReservedIp(ip), true, `Must classify ${ip} as private/reserved`);
+  }
+  assert.equal(isPrivateOrReservedIp("8.8.8.8"), false);
+  assert.equal(isPrivateOrReservedIp("1.1.1.1"), false);
+  assert.equal(isPrivateOrReservedIp("2606:4700:4700::1111"), false);
+
+  for (const badUrl of [
+    "http://api.day.app/push",
+    "https://localhost/push",
+    "https://127.0.0.1/push",
+    "https://169.254.169.254/latest/meta-data",
+    "https://[::1]/push",
+    "https://user:pass@api.day.app/push",
+    "https://internal/push",
+    "https://foo.local/push",
+    "https://api.day.app:22/push",
+  ]) {
+    await assert.rejects(
+      () => validatePublicHttpsUrl(badUrl, { skipDnsLookup: true }),
+      `SSRF guard must reject ${badUrl}`
+    );
+  }
+  const okUrl = await validatePublicHttpsUrl("https://api.day.app/push", {
+    skipDnsLookup: true,
+  });
+  assert.equal(okUrl.hostname, "api.day.app");
+
+  // 2. Bark adapter: JSON POST with copy=otpCode + strict code===200 + smart URL splitter
+  assert.deepEqual(parseBarkQuickInput("https://api.day.app/AbCdEf123456/"), {
+    serverUrl: undefined,
+    deviceKey: "AbCdEf123456",
+  });
+  assert.deepEqual(parseBarkQuickInput("https://bark.example.com/MyKey999/test"), {
+    serverUrl: "https://bark.example.com",
+    deviceKey: "MyKey999",
+  });
+
+  let barkCaptured: { url: string; body: Record<string, unknown> } | null = null;
+  const barkCh = createStoredPushChannel({
+    id: "ch-bark",
+    label: "主力 iPhone",
+    isDefault: true,
+    config: { type: "bark", deviceKey: "BarkDeviceKey123456" },
+  });
+  const barkOk = await sendLoginOtpViaChannel(barkCh, "alan", "654321", {
+    fetchImpl: async (input, init) => {
+      barkCaptured = {
+        url: String(input),
+        body: JSON.parse(String(init?.body || "{}")),
+      };
+      return new Response(JSON.stringify({ code: 200, message: "success" }), {
+        status: 200,
+      });
+    },
+  });
+  assert.equal(barkOk.ok, true);
+  assert.equal(barkCaptured!.url, "https://api.day.app/push");
+  assert.equal(barkCaptured!.body.device_key, "BarkDeviceKey123456");
+  assert.equal(barkCaptured!.body.copy, "654321");
+
+  // Bark rejects non-200 JSON code
+  const barkBad = await sendPushViaConfig(
+    barkCh.config,
+    { title: "t" },
+    {
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ code: 400, message: "bad key" }), {
+          status: 200,
+        }),
+    }
+  );
+  assert.equal(barkBad.ok, false);
+
+  // 3. ntfy adapter: JSON UTF-8 root publish + Bearer auth + strict topic/id verification
+  let ntfyCaptured: {
+    url: string;
+    auth: string | null;
+    body: Record<string, unknown>;
+  } | null = null;
+  const ntfyCh = createStoredPushChannel({
+    id: "ch-ntfy",
+    label: "备用 Android",
+    isDefault: false,
+    config: {
+      type: "ntfy",
+      topic: "xhome-a1b2c3d4e5f6",
+      accessToken: "tk_secret_token_999",
+    },
+  });
+  const ntfyOk = await sendLoginOtpViaChannel(ntfyCh, "alan", "112233", {
+    fetchImpl: async (input, init) => {
+      const headers = new Headers(init?.headers);
+      ntfyCaptured = {
+        url: String(input),
+        auth: headers.get("authorization"),
+        body: JSON.parse(String(init?.body || "{}")),
+      };
+      return new Response(
+        JSON.stringify({ id: "msg_abc123", topic: "xhome-a1b2c3d4e5f6" }),
+        { status: 200 }
+      );
+    },
+  });
+  assert.equal(ntfyOk.ok, true);
+  assert.equal(ntfyCaptured!.url, "https://ntfy.sh");
+  assert.equal(ntfyCaptured!.auth, "Bearer tk_secret_token_999");
+  assert.equal(ntfyCaptured!.body.topic, "xhome-a1b2c3d4e5f6");
+  assert.ok(String(ntfyCaptured!.body.title).includes("112233"));
+
+  // 4. Telegram Bot adapter: HTML escaping + <code> tap-to-copy + strict ok===true
+  let tgCaptured: { url: string; body: Record<string, unknown> } | null = null;
+  const tgCh = createStoredPushChannel({
+    id: "ch-tg",
+    label: "Telegram",
+    isDefault: false,
+    config: {
+      type: "telegram",
+      botToken: "123456789:AAH_testBotToken_1234567890abcdef",
+      chatId: "987654321",
+    },
+  });
+  const tgOk = await sendLoginOtpViaChannel(tgCh, "a<script>&b", "778899", {
+    fetchImpl: async (input, init) => {
+      tgCaptured = {
+        url: String(input),
+        body: JSON.parse(String(init?.body || "{}")),
+      };
+      return new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }), {
+        status: 200,
+      });
+    },
+  });
+  assert.equal(tgOk.ok, true);
+  assert.equal(
+    tgCaptured!.url,
+    "https://api.telegram.org/bot123456789:AAH_testBotToken_1234567890abcdef/sendMessage"
+  );
+  assert.equal(tgCaptured!.body.parse_mode, "HTML");
+  assert.ok(String(tgCaptured!.body.text).includes("<code>778899</code>"));
+  assert.ok(String(tgCaptured!.body.text).includes("a&lt;script&gt;&amp;b"));
+
+  // 5. Multi-channel store serialization, legacy compatibility, secret-preserving edit merge & public masking
+  const legacyParsed = parseStoredPushChannels("PDU_LEGACY_KEY_8888");
+  assert.equal(legacyParsed.length, 1);
+  assert.equal(legacyParsed[0].config.type, "pushdeer");
+  assert.equal(legacyParsed[0].isDefault, true);
+
+  const serialized = serializePushChannelStore([barkCh, ntfyCh, tgCh]);
+  const restored = parseStoredPushChannels(serialized);
+  assert.equal(restored.length, 3);
+  const pub = toPublicPushChannels(restored, { includeServerUrl: true });
+  assert.equal(pub[0].id, "ch-bark");
+  assert.equal(pub[0].isDefault, true);
+  // Public DTO must NEVER leak raw secrets
+  const pubJson = JSON.stringify(pub);
+  assert.ok(!pubJson.includes("BarkDeviceKey123456"));
+  assert.ok(!pubJson.includes("tk_secret_token_999"));
+  assert.ok(!pubJson.includes("AAH_testBotToken"));
+
+  // Same-type edit leaving secret blank preserves original secret & marks configChanged=false
+  const unchanged = mergeEditedChannelConfig(tgCh.config, {
+    type: "telegram",
+    botToken: "",
+    chatId: "",
+  });
+  assert.equal(unchanged.configChanged, false);
+  assert.equal(
+    (unchanged.config as { botToken: string }).botToken,
+    "123456789:AAH_testBotToken_1234567890abcdef"
+  );
+
+  // 6. Automatic fallback delivery: default channel fails -> backup succeeds
+  let attemptCount = 0;
+  const fallbackRes = await sendPushWithFallback(
+    [barkCh, ntfyCh],
+    { title: "告警测试", body: "fallback body" },
+    {
+      fetchImpl: async (input) => {
+        attemptCount++;
+        if (String(input).includes("api.day.app")) {
+          return new Response("Internal Error", { status: 500 });
+        }
+        return new Response(
+          JSON.stringify({ id: "msg_fb", topic: "xhome-a1b2c3d4e5f6" }),
+          { status: 200 }
+        );
+      },
+    }
+  );
+  assert.equal(fallbackRes.ok, true);
+  assert.equal(attemptCount, 2);
+  assert.equal(fallbackRes.usedChannelId, "ch-ntfy");
+
+  // 7. OTP channel selection token: HMAC verify, expiry, and strict domain separation
+  const selectToken = await signOtpSelectToken({ uid: USER_A, cv: 3 }, 300);
+  const verifiedSelect = await verifyOtpSelectToken(selectToken);
+  assert.ok(verifiedSelect);
+  assert.equal(verifiedSelect.uid, USER_A);
+  assert.equal(verifiedSelect.cv, 3);
+  assert.equal(await verifySessionToken(selectToken), null);
+  assert.equal(await verifyTrustedDeviceToken(selectToken), null);
+  const expiredSelect = await signOtpSelectToken({ uid: USER_A, cv: 3 }, -5);
+  assert.equal(await verifyOtpSelectToken(expiredSelect), null);
+
+  console.log(
+    "[PASS] 25. Multi-channel pluggable push (PushDeer/Bark/ntfy/Telegram), SSRF guard, fallback & OTP select token"
+  );
+}
+
+async function testI18nDictionaryParityNormalizationAndHelpers() {
+  // 1. Strict 100% key parity, non-empty values, and identical {{placeholder}} sets
+  const zhKeys = Object.keys(zhMessages) as TranslationKey[];
+  const enKeys = Object.keys(enMessages) as TranslationKey[];
+  assert.ok(zhKeys.length > 700, "Expected comprehensive translation dictionary");
+  assert.equal(zhKeys.length, enKeys.length, "zh/en key count must match");
+
+  for (const key of zhKeys) {
+    assert.ok(key in enMessages, `Missing English key: ${key}`);
+    const zhVal = zhMessages[key];
+    const enVal = enMessages[key];
+    assert.ok(zhVal.trim().length > 0, `Empty zh value for ${key}`);
+    assert.ok(enVal.trim().length > 0, `Empty en value for ${key}`);
+    if (key !== "common.langZh") {
+      assert.equal(
+        /[\u4e00-\u9fff]/.test(enVal),
+        false,
+        `Unexpected CJK character in English translation [${key}]: ${enVal}`
+      );
+    }
+
+    const extractPlaceholders = (s: string) =>
+      Array.from(s.matchAll(/\{\{(\w+)\}\}/g))
+        .map((m) => m[1])
+        .sort()
+        .join(",");
+    assert.equal(
+      extractPlaceholders(zhVal),
+      extractPlaceholders(enVal),
+      `Placeholder mismatch on key ${key}`
+    );
+  }
+
+  // 2. Locale normalization & HTML/Intl helpers
+  assert.equal(normalizeLocale("en"), "en");
+  assert.equal(normalizeLocale("en-US"), "en");
+  assert.equal(normalizeLocale("EN-GB"), "en");
+  assert.equal(normalizeLocale("zh"), "zh");
+  assert.equal(normalizeLocale("zh-CN"), "zh");
+  assert.equal(normalizeLocale("fr"), "zh");
+  assert.equal(normalizeLocale(null), "zh");
+  assert.equal(normalizeLocale(undefined), "zh");
+  assert.equal(toHtmlLang("zh"), "zh-CN");
+  assert.equal(toHtmlLang("en"), "en");
+  assert.equal(toIntlLocale("zh"), "zh-CN");
+  assert.equal(toIntlLocale("en"), "en-US");
+
+  // 3. Interpolation
+  assert.equal(
+    translate("zh", "home.greeting", { username: "Alice" }),
+    "你好，Alice"
+  );
+  assert.equal(
+    translate("en", "home.greeting", { username: "Alice" }),
+    "Hello, Alice"
+  );
+
+  // 4. Localized TTL & Reminder schedule helpers
+  assert.equal(formatRemainingTtl(null, "zh").label, "永久");
+  assert.equal(formatRemainingTtl(null, "en").label, "Permanent");
+  const inTwoHours = new Date(Date.now() + 2 * 60 * 60 * 1000 + 30_000).toISOString();
+  assert.match(formatRemainingTtl(inTwoHours, "zh").label, /小时后销毁/);
+  assert.match(formatRemainingTtl(inTwoHours, "en").label, /Expires in \d+h/);
+
+  const baseSchedule = {
+    hour: 9,
+    minute: 0,
+    timezoneOffsetMinutes: -480,
+    advanceEnabled: false,
+  };
+  assert.equal(
+    formatRepeatLabel({ ...baseSchedule, repeatType: "daily" }, "zh"),
+    "每天重复"
+  );
+  assert.equal(
+    formatRepeatLabel({ ...baseSchedule, repeatType: "daily" }, "en"),
+    "Daily"
+  );
+  assert.equal(
+    formatRepeatLabel(
+      { ...baseSchedule, repeatType: "custom_days", customRepeatDays: 5 },
+      "en"
+    ),
+    "Every 5d"
+  );
+  assert.equal(
+    formatAdvanceLabel(
+      { advanceEnabled: true, advanceValue: 15, advanceUnit: "minutes" },
+      "zh"
+    ),
+    "提前 15 分钟"
+  );
+  assert.equal(
+    formatAdvanceLabel(
+      { advanceEnabled: true, advanceValue: 15, advanceUnit: "minutes" },
+      "en"
+    ),
+    "15min early"
+  );
+  assert.ok(formatReminderDateTime(inTwoHours, "zh").length > 5);
+  assert.ok(formatReminderDateTime(inTwoHours, "en").length > 5);
+
+  console.log(
+    "[PASS] 26. i18n zh/en dictionary parity (786+ keys), placeholder match, normalization & localized formatters"
+  );
+}
+
+async function testStrictUsernameAndAccountPasswordValidation() {
+  // 1. Valid usernames: 4-12 chars, start with letter, letters/digits/_/-
+  for (const valid of ["xHome", "a123", "A_-9", "User_01-ok", "Abcdef123456"]) {
+    assert.equal(validateUsername(valid, "zh").ok, true, `Expected valid username: ${valid}`);
+    assert.equal(validateUsername(valid, "en").ok, true, `Expected valid username (en): ${valid}`);
+  }
+
+  // 2. Invalid usernames
+  const invalidUsernames = [
+    "",
+    "abc", // 3 chars (too short)
+    "Abcdef1234567", // 13 chars (too long)
+    "1234", // pure digits
+    "12345678", // pure digits
+    "1abc", // starts with digit
+    "____", // pure symbols
+    "----", // pure symbols
+    "_-__-", // pure symbols
+    "_abc", // starts with underscore
+    "-abc", // starts with hyphen
+    "ab cd", // space
+    "abc@1", // disallowed symbol
+    "用户abc", // non-ASCII
+  ];
+  for (const invalid of invalidUsernames) {
+    const rZh = validateUsername(invalid, "zh");
+    const rEn = validateUsername(invalid, "en");
+    assert.equal(rZh.ok, false, `Expected invalid username: ${invalid}`);
+    assert.equal(rEn.ok, false, `Expected invalid username (en): ${invalid}`);
+    assert.ok(rZh.error.length > 0 && rEn.error.length > 0);
+  }
+
+  // 3. Valid account passwords: 8-18 chars, digits/letters/English ASCII symbols, must have upper + lower + special
+  for (const valid of [
+    "Abcdef1!", // 8 chars
+    "Abcd!@#$", // 8 chars without digits (digits optional, upper+lower+special required)
+    "Pass_Word-2026", // 14 chars
+    "A1b2C3d4E5f6G7h8!@", // 18 chars
+    "xH~`[{}]|\\:;\"',.<>", // 18 chars with diverse English punctuation
+  ]) {
+    assert.equal(validateAccountPassword(valid, "zh").ok, true, `Expected valid password: ${valid}`);
+    assert.equal(validateAccountPassword(valid, "en").ok, true, `Expected valid password (en): ${valid}`);
+  }
+
+  // 4. Invalid account passwords
+  const invalidPasswords = [
+    "",
+    "Ab1!567", // 7 chars (too short)
+    "Ab1!567890123456789", // 19 chars (too long)
+    "abcdefgh!", // missing uppercase
+    "ABCDEFGH!", // missing lowercase
+    "Abcdef12", // missing special char
+    "12345678!", // missing upper & lower
+    "Abcd 123!", // space not allowed
+    "Abcd123！", // full-width Chinese exclamation (not English ASCII symbol)
+    "Abcd123中文!", // non-ASCII Chinese chars
+    "Abcd123!\t", // control whitespace
+  ];
+  for (const invalid of invalidPasswords) {
+    const rZh = validateAccountPassword(invalid, "zh");
+    const rEn = validateAccountPassword(invalid, "en");
+    assert.equal(rZh.ok, false, `Expected invalid password: ${invalid}`);
+    assert.equal(rEn.ok, false, `Expected invalid password (en): ${invalid}`);
+    assert.ok(rZh.error.length > 0 && rEn.error.length > 0);
+  }
+
+  console.log(
+    "[PASS] 27. Strict username (4-12, letter-first, [A-Za-z0-9_-]) & account password (8-18, upper+lower+ASCII symbol) validation"
+  );
+}
+
+async function testRegisterOtpTokenSecurityAndDomainSeparation() {
+  const jti = "11111111-2222-4333-8444-555555555555";
+  const uHash = sha256Hex("alice_2026");
+  const fpHash = sha256Hex("pushdeer|https://api2.pushdeer.com|PDU_TEST_KEY_123456");
+  const code = "482913";
+  const codeHash = hashOtpCode(code, jti);
+
+  const token = await signRegisterOtpToken({
+    jti,
+    u: uHash,
+    fp: fpHash,
+    ch: codeHash,
+  });
+
+  // 1. Valid verification
+  const verified = await verifyRegisterOtpToken(token);
+  assert.ok(verified);
+  assert.equal(verified.jti, jti);
+  assert.equal(verified.u, uHash);
+  assert.equal(verified.fp, fpHash);
+  assert.equal(verified.ch, codeHash);
+  assert.ok(getCandidateOtpHashes(code, verified.jti).includes(verified.ch));
+  assert.ok(!getCandidateOtpHashes("000000", verified.jti).includes(verified.ch));
+
+  // 2. Strict domain separation: MUST NOT verify as session, trusted device, or login OTP select token
+  assert.equal(await verifySessionToken(token), null);
+  assert.equal(await verifyTrustedDeviceToken(token), null);
+  assert.equal(await verifyOtpSelectToken(token), null);
+
+  // Reverse domain separation: session / select token MUST NOT verify as register OTP token
+  const selectTok = await signOtpSelectToken({ uid: USER_A, cv: 1 });
+  assert.equal(await verifyRegisterOtpToken(selectTok), null);
+
+  // 3. Tampering rejected
+  const tampered = `${token.slice(0, -2)}AA`;
+  assert.equal(await verifyRegisterOtpToken(tampered), null);
+
+  // 4. Expired token rejected
+  const expired = await signRegisterOtpToken(
+    { jti, u: uHash, fp: fpHash, ch: codeHash },
+    -5
+  );
+  assert.equal(await verifyRegisterOtpToken(expired), null);
+
+  console.log(
+    "[PASS] 28. Registration 2FA OTP token HMAC binding, domain separation, tamper & expiry rejection"
+  );
+}
+
 async function main() {
   await testGitHubStoragePathValidation();
   await testProdAdminCredentialsGuard();
@@ -1769,7 +2274,11 @@ async function main() {
   await testBotIdRoutesTrustedDeviceAndSuspiciousAlert();
   await testTotpRfc6238AndOtpAuthAndAad();
   await testReminderSchedulingLunarRepeatAdvanceAndAad();
-  console.log("\nALL 24 SECURITY TEST SUITES PASSED!");
+  await testMultiChannelPushSsrfFallbackAndSelectToken();
+  await testI18nDictionaryParityNormalizationAndHelpers();
+  await testStrictUsernameAndAccountPasswordValidation();
+  await testRegisterOtpTokenSecurityAndDomainSeparation();
+  console.log("\nALL 28 SECURITY TEST SUITES PASSED!");
 }
 
 main().catch((err) => {

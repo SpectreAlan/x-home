@@ -3,6 +3,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { BellRing, CheckCircle2, Clock, Volume2, X } from "lucide-react";
+import { useI18n } from "@/components/providers/I18nProvider";
 import { useToast } from "@/components/providers/ToastProvider";
 import { useVaultData } from "@/components/providers/VaultDataProvider";
 import { useVault } from "@/components/providers/VaultProvider";
@@ -26,6 +27,7 @@ export function ReminderWatcher() {
   const { user, dek, isUnlocked } = useVault();
   const { reminders, setReminders, refreshReminders } = useVaultData();
   const { showToast } = useToast();
+  const { locale, t } = useI18n();
 
   const remindersRef = useRef<DecryptedReminder[]>([]);
   const firedKeysRef = useRef<Set<string>>(new Set());
@@ -81,9 +83,9 @@ export function ReminderWatcher() {
           if (firedKeysRef.current.has(fireKey)) return;
           firedKeysRef.current.add(fireKey);
 
-          const advanceLabel = formatAdvanceLabel(r.data);
-          const repeatLabel = formatRepeatLabel(r.data);
-          const eventTimeText = formatReminderDateTime(r.nextTriggerAt);
+          const advanceLabel = formatAdvanceLabel(r.data, locale);
+          const repeatLabel = formatRepeatLabel(r.data, locale);
+          const eventTimeText = formatReminderDateTime(r.nextTriggerAt, locale);
 
           // 1. Play crisp iOS Web Audio chime
           void playReminderChime(phase);
@@ -99,8 +101,11 @@ export function ReminderWatcher() {
 
           showToast(
             phase === "advance"
-              ? `⏰ 提前提醒：${r.data.title}（${advanceLabel || "即将开始"}）`
-              : `🔔 到点提醒：${r.data.title}`,
+              ? t("reminderWatcher.advanceToast", {
+                  title: r.data.title,
+                  label: advanceLabel || t("reminderWatcher.startingSoon"),
+                })
+              : t("reminderWatcher.dueToast", { title: r.data.title }),
             "info"
           );
 
@@ -113,13 +118,24 @@ export function ReminderWatcher() {
             try {
               new Notification(
                 phase === "advance"
-                  ? `⏰ xHome 提前提醒：${r.data.title}`
-                  : `🔔 xHome 到点提醒：${r.data.title}`,
+                  ? t("reminderWatcher.notifAdvanceTitle", {
+                      title: r.data.title,
+                    })
+                  : t("reminderWatcher.notifDueTitle", {
+                      title: r.data.title,
+                    }),
                 {
                   body:
                     phase === "advance"
-                      ? `${advanceLabel || "即将到点"} · 计划时间 ${eventTimeText}`
-                      : `计划时间 ${eventTimeText} · ${repeatLabel}`,
+                      ? t("reminderWatcher.notifAdvanceBody", {
+                          label:
+                            advanceLabel || t("reminderWatcher.startingSoon"),
+                          time: eventTimeText,
+                        })
+                      : t("reminderWatcher.notifDueBody", {
+                          time: eventTimeText,
+                          repeat: repeatLabel,
+                        }),
                   icon: "/icon.svg",
                   tag: fireKey,
                 }
@@ -129,7 +145,7 @@ export function ReminderWatcher() {
             }
           }
 
-          // 4. Push via PushDeer (server atomically CAS-deduplicates across tabs & Cron)
+          // 4. Push via configured channels (server atomically CAS-deduplicates across tabs & Cron)
           void triggerReminderPush({
             id: r.id,
             phase,
@@ -139,7 +155,6 @@ export function ReminderWatcher() {
             eventTimeText,
           })
             .then(() => {
-              // Immutably mark notified in shared store so we don't re-check before next 60s sync
               const notifiedAt = new Date().toISOString();
               setReminders((prev) =>
                 prev.map((item) =>
@@ -176,7 +191,7 @@ export function ReminderWatcher() {
     checkDue();
     const timer = window.setInterval(checkDue, 5_000);
     return () => window.clearInterval(timer);
-  }, [isUnlocked, dek, user?.id, setReminders, showToast]);
+  }, [isUnlocked, dek, user?.id, setReminders, showToast, locale, t]);
 
   const handleCompleteFromAlert = async (alert: ActiveAlert) => {
     if (!dek || !user?.id) return;
@@ -193,12 +208,19 @@ export function ReminderWatcher() {
       );
       showToast(
         res.advancedToNextCycle
-          ? `已完成本轮，下次提醒：${formatReminderDateTime(res.item.nextTriggerAt)}`
-          : `已完成「${alert.reminder.data.title}」`,
+          ? t("reminderWatcher.advancedToast", {
+              time: formatReminderDateTime(res.item.nextTriggerAt, locale),
+            })
+          : t("reminderWatcher.completedToast", {
+              title: alert.reminder.data.title,
+            }),
         "success"
       );
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "操作失败", "error");
+      showToast(
+        err instanceof Error ? err.message : t("common.operationFailed"),
+        "error"
+      );
     } finally {
       setCompletingId(null);
     }
@@ -214,7 +236,7 @@ export function ReminderWatcher() {
       <AnimatePresence>
         {alerts.map((alert) => {
           const isAdvance = alert.phase === "advance";
-          const advLabel = formatAdvanceLabel(alert.reminder.data);
+          const advLabel = formatAdvanceLabel(alert.reminder.data, locale);
           return (
             <motion.div
               key={alert.key}
@@ -245,8 +267,10 @@ export function ReminderWatcher() {
                     >
                       <Clock className="h-3 w-3" />
                       {isAdvance
-                        ? `提前提醒${advLabel ? ` · ${advLabel}` : ""}`
-                        : "到点提醒"}
+                        ? t("reminderWatcher.advanceBadge", {
+                            suffix: advLabel ? ` · ${advLabel}` : "",
+                          })
+                        : t("reminderWatcher.dueBadge")}
                     </span>
                     <button
                       type="button"
@@ -255,7 +279,7 @@ export function ReminderWatcher() {
                           prev.filter((x) => x.key !== alert.key)
                         )
                       }
-                      aria-label="关闭提醒横幅"
+                      aria-label={t("reminderWatcher.closeBanner")}
                       className="rounded-full p-1 text-[var(--ios-subtext)] hover:bg-zinc-500/15"
                     >
                       <X className="h-3.5 w-3.5" />
@@ -266,9 +290,14 @@ export function ReminderWatcher() {
                     {alert.reminder.data.title}
                   </h4>
                   <p className="mt-0.5 text-[11px] text-[var(--ios-subtext)]">
-                    计划时间：{formatReminderDateTime(alert.reminder.nextTriggerAt)}
+                    {t("reminderWatcher.scheduledTime", {
+                      time: formatReminderDateTime(
+                        alert.reminder.nextTriggerAt,
+                        locale
+                      ),
+                    })}
                     {" · "}
-                    {formatRepeatLabel(alert.reminder.data)}
+                    {formatRepeatLabel(alert.reminder.data, locale)}
                   </p>
                   {alert.reminder.data.note && (
                     <p className="mt-1 line-clamp-2 text-[11px] text-[var(--ios-subtext)]">
@@ -285,15 +314,15 @@ export function ReminderWatcher() {
                     >
                       <CheckCircle2 className="h-3.5 w-3.5" />
                       {completingId === alert.reminder.id
-                        ? "处理中..."
+                        ? t("common.processing")
                         : alert.reminder.data.repeatType === "none"
-                          ? "完成并关闭"
-                          : "完成进入下轮"}
+                          ? t("reminderWatcher.completeAndClose")
+                          : t("reminderWatcher.completeNextCycle")}
                     </button>
                     <button
                       type="button"
                       onClick={() => void playReminderChime(alert.phase)}
-                      title="重播响铃"
+                      title={t("reminderWatcher.replayChime")}
                       className="rounded-xl bg-zinc-500/12 p-1.5 text-[var(--ios-text)] transition hover:bg-zinc-500/20"
                     >
                       <Volume2 className="h-3.5 w-3.5" />

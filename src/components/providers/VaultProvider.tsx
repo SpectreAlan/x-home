@@ -9,6 +9,7 @@ import React, {
   useState,
 } from "react";
 import { usePathname } from "next/navigation";
+import { useI18n } from "@/components/providers/I18nProvider";
 import { useToast } from "@/components/providers/ToastProvider";
 import { ClientApiError, securePost } from "@/lib/api-client";
 import {
@@ -20,6 +21,11 @@ import {
   verifyRotatedVaultMaterial,
   wrapBytesWithKEK,
 } from "@/lib/crypto/vault";
+import type { Locale } from "@/lib/i18n/types";
+import type {
+  PublicPushChannel,
+  PushChannelConfigPatch,
+} from "@/lib/push/types";
 import type { UserProfile } from "@/lib/types";
 
 const MAX_HEARTBEAT_INTERVAL_MS = 25_000;
@@ -48,11 +54,25 @@ interface VaultContextValue {
     minutes: number,
     currentPassword?: string
   ) => Promise<void>;
-  updatePushDeerKey: (params: {
+  updateLocale: (next: Locale) => Promise<void>;
+  upsertPushChannel: (params: {
     currentPassword: string;
     currentVaultKey: string;
-    pushdeerKey: string;
-  }) => Promise<void>;
+    channelId?: string;
+    label?: string;
+    isDefault?: boolean;
+    config: PushChannelConfigPatch;
+  }) => Promise<PublicPushChannel[]>;
+  deletePushChannel: (params: {
+    currentPassword: string;
+    currentVaultKey: string;
+    channelId: string;
+  }) => Promise<PublicPushChannel[]>;
+  setDefaultPushChannel: (params: {
+    currentPassword: string;
+    currentVaultKey: string;
+    channelId: string;
+  }) => Promise<PublicPushChannel[]>;
   changeVaultKey: (params: {
     currentPassword: string;
     currentVaultKey: string;
@@ -75,6 +95,7 @@ const PUBLIC_PATHS = ["/login", "/register"];
 export function VaultProvider({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const { showToast } = useToast();
+  const { locale, setLocale, syncLocaleFromUser, t } = useI18n();
 
   const [user, setUser] = useState<UserProfile | null>(null);
   const [dek, setDek] = useState<CryptoKey | null>(null);
@@ -121,6 +142,7 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
         }
       }
       setUser(res.user);
+      syncLocaleFromUser(res.user.locale);
       if (res.user.isLocked) {
         clearMemoryVault();
       }
@@ -140,7 +162,7 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
       setUser(null);
       return null;
     }
-  }, [clearMemoryVault, isPublicPage]);
+  }, [clearMemoryVault, isPublicPage, syncLocaleFromUser]);
 
   useEffect(() => {
     if (isPublicPage) {
@@ -169,7 +191,7 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
       clearMemoryVault();
       if (!PUBLIC_PATHS.some((p) => window.location.pathname.startsWith(p))) {
         setRedirectingToLogin(true);
-        showToast("当前会话已失效，请重新登录", "error");
+        showToast(t("vault.sessionExpired"), "error");
         window.location.replace("/login");
       } else {
         setUser(null);
@@ -188,7 +210,7 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
       window.removeEventListener("xhome:session-revoked", onSessionRevoked);
       window.removeEventListener("xhome:anti-debug-lock", onAntiDebugLock);
     };
-  }, [clearMemoryVault, refreshProfile, showToast]);
+  }, [clearMemoryVault, refreshProfile, showToast, t]);
 
   const logout = useCallback(async () => {
     // Always wipe local keys immediately
@@ -205,26 +227,23 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
       // Do NOT falsely claim server logout succeeded when revocation request failed
       setServerLogoutFailed(true);
       setUser((prev) => (prev ? { ...prev, isLocked: true } : prev));
-      showToast(
-        "本地密钥已清除，但服务端会话撤销失败，请检查网络后重试退出",
-        "error"
-      );
+      showToast(t("vault.logoutServerFailed"), "error");
     }
-  }, [clearMemoryVault, redirectToLoginImmediately, showToast]);
+  }, [clearMemoryVault, redirectToLoginImmediately, showToast, t]);
 
   const retryServerLock = useCallback(async (): Promise<boolean> => {
     try {
       await securePost("/api/auth/lock-state", { action: "lock" });
       setServerLockSyncFailed(false);
       setUser((prev) => (prev ? { ...prev, isLocked: true } : prev));
-      showToast("服务端锁定状态已同步完成", "success");
+      showToast(t("vault.serverLockSynced"), "success");
       return true;
     } catch {
       setServerLockSyncFailed(true);
-      showToast("服务端锁定仍未同步，请检查网络或退出账号", "error");
+      showToast(t("vault.serverLockRetryFailed"), "error");
       return false;
     }
-  }, [showToast]);
+  }, [showToast, t]);
 
   const lockVault = useCallback(
     async (reason: "manual" | "timeout" = "manual") => {
@@ -237,22 +256,19 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
           await securePost("/api/auth/lock-state", { action: "lock" });
           setServerLockSyncFailed(false);
           if (reason === "timeout") {
-            showToast("长时间无操作，已自动锁定（服务端已同步）", "info");
+            showToast(t("vault.lockedTimeoutToast"), "info");
           } else {
-            showToast("页面已安全锁定（服务端已同步）", "info");
+            showToast(t("vault.lockedManualToast"), "info");
           }
         } catch {
           setServerLockSyncFailed(true);
-          showToast(
-            "本地密钥已清除，但服务端锁定同步失败，请重试锁定或退出账号",
-            "error"
-          );
+          showToast(t("vault.lockSyncFailedToast"), "error");
         }
       } finally {
         lockingRef.current = false;
       }
     },
-    [clearMemoryVault, showToast]
+    [clearMemoryVault, showToast, t]
   );
 
   const isUnlocked = Boolean(user && dek && !user.isLocked);
@@ -374,7 +390,7 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
     async (vaultKey: string, opts?: UnlockOptions): Promise<boolean> => {
       const profile = opts?.profileOverride || user;
       if (!profile) {
-        throw new Error("未获取到用户信息，请重新登录");
+        throw new Error(t("vault.noUserRelogin"));
       }
 
       const isFromLockScreen = !opts?.profileOverride;
@@ -407,9 +423,9 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
                   }
                 : prev
             );
-            throw new Error("个人密钥不正确");
+            throw new Error(t("vault.invalidVaultKey"));
           }
-          throw new Error("个人密钥不正确，无法解密数据");
+          throw new Error(t("vault.invalidVaultKeyDecrypt"));
         }
 
         const importedDek = await importDEK(rawDek);
@@ -441,7 +457,7 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
                 : prev
             );
           }
-          throw new Error("解锁校验未通过，请重试");
+          throw new Error(t("vault.unlockVerifyFailed"));
         }
 
         const unlockedProfile: UserProfile = {
@@ -455,6 +471,7 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
         setServerLogoutFailed(false);
         setRedirectingToLogin(false);
         setUser(unlockedProfile);
+        syncLocaleFromUser(unlockedProfile.locale);
         setDek(importedDek);
         const now = Date.now();
         lastActivityRef.current = now;
@@ -464,7 +481,29 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
         rawDek?.fill(0);
       }
     },
-    [user, redirectToLoginImmediately]
+    [user, redirectToLoginImmediately, syncLocaleFromUser, t]
+  );
+
+  const updateLocale = useCallback(
+    async (next: Locale) => {
+      const prevLocale = user?.locale || locale;
+      setLocale(next);
+      setUser((prev) => (prev ? { ...prev, locale: next } : prev));
+      try {
+        await securePost<{ updated: boolean; locale: Locale }>(
+          "/api/auth/update-settings",
+          {
+            action: "update-locale",
+            locale: next,
+          }
+        );
+      } catch (err) {
+        setLocale(prevLocale);
+        setUser((prev) => (prev ? { ...prev, locale: prevLocale } : prev));
+        throw err;
+      }
+    },
+    [locale, setLocale, user?.locale]
   );
 
   const updateAutoLock = useCallback(
@@ -495,33 +534,119 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
     []
   );
 
-  const updatePushDeerKey = useCallback(
-    async (params: {
-      currentPassword: string;
-      currentVaultKey: string;
-      pushdeerKey: string;
-    }) => {
-      if (!user) throw new Error("未获取到当前账号信息");
-      const kek = await deriveKEK(params.currentVaultKey, user.vaultSalt);
+  const computeCurrentDekProof = useCallback(
+    async (currentVaultKey: string): Promise<string> => {
+      if (!user) throw new Error(t("vault.noCurrentAccount"));
+      const kek = await deriveKEK(currentVaultKey, user.vaultSalt);
       let rawDek: Uint8Array | null = null;
       try {
         try {
           rawDek = await unwrapBytesWithKEK(user.dekWrappedUser, kek);
         } catch {
-          throw new Error("当前个人数据密钥不正确");
+          throw new Error(t("vault.invalidCurrentVaultKey"));
         }
-        const dekProof = await computeDekProof(rawDek, user.vaultSalt);
-        await securePost("/api/auth/update-settings", {
-          action: "update-pushdeer",
-          currentPassword: params.currentPassword,
-          dekProof,
-          pushdeerKey: params.pushdeerKey.trim(),
-        });
+        return await computeDekProof(rawDek, user.vaultSalt);
       } finally {
         rawDek?.fill(0);
       }
     },
-    [user]
+    [user, t]
+  );
+
+  const upsertPushChannel = useCallback(
+    async (params: {
+      currentPassword: string;
+      currentVaultKey: string;
+      channelId?: string;
+      label?: string;
+      isDefault?: boolean;
+      config: PushChannelConfigPatch;
+    }): Promise<PublicPushChannel[]> => {
+      const dekProof = await computeCurrentDekProof(params.currentVaultKey);
+      const res = await securePost<{
+        updated: boolean;
+        pushChannels: PublicPushChannel[];
+      }>("/api/auth/update-settings", {
+        action: "upsert-push-channel",
+        currentPassword: params.currentPassword,
+        dekProof,
+        channelId: params.channelId,
+        label: params.label,
+        isDefault: params.isDefault,
+        config: params.config,
+      });
+      setUser((prev) =>
+        prev
+          ? {
+              ...prev,
+              hasPushKey: res.pushChannels.length > 0,
+              pushChannels: res.pushChannels,
+            }
+          : prev
+      );
+      return res.pushChannels;
+    },
+    [computeCurrentDekProof]
+  );
+
+  const deletePushChannel = useCallback(
+    async (params: {
+      currentPassword: string;
+      currentVaultKey: string;
+      channelId: string;
+    }): Promise<PublicPushChannel[]> => {
+      const dekProof = await computeCurrentDekProof(params.currentVaultKey);
+      const res = await securePost<{
+        updated: boolean;
+        pushChannels: PublicPushChannel[];
+      }>("/api/auth/update-settings", {
+        action: "delete-push-channel",
+        currentPassword: params.currentPassword,
+        dekProof,
+        channelId: params.channelId,
+      });
+      setUser((prev) =>
+        prev
+          ? {
+              ...prev,
+              hasPushKey: res.pushChannels.length > 0,
+              pushChannels: res.pushChannels,
+            }
+          : prev
+      );
+      return res.pushChannels;
+    },
+    [computeCurrentDekProof]
+  );
+
+  const setDefaultPushChannel = useCallback(
+    async (params: {
+      currentPassword: string;
+      currentVaultKey: string;
+      channelId: string;
+    }): Promise<PublicPushChannel[]> => {
+      const dekProof = await computeCurrentDekProof(params.currentVaultKey);
+      const res = await securePost<{
+        updated: boolean;
+        pushChannels: PublicPushChannel[];
+      }>("/api/auth/update-settings", {
+        action: "set-default-push-channel",
+        currentPassword: params.currentPassword,
+        dekProof,
+        channelId: params.channelId,
+      });
+      setUser((prev) =>
+        prev
+          ? {
+              ...prev,
+              hasPushKey: res.pushChannels.length > 0,
+              pushChannels: res.pushChannels,
+            }
+          : prev
+      );
+      return res.pushChannels;
+    },
+    [computeCurrentDekProof]
   );
 
   const changeVaultKey = useCallback(
@@ -531,18 +656,18 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
       newVaultKey: string;
     }) => {
       if (!user) {
-        throw new Error("未获取到当前账号信息");
+        throw new Error(t("vault.noCurrentAccount"));
       }
       const minLen = user.role === "admin" ? 12 : 10;
       if (params.newVaultKey.length < minLen) {
         throw new Error(
           user.role === "admin"
-            ? "管理员个人数据密钥至少需要 12 位"
-            : "新的个人数据密钥至少需要 10 位"
+            ? t("vault.adminVaultKeyMin")
+            : t("vault.userVaultKeyMin")
         );
       }
       if (params.newVaultKey === params.currentPassword) {
-        throw new Error("个人数据密钥不得与登录密码相同");
+        throw new Error(t("vault.vaultKeySameAsPassword"));
       }
 
       const oldKek = await deriveKEK(params.currentVaultKey, user.vaultSalt);
@@ -552,7 +677,7 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
         try {
           rawDek = await unwrapBytesWithKEK(user.dekWrappedUser, oldKek);
         } catch {
-          throw new Error("当前个人数据密钥不正确");
+          throw new Error(t("vault.invalidCurrentVaultKey"));
         }
 
         // Upgrade KDF to versioned OWASP PBKDF2-SHA256 600,000 iterations AND rotate unlock proof!
@@ -599,7 +724,7 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
         rawDek?.fill(0);
       }
     },
-    [user]
+    [user, t]
   );
 
   return (
@@ -616,7 +741,10 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
         lockVault,
         retryServerLock,
         updateAutoLock,
-        updatePushDeerKey,
+        updateLocale,
+        upsertPushChannel,
+        deletePushChannel,
+        setDefaultPushChannel,
         changeVaultKey,
         logout,
         refreshProfile,

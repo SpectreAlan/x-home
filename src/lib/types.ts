@@ -1,4 +1,6 @@
 import type { TotpAlgorithm } from "./crypto/totp";
+import type { Locale } from "./i18n/types";
+import type { PublicPushChannel } from "./push/types";
 import type { AdvanceUnit, RepeatType } from "./reminder-schedule";
 
 export interface NoteAttachmentRef {
@@ -164,8 +166,10 @@ export interface UserProfile {
   vaultSalt: string;
   dekWrappedUser: string;
   hasPushKey: boolean;
+  pushChannels: PublicPushChannel[];
   autoLockEnabled: boolean;
   autoLockMinutes: number;
+  locale: Locale;
   isLocked: boolean;
   lockFailedAttempts: number;
   createdAt: string;

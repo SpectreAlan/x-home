@@ -35,11 +35,16 @@ export const users = pgTable("users", {
   passwordHash: text("password_hash").notNull(),
   vaultSalt: text("vault_salt").notNull(),
   dekWrappedUser: text("dek_wrapped_user").notNull(),
+  /** Server-key encrypted multi-channel push store JSON (v1, backward-compatible with legacy plain PushDeer key) */
   pushdeerKeyEnc: text("pushdeer_key_enc").notNull(),
   dekProofHash: text("dek_proof_hash").notNull(),
   credentialVersion: integer("credential_version").default(1).notNull(),
   autoLockEnabled: boolean("auto_lock_enabled").default(false).notNull(),
   autoLockMinutes: integer("auto_lock_minutes").default(5).notNull(),
+  /** 用户界面语言偏好（"zh" | "en"），登录后自动按此语言渲染 */
+  locale: text("locale", { enum: ["zh", "en"] })
+    .default("zh")
+    .notNull(),
   isActive: boolean("is_active").default(true).notNull(),
   deletingAt: timestamp("deleting_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true })

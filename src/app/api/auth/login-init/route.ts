@@ -14,14 +14,25 @@ import {
   verifyPasswordAsync,
 } from "@/lib/crypto/server-crypto";
 import {
-  sendLoginOtpViaPushDeer,
-  sendSuspiciousLoginAlertViaPushDeer,
-} from "@/lib/pushdeer";
+  PUSH_PROVIDER_META,
+  parseStoredPushChannels,
+  sendLoginOtpViaChannel,
+  sendSuspiciousLoginAlert,
+  sortPushChannelsDefaultFirst,
+  toPublicPushChannel,
+  toPublicPushChannels,
+  type StoredPushChannel,
+} from "@/lib/push";
 import {
   consumeRateLimit,
   getRateLimitState,
   getTrustedClientIp,
 } from "@/lib/rate-limit";
+import {
+  OTP_SELECT_TOKEN_MAX_AGE_SECONDS,
+  signOtpSelectToken,
+  verifyOtpSelectToken,
+} from "@/lib/session";
 import { normalizeUuid } from "@/lib/uuid";
 
 export const dynamic = "force-dynamic";
@@ -34,14 +45,117 @@ const ACCOUNT_FAIL_WINDOW_SECONDS = 900; // 15 minutes
 const ACCOUNT_ALERT_WARN_THRESHOLD = 5;
 const ACCOUNT_CIRCUIT_BREAKER_THRESHOLD = 15;
 const ALERT_COOLDOWN_SECONDS = 1800; // 30 minutes per alert stage
+const OTP_COOLDOWN_SECONDS = 45;
 
-const schema = z.object({
+const authenticateSchema = z.object({
+  action: z.literal("authenticate").optional(),
   username: z.string().trim().min(1, "请输入用户名").max(64),
   password: z.string().min(1, "请输入登录密码").max(128),
 });
 
+const sendOtpSchema = z.object({
+  action: z.literal("send-otp"),
+  selectionToken: z.string().min(20, "验证会话已过期，请返回重新输入账号密码").max(512),
+  channelId: z.string().trim().min(1, "请选择接收验证码的推送渠道").max(64),
+});
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function dispatchOtpAndPersistChallenge(params: {
+  userId: string;
+  username: string;
+  credentialVersion: number;
+  targetChannel: StoredPushChannel;
+  allChannels: StoredPushChannel[];
+  selectionToken: string;
+}) {
+  const {
+    userId,
+    username,
+    credentialVersion,
+    targetChannel,
+    allChannels,
+    selectionToken,
+  } = params;
+
+  // Check active success cooldown BEFORE sending so failed delivery on one channel
+  // does not lock the user out from immediately switching to a backup channel.
+  const coolState = await getRateLimitState(`otp-cool:${userId}`);
+  if (coolState.count >= 1 && coolState.retryAfterSeconds > 0) {
+    throw new ApiError(
+      `验证码发送过于频繁，请 ${coolState.retryAfterSeconds} 秒后重试`,
+      429
+    );
+  }
+
+  // Hard cap total outbound send attempts (including failures) to prevent relay spam
+  const tryLimit = await consumeRateLimit({
+    key: `otp-try:${userId}`,
+    maxRequests: 3,
+    windowSeconds: 60,
+  });
+  if (!tryLimit.allowed) {
+    throw new ApiError(
+      `验证码请求过于频繁，请 ${tryLimit.retryAfterSeconds} 秒后重试`,
+      429
+    );
+  }
+
+  const challengeId = crypto.randomUUID();
+  const otpCode = generateNumericOtp(6);
+  const codeHash = hashOtpCode(otpCode, challengeId);
+  const expiresAtIso = new Date(Date.now() + 5 * 60_000).toISOString();
+
+  const providerName = PUSH_PROVIDER_META[targetChannel.config.type].name;
+  const pushRes = await sendLoginOtpViaChannel(
+    targetChannel,
+    username,
+    otpCode
+  );
+  if (!pushRes.ok) {
+    throw new ApiError(
+      `${providerName} 验证码发送失败：${pushRes.error || "请检查推送渠道配置或切换其他渠道"}`,
+      502
+    );
+  }
+
+  // Record 45s resend cooldown only once a channel actually succeeded
+  await consumeRateLimit({
+    key: `otp-cool:${userId}`,
+    maxRequests: 1,
+    windowSeconds: OTP_COOLDOWN_SECONDS,
+  }).catch(() => {});
+
+  const neonSql = getNeonSql();
+  const inserted = (await neonSql`
+    INSERT INTO otp_challenges (id, user_id, code_hash, credential_version, attempts, expires_at)
+    SELECT ${challengeId}::uuid, ${userId}::uuid, ${codeHash}::text, ${credentialVersion}::int, 0, ${expiresAtIso}::timestamptz
+    WHERE EXISTS (
+      SELECT 1 FROM users
+      WHERE id = ${userId}::uuid
+        AND is_active = true
+        AND deleting_at IS NULL
+        AND credential_version = ${credentialVersion}::int
+    )
+    RETURNING id
+  `) as Array<{ id: string }>;
+
+  if (inserted.length === 0) {
+    throw new ApiError("账号安全设置刚发生变更，请重新发起登录", 409);
+  }
+
+  const selectedPublic = toPublicPushChannel(targetChannel);
+  return {
+    status: "otp_sent" as const,
+    challengeId,
+    expiresInSeconds: 300,
+    maskedHint: selectedPublic.maskedHint,
+    selectedChannel: selectedPublic,
+    channels: toPublicPushChannels(allChannels),
+    selectionToken,
+  };
 }
 
 export const POST = withEncryptedApi(
@@ -60,7 +174,67 @@ export const POST = withEncryptedApi(
   },
   async ({ req, body, trustedDevice }) => {
     await ensureSystemBootstrapped();
-    const parsed = schema.safeParse(body);
+
+    const maybeAction =
+      body && typeof body === "object"
+        ? (body as { action?: unknown }).action
+        : undefined;
+
+    // Branch B: Authenticated user (holding short-lived HMAC selectionToken) picked a push channel
+    if (maybeAction === "send-otp") {
+      const parsedSend = sendOtpSchema.safeParse(body);
+      if (!parsedSend.success) {
+        throw new ApiError(
+          parsedSend.error.issues[0]?.message || "请选择有效的推送渠道",
+          400
+        );
+      }
+
+      const tokenPayload = await verifyOtpSelectToken(
+        parsedSend.data.selectionToken
+      );
+      if (!tokenPayload) {
+        throw new ApiError("登录验证会话已过期，请返回重新输入账号密码", 401);
+      }
+
+      const db = getDb();
+      const [user] = await db
+        .select()
+        .from(users)
+        .where(eq(users.id, normalizeUuid(tokenPayload.uid)))
+        .limit(1);
+
+      if (
+        !user ||
+        !user.isActive ||
+        user.deletingAt ||
+        user.credentialVersion !== tokenPayload.cv
+      ) {
+        throw new ApiError("账号状态或安全设置已变更，请返回重新登录", 401);
+      }
+
+      const channels = sortPushChannelsDefaultFirst(
+        parseStoredPushChannels(decryptWithServerKey(user.pushdeerKeyEnc))
+      );
+      const targetChannel = channels.find(
+        (c) => c.id === parsedSend.data.channelId
+      );
+      if (!targetChannel) {
+        throw new ApiError("所选推送渠道不存在，请返回重新登录", 400);
+      }
+
+      return dispatchOtpAndPersistChallenge({
+        userId: user.id,
+        username: user.username,
+        credentialVersion: user.credentialVersion,
+        targetChannel,
+        allChannels: channels,
+        selectionToken: parsedSend.data.selectionToken,
+      });
+    }
+
+    // Branch A: Step 1 — verify username & password first (strict anti-enumeration)
+    const parsed = authenticateSchema.safeParse(body);
     if (!parsed.success) {
       throw new ApiError(parsed.error.issues[0]?.message || "请输入账号密码", 400);
     }
@@ -134,7 +308,7 @@ export const POST = withEncryptedApi(
         retryAfterSeconds: ACCOUNT_FAIL_WINDOW_SECONDS,
       }));
 
-      // Send throttled PushDeer security alert AFTER response flushes (zero timing side-channel)
+      // Send throttled security alert AFTER response flushes (zero timing side-channel)
       if (
         user &&
         user.isActive &&
@@ -157,9 +331,11 @@ export const POST = withEncryptedApi(
               windowSeconds: ALERT_COOLDOWN_SECONDS,
             });
             if (!alertCooldown.allowed) return;
-            const pushkey = decryptWithServerKey(targetPushEnc);
-            if (!pushkey || !pushkey.trim()) return;
-            await sendSuspiciousLoginAlertViaPushDeer(pushkey, {
+            const channels = parseStoredPushChannels(
+              decryptWithServerKey(targetPushEnc)
+            );
+            if (channels.length === 0) return;
+            await sendSuspiciousLoginAlert(channels, {
               username: targetUsername,
               failedCount,
               windowMinutes: Math.round(ACCOUNT_FAIL_WINDOW_SECONDS / 60),
@@ -188,62 +364,39 @@ export const POST = withEncryptedApi(
       throw new ApiError("该账号已被管理员停用", 403);
     }
 
-    const pushkey = decryptWithServerKey(user.pushdeerKeyEnc);
-    if (!pushkey || !pushkey.trim()) {
+    const channels = sortPushChannelsDefaultFirst(
+      parseStoredPushChannels(decryptWithServerKey(user.pushdeerKeyEnc))
+    );
+    if (channels.length === 0) {
       throw new ApiError(
-        "该账号尚未配置 PushDeer Key（管理员请在环境变量设置 ADMIN_INIT_PUSHKEY）",
+        "该账号尚未配置验证码推送渠道（管理员请在环境变量设置 ADMIN_INIT_PUSHKEY）",
         400
       );
     }
 
-    const cooldownRes = await consumeRateLimit({
-      key: `otp-cool:${user.id}`,
-      maxRequests: 1,
-      windowSeconds: 45,
+    const selectionToken = await signOtpSelectToken({
+      uid: user.id,
+      cv: user.credentialVersion,
     });
-    if (!cooldownRes.allowed) {
-      throw new ApiError(
-        `验证码发送过于频繁，请 ${cooldownRes.retryAfterSeconds} 秒后重试`,
-        429
-      );
+
+    // If user configured multiple push channels, present the sanitized channel list for free choice
+    if (channels.length > 1) {
+      return {
+        status: "select_channel" as const,
+        expiresInSeconds: OTP_SELECT_TOKEN_MAX_AGE_SECONDS,
+        selectionToken,
+        channels: toPublicPushChannels(channels),
+      };
     }
 
-    const challengeId = crypto.randomUUID();
-    const otpCode = generateNumericOtp(6);
-    const codeHash = hashOtpCode(otpCode, challengeId);
-    const expiresAtIso = new Date(Date.now() + 5 * 60_000).toISOString();
-    const expectedCredVersion = user.credentialVersion;
-
-    const pushRes = await sendLoginOtpViaPushDeer(pushkey, user.username, otpCode);
-    if (!pushRes.ok) {
-      throw new ApiError(
-        `PushDeer 验证码发送失败：${pushRes.error || "请检查 PushKey"}`,
-        502
-      );
-    }
-
-    const neonSql = getNeonSql();
-    const inserted = (await neonSql`
-      INSERT INTO otp_challenges (id, user_id, code_hash, credential_version, attempts, expires_at)
-      SELECT ${challengeId}::uuid, ${user.id}::uuid, ${codeHash}::text, ${expectedCredVersion}::int, 0, ${expiresAtIso}::timestamptz
-      WHERE EXISTS (
-        SELECT 1 FROM users
-        WHERE id = ${user.id}::uuid
-          AND is_active = true
-          AND deleting_at IS NULL
-          AND credential_version = ${expectedCredVersion}::int
-      )
-      RETURNING id
-    `) as Array<{ id: string }>;
-
-    if (inserted.length === 0) {
-      throw new ApiError("账号安全设置刚发生变更，请重新发起登录", 409);
-    }
-
-    return {
-      challengeId,
-      expiresInSeconds: 300,
-      maskedHint: `${pushkey.slice(0, 4)}****${pushkey.slice(-4)}`,
-    };
+    // Single push channel configured -> dispatch OTP immediately for zero extra clicks
+    return dispatchOtpAndPersistChallenge({
+      userId: user.id,
+      username: user.username,
+      credentialVersion: user.credentialVersion,
+      targetChannel: channels[0],
+      allChannels: channels,
+      selectionToken,
+    });
   }
 );

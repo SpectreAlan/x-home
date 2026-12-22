@@ -4,7 +4,7 @@
   <a href="./README.md">简体中文</a> | <strong>English</strong>
 </p>
 
-A serverless, zero-cost, **strict zero-knowledge** end-to-end encrypted personal workspace built with **Next.js 15 (App Router)**, **Neon Postgres (Vercel Free Tier)**, **GitHub Contents API Encrypted File Storage**, **PushDeer 2FA**, and **Vercel BotID**.
+A serverless, zero-cost, **strict zero-knowledge** end-to-end encrypted personal workspace built with **Next.js 15 (App Router)**, **Neon Postgres (Vercel Free Tier)**, **GitHub Contents API Encrypted File Storage**, **Pluggable Multi-Channel Push 2FA (PushDeer / Bark / ntfy / Telegram Bot)**, and **Vercel BotID**.
 
 ---
 
@@ -14,9 +14,9 @@ A serverless, zero-cost, **strict zero-knowledge** end-to-end encrypted personal
 - **Encrypted Notes (`/notes`)**: Color tags, pinning, custom self-destruct TTL, clipboard screenshot paste, and multi-file attachments (client-side AES-256 encrypted and uploaded to GitHub; deleting a note atomically purges all attached files).
 - **Bookmark & Password Vault (`/bookmarks`)**: Encrypted storage for URLs, usernames, passwords, notes, built-in strong password generator, plus optional embedded **2FA TOTP live codes** with one-click copy.
 - **Standalone 2FA Authenticator (`/totp`)**: Pure browser-side RFC 6238 TOTP generator via Web Crypto (SHA1 / SHA256 / SHA512, 6/8 digits, custom periods); supports manual entry, `otpauth://` URI paste, and offline QR code image/screenshot decoding via Canvas + `jsQR` (images never leave your browser).
-- **Reminders (`/reminders`)**: Supports one-time / daily / weekly / monthly / yearly (Gregorian & **Chinese Lunar calendar**) / custom day intervals, custom advance alerts (minutes/hours/days), in-app iOS banners + Web Audio chime + browser notifications + offline Cron PushDeer delivery (atomic CAS deduplication prevents duplicate pushes across open tabs and Cron).
+- **Reminders (`/reminders`)**: Supports one-time / daily / weekly / monthly / yearly (Gregorian & **Chinese Lunar calendar**) / custom day intervals, custom advance alerts (minutes/hours/days), in-app iOS banners + Web Audio chime + browser notifications + offline Cron multi-channel push delivery (default channel first with automatic fallback, atomic CAS deduplication prevents duplicate pushes across open tabs and Cron).
 - **Encrypted File Backup (`/files`)**: Auto-generates an unbiased 12-character random alphanumeric password in the browser, packages files into WinZip **AES-256 encrypted ZIPs** (internal entry name obfuscated as `payload.bin`), and uploads in 2.2 MB chunks over encrypted API transport to a private GitHub repository; supports one-click in-browser decryption & download and TTL auto-destruction.
-- **Security & Settings (`/settings`)**: Server-synchronized inactivity auto-lock (1–1440 min; resets on activity and keeps wall-clock timing in background tabs), floating one-click manual lock, theme switcher, password change, PushDeer rebinding, and online personal Vault Key rotation.
+- **Security & Settings (`/settings`)**: **Chinese / English i18n (switchable on Login & Register, persisted per user in PostgreSQL `users.locale`, automatically applied after login across devices)**, server-synchronized inactivity auto-lock (1–1440 min; resets on activity and keeps wall-clock timing in background tabs), floating one-click manual lock, theme switcher, password change, **pluggable multi-channel push management (add/edit/delete/set default for PushDeer, Bark, ntfy, Telegram Bot; free channel selection at login)**, and online personal Vault Key rotation.
 - **Strict Zero-Knowledge Admin Console (`/admin`)**: Retains **only** registration channel toggle, user enable/disable, cascade account deletion (purges DB rows & GitHub chunks), and per-user record count & `200 MB` storage quota statistics — **zero admin key escrow or cross-user decryption backdoors**.
 
 ---
@@ -45,7 +45,7 @@ flowchart TB
   subgraph Infra["External Infrastructure (Free Tier)"]
     PG[("Neon PostgreSQL<br/>Ciphertexts / Hashes / Sessions / Outbox")]
     GH[("Private GitHub Repo<br/>AES-256 Encrypted ZIP Chunks Only")]
-    PD["PushDeer Service<br/>Login 2FA OTP / Security Alerts / Reminders"]
+    PD["Pluggable Multi-Channel Push<br/>PushDeer / Bark / ntfy / Telegram<br/>Login 2FA OTP / Security Alerts / Reminders"]
   end
 
   UI <--> Store
@@ -70,15 +70,15 @@ src/
 ├── app/
 │   ├── layout.tsx                    # Root layout: AntiDebugGuard → Theme → Toast → Confirm → Vault → VaultData
 │   ├── page.tsx                      # Home dashboard (global in-memory search, calendar/today widgets, pinned items)
-│   ├── login/ & register/            # 3-factor login (Password + PushDeer OTP + Vault Key) & registration
+│   ├── login/ & register/            # 3-factor login (Password + Multi-Channel OTP Selection + Vault Key) & registration
 │   ├── notes/ bookmarks/ totp/       # Encrypted notes (with attachments), bookmark vault, 2FA authenticator
 │   ├── reminders/ files/             # Reminders (Gregorian/Lunar + advance alerts), encrypted file backup
-│   ├── settings/ admin/              # Security settings & strict zero-knowledge admin console
+│   ├── settings/ admin/              # Security settings (multi-channel push manager) & strict zero-knowledge admin console
 │   └── api/
 │       ├── handshake/                # Serves server ECDH P-256 transport public key
-│       ├── auth/                     # login-init / login-verify / register / logout / me / lock-state / update-settings / test-pushdeer / public-config
+│       ├── auth/                     # login-init / login-verify / register / logout / me / lock-state / update-settings / test-push / public-config
 │       ├── notes/ bookmarks/ totp/   # Vault CRUD (strict single-owner isolation + transactional quota locks)
-│       ├── reminders/                # Reminder CRUD + cycle advancement + atomic CAS PushDeer trigger
+│       ├── reminders/                # Reminder CRUD + cycle advancement + atomic CAS multi-channel push trigger
 │       ├── files/                    # upload-chunk / finalize / download-chunk / list-update-delete
 │       ├── admin/                    # Strict zero-knowledge admin API (toggle/disable/cascade-delete/quotas only)
 │       └── cron/cleanup/             # Scheduled cleanup (GitHub Actions every 10m + Vercel Cron fallback)
@@ -95,6 +95,7 @@ src/
 │   └── rotate-server-key.ts          # Zero-downtime v2:<kid> server data key rotation script
 └── lib/
     ├── api-wrapper.ts                # Unified encrypted API gateway (auth / BotID / rate-limit / replay / lock gate)
+    ├── push/                         # Pluggable multi-channel push (PushDeer / Bark / ntfy / Telegram) + SSRF guard + failover
     ├── crypto/
     │   ├── vault.ts                  # Zero-knowledge envelope crypto (PBKDF2 600k / DEK / salt-bound Proof / v2 AAD)
     │   ├── transport-shared.ts       # Shared ECDH + HKDF + AES-GCM transport encryption primitives
@@ -146,13 +147,13 @@ flowchart LR
 ### Layer 4: Authentication, Anti-Stuffing & Lock-Screen Gate
 - **Three-Factor Login**:
   1. Username + Password (async `scrypt` with concurrency semaphore + constant-time dummy `scrypt` for nonexistent usernames to mitigate timing enumeration);
-  2. PushDeer 6-digit OTP (HMAC-SHA256 stored, 5-minute TTL, max 5 attempts, bound to `credential_version`);
+  2. Multi-channel 6-digit OTP (PushDeer / Bark / ntfy / Telegram Bot; users with multiple configured channels freely choose one at login; HMAC-SHA256 stored, 5-minute TTL, max 5 attempts, bound to `credential_version`; custom endpoints enforce HTTPS + public DNS IP checks against SSRF);
   3. Local Vault Key decryption + server-verified `dekProof` via `/api/auth/lock-state` (until unlocked, all vault & admin endpoints return `HTTP 423`).
 - **Four-Layer Brute-Force Defense**:
-  1. **Vercel BotID**: Enforced pre-decrypt and pre-DB on `/api/auth/login-init`, `/api/auth/login-verify`, `/api/auth/register`, and `/api/auth/test-pushdeer`;
+  1. **Vercel BotID**: Enforced pre-decrypt and pre-DB on `/api/auth/login-init`, `/api/auth/login-verify`, `/api/auth/register`, and `/api/auth/test-push`;
   2. **Multi-Dimensional Atomic Rate Limits**: In-memory burst limiter + PostgreSQL atomic shared ingress budgets + `(IP, username)` pair limits;
   3. **Account Circuit Breaker + Trusted Device Bypass**: 15 failed attempts in 15 minutes trips a circuit breaker for untrusted devices (stopping distributed random-IP stuffing), while the owner's domain-separated `xhome_trusted_device` cookie (bound to `uid + credential_version`) bypasses lockout on an isolated quota bucket;
-  4. **PushDeer Security Alerts**: Throttled asynchronous alerts with masked source IPs on repeated login failures.
+  4. **Real-Time Security Alerts**: Throttled asynchronous alerts with masked source IPs on repeated login failures (default channel first with automatic fallback).
 - **Unified Vault Key Lock Screen**: Supports one-click floating lock and server-synced inactivity countdown (resets on real user interaction and continues timing in background tabs). Unlocking is serialized under per-session burst limiting + PostgreSQL `user-sec` advisory lock; 3 failed attempts immediately revoke the session and redirect silently to `/login`.
 
 ---
@@ -162,7 +163,7 @@ flowchart LR
 | Threat Scenario | Other Users' Core Data (Notes / Passwords / 2FA / Reminder Notes / Files) | Notes |
 | :--- | :--- | :--- |
 | Leaked source code + DB backup + ALL admin credentials (incl. Admin Vault Key) | **Unbreakable** | Zero admin escrow keys; zero cross-user APIs |
-| Offline leak of source code + DB backup + ALL Vercel env vars | **Core vault data unbreakable** | Reminder titles (`reminders.push_title_enc`) are server-key encrypted to support offline Cron PushDeer alerts, so only reminder titles & PushDeer keys are exposed in this scenario |
+| Offline leak of source code + DB backup + ALL Vercel env vars | **Core vault data unbreakable** | Reminder titles (`reminders.push_title_enc`) are server-key encrypted to support offline Cron alerts, so only reminder titles & push channel configs are exposed in this scenario |
 | Attacker compromises Vercel / GitHub account and deploys malicious frontend JS | Historical offline users remain safe; **future online users entering their Vault Key can be intercepted** | Inherent physical boundary of all web-based E2EE apps; always enable 2FA on GitHub & Vercel and remove `ADMIN_INIT_*` env vars after bootstrap |
 
 ---
@@ -205,7 +206,7 @@ Add two secrets under your GitHub repository's **Settings → Secrets and variab
 - `XHOME_SITE_URL`: Your production URL (e.g. `https://x.vercelpro.com`)
 - `CRON_SECRET`: Must match `CRON_SECRET` in Vercel
 
-[.github/workflows/ttl-cleanup.yml](./.github/workflows/ttl-cleanup.yml) triggers `/api/cron/cleanup` every 10 minutes for TTL purging, GitHub deletion outbox draining, and offline PushDeer reminders; [vercel.json](./vercel.json) provides a daily fallback schedule.
+[.github/workflows/ttl-cleanup.yml](./.github/workflows/ttl-cleanup.yml) triggers `/api/cron/cleanup` every 10 minutes for TTL purging, GitHub deletion outbox draining, and offline multi-channel reminder pushes; [vercel.json](./vercel.json) provides a daily fallback schedule.
 
 ---
 

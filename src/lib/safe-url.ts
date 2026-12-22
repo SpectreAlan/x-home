@@ -1,3 +1,5 @@
+import { getActiveClientLocale, type Locale } from "./i18n/types";
+
 const SCHEME_REGEX = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
 const IPV4_REGEX = /^(?:\d{1,3}\.){3}\d{1,3}$/;
 
@@ -44,14 +46,24 @@ function isValidHostname(hostname: string): boolean {
  * - Permits valid intranet/IPv4/localhost hosts for personal workspace usage.
  */
 export function validateAndNormalizeBookmarkUrl(
-  raw: string
+  raw: string,
+  locale?: Locale
 ): { ok: true; url: string } | { ok: false; error: string } {
+  const isEn = (locale ?? getActiveClientLocale()) === "en";
   const trimmed = raw.trim();
   if (!trimmed) {
-    return { ok: false, error: "请输入有效的网址" };
+    return {
+      ok: false,
+      error: isEn ? "Please enter a valid URL" : "请输入有效的网址",
+    };
   }
   if (/[\s\u0000-\u001f\u007f]/.test(trimmed)) {
-    return { ok: false, error: "网址不能包含空格或控制字符" };
+    return {
+      ok: false,
+      error: isEn
+        ? "URL cannot contain spaces or control characters"
+        : "网址不能包含空格或控制字符",
+    };
   }
 
   const candidate = SCHEME_REGEX.test(trimmed) ? trimmed : `https://${trimmed}`;
@@ -62,18 +74,27 @@ export function validateAndNormalizeBookmarkUrl(
   } catch {
     return {
       ok: false,
-      error: "网址格式无效，请输入如 https://example.com 的有效地址",
+      error: isEn
+        ? "Invalid URL format. Enter a valid address such as https://example.com"
+        : "网址格式无效，请输入如 https://example.com 的有效地址",
     };
   }
 
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    return { ok: false, error: "仅支持 http:// 或 https:// 协议的网址" };
+    return {
+      ok: false,
+      error: isEn
+        ? "Only http:// and https:// URLs are supported"
+        : "仅支持 http:// 或 https:// 协议的网址",
+    };
   }
 
   if (!isValidHostname(parsed.hostname)) {
     return {
       ok: false,
-      error: "域名或主机名格式无效（示例：https://example.com 或 192.168.1.1:8080）",
+      error: isEn
+        ? "Invalid domain or host format (e.g. https://example.com or 192.168.1.1:8080)"
+        : "域名或主机名格式无效（示例：https://example.com 或 192.168.1.1:8080）",
     };
   }
 

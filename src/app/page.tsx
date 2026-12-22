@@ -22,6 +22,7 @@ import {
   StickyNote,
 } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
+import { useI18n } from "@/components/providers/I18nProvider";
 import { useToast } from "@/components/providers/ToastProvider";
 import { useVaultData } from "@/components/providers/VaultDataProvider";
 import { useVault } from "@/components/providers/VaultProvider";
@@ -54,6 +55,7 @@ export default function HomePage() {
     refreshAllVault,
   } = useVaultData();
   const { showToast } = useToast();
+  const { locale, t } = useI18n();
 
   const loading = !allVaultLoaded;
   const [query, setQuery] = useState("");
@@ -66,17 +68,23 @@ export default function HomePage() {
     try {
       await refreshAllVault({ force: true });
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "刷新数据失败", "error");
+      showToast(
+        err instanceof Error ? err.message : t("common.refreshFailed"),
+        "error"
+      );
     }
-  }, [dek, refreshAllVault, showToast]);
+  }, [dek, refreshAllVault, showToast, t]);
 
   useEffect(() => {
     if (isUnlocked) {
       refreshAllVault({ silent: true }).catch((err) => {
-        showToast(err instanceof Error ? err.message : "加载数据失败", "error");
+        showToast(
+          err instanceof Error ? err.message : t("common.loadFailed"),
+          "error"
+        );
       });
     }
-  }, [isUnlocked, refreshAllVault, showToast]);
+  }, [isUnlocked, refreshAllVault, showToast, t]);
 
   const handleCompleteReminder = useCallback(
     async (reminder: DecryptedReminder) => {
@@ -91,25 +99,30 @@ export default function HomePage() {
         );
         showToast(
           res.advancedToNextCycle
-            ? `已完成本轮，下次提醒：${formatReminderDateTime(res.item.nextTriggerAt)}`
-            : `已完成并关闭「${reminder.data.title}」`,
+            ? t("reminderWatcher.advancedToast", {
+                time: formatReminderDateTime(res.item.nextTriggerAt, locale),
+              })
+            : t("home.reminderClosedToast", { title: reminder.data.title }),
           "success"
         );
       } catch (err) {
-        showToast(err instanceof Error ? err.message : "操作失败", "error");
+        showToast(
+          err instanceof Error ? err.message : t("common.operationFailed"),
+          "error"
+        );
       } finally {
         setCompletingReminderId(null);
       }
     },
-    [dek, user?.id, setReminders, showToast]
+    [dek, user?.id, setReminders, showToast, locale, t]
   );
 
   const copyText = async (text: string, label: string) => {
     try {
       await navigator.clipboard.writeText(text);
-      showToast(`已复制${label}`, "success");
+      showToast(t("common.copiedItem", { label }), "success");
     } catch {
-      showToast("复制失败，请手动复制", "error");
+      showToast(t("common.copyFailed"), "error");
     }
   };
 
@@ -123,7 +136,7 @@ export default function HomePage() {
           (!q ||
             n.data.title.toLowerCase().includes(q) ||
             n.data.content.toLowerCase().includes(q) ||
-            n.data.tags.some((t) => t.toLowerCase().includes(q)))
+            n.data.tags.some((tag) => tag.toLowerCase().includes(q)))
       ),
     [notes, q]
   );
@@ -144,12 +157,12 @@ export default function HomePage() {
   const pinnedTotps = useMemo(
     () =>
       totps.filter(
-        (t) =>
-          t.isPinned &&
+        (item) =>
+          item.isPinned &&
           (!q ||
-            t.data.issuer.toLowerCase().includes(q) ||
-            t.data.account.toLowerCase().includes(q) ||
-            t.data.note.toLowerCase().includes(q))
+            item.data.issuer.toLowerCase().includes(q) ||
+            item.data.account.toLowerCase().includes(q) ||
+            item.data.note.toLowerCase().includes(q))
       ),
     [totps, q]
   );
@@ -186,7 +199,7 @@ export default function HomePage() {
         (n) =>
           n.data.title.toLowerCase().includes(q) ||
           n.data.content.toLowerCase().includes(q) ||
-          n.data.tags.some((t) => t.toLowerCase().includes(q))
+          n.data.tags.some((tag) => tag.toLowerCase().includes(q))
       ),
       bookmarks: bookmarks.filter(
         (b) =>
@@ -196,11 +209,11 @@ export default function HomePage() {
           b.data.note.toLowerCase().includes(q)
       ),
       totps: totps.filter(
-        (t) =>
-          t.data.issuer.toLowerCase().includes(q) ||
-          t.data.account.toLowerCase().includes(q) ||
-          t.data.category.toLowerCase().includes(q) ||
-          t.data.note.toLowerCase().includes(q)
+        (item) =>
+          item.data.issuer.toLowerCase().includes(q) ||
+          item.data.account.toLowerCase().includes(q) ||
+          item.data.category.toLowerCase().includes(q) ||
+          item.data.note.toLowerCase().includes(q)
       ),
       reminders: reminders.filter(
         (r) =>
@@ -241,12 +254,20 @@ export default function HomePage() {
     );
   }, [notes, bookmarks, totps, reminders, files]);
 
+  const searchTotal = searchResults
+    ? searchResults.notes.length +
+      searchResults.bookmarks.length +
+      searchResults.totps.length +
+      searchResults.reminders.length +
+      searchResults.files.length
+    : 0;
+
   return (
     <AppShell>
       <div className="space-y-7">
         {/* Top iOS Large Title + Quick Actions */}
         <header className="space-y-3 md:flex md:items-end md:justify-end md:space-y-0">
-          {/* Mobile Header: Row 1 = Logo + Quick Actions, Row 2 = "你好，xxx" (large) + "xHome 端到端加密工作台" (small right) */}
+          {/* Mobile Header */}
           <div className="space-y-3 md:hidden">
             <div className="flex items-center justify-between gap-2">
               <div className="flex min-w-0 items-center gap-2.5">
@@ -259,7 +280,7 @@ export default function HomePage() {
                   onClick={handleManualRefresh}
                   disabled={allVaultRefreshing}
                   className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-zinc-500/12 text-[var(--ios-text)] transition hover:bg-zinc-500/20 active:scale-90"
-                  title="刷新数据"
+                  title={t("common.refreshData")}
                 >
                   <RefreshCw
                     className={`h-4 w-4 ${allVaultRefreshing ? "animate-spin" : ""}`}
@@ -270,14 +291,16 @@ export default function HomePage() {
                   className="ios-btn-primary inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-3.5 py-2 text-xs font-semibold"
                 >
                   <Plus className="h-3.5 w-3.5 shrink-0" />
-                  记一条便签
+                  {t("home.quickNote")}
                 </Link>
               </div>
             </div>
 
             <div className="flex items-baseline justify-between gap-2">
               <h1 className="truncate text-[26px] font-bold leading-tight tracking-tight">
-                你好，{user?.username || "朋友"}
+                {t("home.greeting", {
+                  username: user?.username || t("home.friend"),
+                })}
               </h1>
             </div>
           </div>
@@ -289,7 +312,7 @@ export default function HomePage() {
               onClick={handleManualRefresh}
               disabled={allVaultRefreshing}
               className="flex h-10 w-10 items-center justify-center rounded-full bg-zinc-500/12 text-[var(--ios-text)] transition hover:bg-zinc-500/20 active:scale-90"
-              title="刷新数据"
+              title={t("common.refreshData")}
             >
               <RefreshCw
                 className={`h-4 w-4 ${allVaultRefreshing ? "animate-spin" : ""}`}
@@ -300,7 +323,7 @@ export default function HomePage() {
               className="ios-btn-primary inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-4 py-2.5 text-sm font-semibold"
             >
               <Plus className="h-4 w-4" />
-              记一条便签
+              {t("home.quickNote")}
             </Link>
           </div>
         </header>
@@ -312,7 +335,7 @@ export default function HomePage() {
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="全局搜索已解密的便签、收藏网站、2FA 令牌、提醒事项或备份文件..."
+            placeholder={t("home.searchPlaceholder")}
             className="ios-input w-full rounded-2xl py-3.5 pl-11 pr-4 text-sm"
           />
         </div>
@@ -321,22 +344,11 @@ export default function HomePage() {
         {searchResults ? (
           <section className="space-y-4">
             <h2 className="text-sm font-semibold text-[var(--ios-subtext)]">
-              搜索结果（
-              {searchResults.notes.length +
-                searchResults.bookmarks.length +
-                searchResults.totps.length +
-                searchResults.reminders.length +
-                searchResults.files.length}{" "}
-              项）
+              {t("home.searchResultsCount", { count: searchTotal })}
             </h2>
-            {searchResults.notes.length +
-              searchResults.bookmarks.length +
-              searchResults.totps.length +
-              searchResults.reminders.length +
-              searchResults.files.length ===
-            0 ? (
+            {searchTotal === 0 ? (
               <div className="ios-card rounded-[22px] p-8 text-center text-sm text-[var(--ios-subtext)]">
-                未找到匹配「{query}」的记录
+                {t("home.searchEmpty", { query })}
               </div>
             ) : (
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -344,12 +356,13 @@ export default function HomePage() {
                   <div key={n.id} className="ios-card rounded-[20px] p-4">
                     <div className="flex items-center justify-between gap-2">
                       <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#FF9500]">
-                        <StickyNote className="h-3.5 w-3.5" /> 便签
+                        <StickyNote className="h-3.5 w-3.5" />{" "}
+                        {t("home.typeNote")}
                       </span>
                       <TtlBadge expiresAt={n.expiresAt} />
                     </div>
                     <h3 className="mt-2 truncate font-semibold">
-                      {n.data.title || "无标题便签"}
+                      {n.data.title || t("home.untitledNote")}
                     </h3>
                     <p className="mt-1 line-clamp-2 text-xs text-[var(--ios-subtext)]">
                       {n.data.content}
@@ -357,16 +370,18 @@ export default function HomePage() {
                     <div className="mt-3 flex items-center justify-between">
                       <button
                         type="button"
-                        onClick={() => copyText(n.data.content, "便签内容")}
+                        onClick={() =>
+                          copyText(n.data.content, t("home.copyNoteContent"))
+                        }
                         className="inline-flex items-center gap-1 rounded-full bg-zinc-500/10 px-2.5 py-1 text-xs font-medium hover:bg-zinc-500/20"
                       >
-                        <Copy className="h-3 w-3" /> 复制
+                        <Copy className="h-3 w-3" /> {t("common.copy")}
                       </button>
                       <Link
                         href="/notes"
                         className="text-xs font-medium text-[var(--ios-tint)]"
                       >
-                        查看详情
+                        {t("common.viewDetails")}
                       </Link>
                     </div>
                   </div>
@@ -375,7 +390,8 @@ export default function HomePage() {
                   <div key={b.id} className="ios-card rounded-[20px] p-4">
                     <div className="flex items-center justify-between gap-2">
                       <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#5856D6]">
-                        <Globe className="h-3.5 w-3.5" /> 收藏网站
+                        <Globe className="h-3.5 w-3.5" />{" "}
+                        {t("home.typeBookmark")}
                       </span>
                       <TtlBadge expiresAt={b.expiresAt} />
                     </div>
@@ -387,19 +403,23 @@ export default function HomePage() {
                       {b.data.username && (
                         <button
                           type="button"
-                          onClick={() => copyText(b.data.username, "用户名")}
+                          onClick={() =>
+                            copyText(b.data.username, t("home.copyUsername"))
+                          }
                           className="rounded-full bg-zinc-500/10 px-2.5 py-1 text-xs font-medium hover:bg-zinc-500/20"
                         >
-                          复制账号
+                          {t("home.copyAccountBtn")}
                         </button>
                       )}
                       {b.data.password && (
                         <button
                           type="button"
-                          onClick={() => copyText(b.data.password, "密码")}
+                          onClick={() =>
+                            copyText(b.data.password, t("home.copyPassword"))
+                          }
                           className="rounded-full bg-[#5856D6]/12 px-2.5 py-1 text-xs font-medium text-[#5856D6] hover:bg-[#5856D6]/20"
                         >
-                          复制密码
+                          {t("home.copyPasswordBtn")}
                         </button>
                       )}
                       {b.data.totp?.secret && (
@@ -412,31 +432,32 @@ export default function HomePage() {
                     </div>
                   </div>
                 ))}
-                {searchResults.totps.map((t) => (
-                  <div key={t.id} className="ios-card rounded-[20px] p-4">
+                {searchResults.totps.map((item) => (
+                  <div key={item.id} className="ios-card rounded-[20px] p-4">
                     <div className="flex items-center justify-between gap-2">
                       <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#008E88] dark:text-[#30D5C8]">
-                        <ShieldCheck className="h-3.5 w-3.5" /> 2FA 令牌
+                        <ShieldCheck className="h-3.5 w-3.5" />{" "}
+                        {t("home.typeTotp")}
                       </span>
-                      <TtlBadge expiresAt={t.expiresAt} />
+                      <TtlBadge expiresAt={item.expiresAt} />
                     </div>
                     <h3 className="mt-2 truncate font-semibold">
-                      {t.data.issuer}
+                      {item.data.issuer}
                     </h3>
-                    {t.data.account && (
+                    {item.data.account && (
                       <p className="mt-0.5 truncate text-xs text-[var(--ios-subtext)]">
-                        {t.data.account}
+                        {item.data.account}
                       </p>
                     )}
                     <TotpCodeDisplay
                       config={{
-                        secret: t.data.secret,
-                        algorithm: t.data.algorithm,
-                        digits: t.data.digits,
-                        period: t.data.period,
+                        secret: item.data.secret,
+                        algorithm: item.data.algorithm,
+                        digits: item.data.digits,
+                        period: item.data.period,
                       }}
                       variant="card"
-                      label={t.data.issuer}
+                      label={item.data.issuer}
                     />
                   </div>
                 ))}
@@ -444,17 +465,20 @@ export default function HomePage() {
                   <div key={r.id} className="ios-card rounded-[20px] p-4">
                     <div className="flex items-center justify-between gap-2">
                       <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#FF3B30]">
-                        <Bell className="h-3.5 w-3.5" /> 提醒事项
+                        <Bell className="h-3.5 w-3.5" />{" "}
+                        {t("home.typeReminder")}
                       </span>
                       <span className="text-[11px] text-[var(--ios-subtext)]">
-                        {r.isCompleted ? "已完成" : formatRepeatLabel(r.data)}
+                        {r.isCompleted
+                          ? t("common.completed")
+                          : formatRepeatLabel(r.data, locale)}
                       </span>
                     </div>
                     <h3 className="mt-2 truncate font-semibold">
                       {r.data.title}
                     </h3>
                     <p className="mt-0.5 font-mono text-xs text-[var(--ios-subtext)]">
-                      {formatReminderDateTime(r.nextTriggerAt)}
+                      {formatReminderDateTime(r.nextTriggerAt, locale)}
                     </p>
                     <div className="mt-3 flex items-center justify-between">
                       {!r.isCompleted ? (
@@ -464,16 +488,18 @@ export default function HomePage() {
                           onClick={() => void handleCompleteReminder(r)}
                           className="inline-flex items-center gap-1 rounded-full bg-[#34C759]/14 px-2.5 py-1 text-xs font-semibold text-[#248A3D] dark:text-[#30D158]"
                         >
-                          <Check className="h-3 w-3" /> 完成
+                          <Check className="h-3 w-3" /> {t("common.complete")}
                         </button>
                       ) : (
-                        <span className="text-xs text-[#34C759]">已关闭</span>
+                        <span className="text-xs text-[#34C759]">
+                          {t("home.closedStatus")}
+                        </span>
                       )}
                       <Link
                         href="/reminders"
                         className="text-xs font-medium text-[var(--ios-tint)]"
                       >
-                        查看详情
+                        {t("common.viewDetails")}
                       </Link>
                     </div>
                   </div>
@@ -482,7 +508,8 @@ export default function HomePage() {
                   <div key={f.id} className="ios-card rounded-[20px] p-4">
                     <div className="flex items-center justify-between gap-2">
                       <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#34C759]">
-                        <FolderArchive className="h-3.5 w-3.5" /> 加密文件
+                        <FolderArchive className="h-3.5 w-3.5" />{" "}
+                        {t("home.typeFile")}
                       </span>
                       <TtlBadge expiresAt={f.expiresAt} />
                     </div>
@@ -497,7 +524,7 @@ export default function HomePage() {
                         href="/files"
                         className="text-xs font-medium text-[var(--ios-tint)]"
                       >
-                        前往解密下载
+                        {t("home.goDecryptDownload")}
                       </Link>
                     </div>
                   </div>
@@ -507,7 +534,7 @@ export default function HomePage() {
           </section>
         ) : (
           <>
-            {/* Section 0: 日历小组件 + 当日待办事项小组件 */}
+            {/* Section 0: Calendar Widget + Today's Reminders Widget */}
             <section className="grid grid-cols-1 gap-4 lg:grid-cols-2">
               <HomeCalendarWidget
                 reminders={reminders}
@@ -522,15 +549,15 @@ export default function HomePage() {
               />
             </section>
 
-            {/* Section A: 常用区 (Pinned Bento Grid) */}
+            {/* Section A: Pinned Bento Grid */}
             <section className="space-y-3.5">
               <div className="flex items-center justify-between">
                 <h2 className="flex items-center gap-2 text-[19px] font-bold tracking-tight">
                   <Pin className="h-4 w-4 text-[#FF9500]" />
-                  常用置顶区
+                  {t("home.pinnedSection")}
                 </h2>
                 <span className="text-xs text-[var(--ios-subtext)]">
-                  共 {totalPinned} 项常用
+                  {t("home.pinnedCount", { count: totalPinned })}
                 </span>
               </div>
 
@@ -548,9 +575,11 @@ export default function HomePage() {
                   <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-[#FF9500]/12 text-[#FF9500]">
                     <Sparkles className="h-6 w-6" />
                   </div>
-                  <p className="text-sm font-semibold">常用区还没有置顶项目</p>
+                  <p className="text-sm font-semibold">
+                    {t("home.pinnedEmptyTitle")}
+                  </p>
                   <p className="mt-1 text-xs text-[var(--ios-subtext)]">
-                    在便签、收藏网站或文件备份中开启「置顶到常用区」，即可在此一键直达。
+                    {t("home.pinnedEmptyDesc")}
                   </p>
                 </div>
               ) : (
@@ -564,12 +593,13 @@ export default function HomePage() {
                       <div>
                         <div className="flex items-center justify-between gap-2">
                           <span className="inline-flex items-center gap-1.5 rounded-full bg-[#FF9500]/12 px-2.5 py-0.5 text-[11px] font-semibold text-[#FF9500]">
-                            <StickyNote className="h-3 w-3" /> 常用便签
+                            <StickyNote className="h-3 w-3" />{" "}
+                            {t("home.pinnedNoteBadge")}
                           </span>
                           <TtlBadge expiresAt={note.expiresAt} />
                         </div>
                         <h3 className="mt-2.5 truncate text-[15px] font-semibold">
-                          {note.data.title || "未命名便签"}
+                          {note.data.title || t("home.unnamedNote")}
                         </h3>
                         <p className="mt-1 line-clamp-3 whitespace-pre-wrap text-xs leading-relaxed text-[var(--ios-subtext)]">
                           {note.data.content}
@@ -578,23 +608,30 @@ export default function HomePage() {
                           note.data.attachments.length > 0 && (
                             <p className="mt-1.5 inline-flex items-center gap-1 rounded-full bg-zinc-500/10 px-2 py-0.5 text-[10px] font-medium text-[var(--ios-subtext)]">
                               <Paperclip className="h-2.5 w-2.5" />
-                              {note.data.attachments.length} 个加密附件
+                              {t("home.attachmentsCount", {
+                                count: note.data.attachments.length,
+                              })}
                             </p>
                           )}
                       </div>
                       <div className="mt-3.5 flex items-center justify-between border-t border-[var(--ios-border)] pt-2.5">
                         <button
                           type="button"
-                          onClick={() => copyText(note.data.content, "便签内容")}
+                          onClick={() =>
+                            copyText(
+                              note.data.content,
+                              t("home.copyNoteContent")
+                            )
+                          }
                           className="inline-flex items-center gap-1 rounded-full bg-zinc-500/10 px-3 py-1 text-xs font-medium transition hover:bg-zinc-500/20"
                         >
-                          <Copy className="h-3 w-3" /> 复制正文
+                          <Copy className="h-3 w-3" /> {t("home.copyContent")}
                         </button>
                         <Link
                           href="/notes"
                           className="text-xs font-medium text-[var(--ios-tint)]"
                         >
-                          管理
+                          {t("common.manage")}
                         </Link>
                       </div>
                     </motion.div>
@@ -609,7 +646,8 @@ export default function HomePage() {
                       <div>
                         <div className="flex items-center justify-between gap-2">
                           <span className="inline-flex items-center gap-1.5 rounded-full bg-[#5856D6]/12 px-2.5 py-0.5 text-[11px] font-semibold text-[#5856D6]">
-                            <Globe className="h-3 w-3" /> 常用网站
+                            <Globe className="h-3 w-3" />{" "}
+                            {t("home.pinnedBookmarkBadge")}
                           </span>
                           <TtlBadge expiresAt={bm.expiresAt} />
                         </div>
@@ -621,7 +659,9 @@ export default function HomePage() {
                         </p>
                         {bm.data.username && (
                           <p className="mt-1.5 truncate text-xs text-[var(--ios-subtext)]">
-                            账号：{bm.data.username}
+                            {t("home.accountPrefix", {
+                              username: bm.data.username,
+                            })}
                           </p>
                         )}
                       </div>
@@ -635,26 +675,33 @@ export default function HomePage() {
                               rel="noopener noreferrer"
                               className="inline-flex items-center gap-1 rounded-full bg-[var(--ios-tint)]/12 px-2.5 py-1 text-xs font-medium text-[var(--ios-tint)]"
                             >
-                              <ExternalLink className="h-3 w-3" /> 打开
+                              <ExternalLink className="h-3 w-3" />{" "}
+                              {t("home.openLink")}
                             </a>
                           ) : null;
                         })()}
                         {bm.data.username && (
                           <button
                             type="button"
-                            onClick={() => copyText(bm.data.username, "用户名")}
+                            onClick={() =>
+                              copyText(bm.data.username, t("home.copyUsername"))
+                            }
                             className="inline-flex items-center gap-1 rounded-full bg-zinc-500/10 px-2.5 py-1 text-xs font-medium hover:bg-zinc-500/20"
                           >
-                            <Copy className="h-3 w-3" /> 账号
+                            <Copy className="h-3 w-3" />{" "}
+                            {t("home.accountShort")}
                           </button>
                         )}
                         {bm.data.password && (
                           <button
                             type="button"
-                            onClick={() => copyText(bm.data.password, "密码")}
+                            onClick={() =>
+                              copyText(bm.data.password, t("home.copyPassword"))
+                            }
                             className="inline-flex items-center gap-1 rounded-full bg-[#5856D6]/12 px-2.5 py-1 text-xs font-medium text-[#5856D6]"
                           >
-                            <KeyRound className="h-3 w-3" /> 密码
+                            <KeyRound className="h-3 w-3" />{" "}
+                            {t("home.passwordShort")}
                           </button>
                         )}
                         {bm.data.totp?.secret && (
@@ -668,47 +715,48 @@ export default function HomePage() {
                     </motion.div>
                   ))}
 
-                  {pinnedTotps.map((t) => (
+                  {pinnedTotps.map((item) => (
                     <motion.div
-                      key={`t-${t.id}`}
+                      key={`t-${item.id}`}
                       whileHover={{ y: -2 }}
                       className="ios-card flex flex-col justify-between rounded-[22px] p-4"
                     >
                       <div>
                         <div className="flex items-center justify-between gap-2">
                           <span className="inline-flex items-center gap-1.5 rounded-full bg-[#00B8B0]/14 px-2.5 py-0.5 text-[11px] font-semibold text-[#008E88] dark:text-[#30D5C8]">
-                            <ShieldCheck className="h-3 w-3" /> 常用 2FA
+                            <ShieldCheck className="h-3 w-3" />{" "}
+                            {t("home.pinnedTotpBadge")}
                           </span>
-                          <TtlBadge expiresAt={t.expiresAt} />
+                          <TtlBadge expiresAt={item.expiresAt} />
                         </div>
                         <h3 className="mt-2.5 truncate text-[15px] font-semibold">
-                          {t.data.issuer}
+                          {item.data.issuer}
                         </h3>
-                        {t.data.account && (
+                        {item.data.account && (
                           <p className="mt-0.5 truncate text-xs text-[var(--ios-subtext)]">
-                            {t.data.account}
+                            {item.data.account}
                           </p>
                         )}
                         <TotpCodeDisplay
                           config={{
-                            secret: t.data.secret,
-                            algorithm: t.data.algorithm,
-                            digits: t.data.digits,
-                            period: t.data.period,
+                            secret: item.data.secret,
+                            algorithm: item.data.algorithm,
+                            digits: item.data.digits,
+                            period: item.data.period,
                           }}
                           variant="card"
-                          label={t.data.issuer}
+                          label={item.data.issuer}
                         />
                       </div>
                       <div className="mt-3 flex items-center justify-between border-t border-[var(--ios-border)] pt-2">
                         <span className="text-[11px] text-[var(--ios-subtext)]">
-                          {t.data.category || "App"}
+                          {item.data.category || "App"}
                         </span>
                         <Link
                           href="/totp"
                           className="text-xs font-medium text-[var(--ios-tint)]"
                         >
-                          管理
+                          {t("common.manage")}
                         </Link>
                       </div>
                     </motion.div>
@@ -723,7 +771,8 @@ export default function HomePage() {
                       <div>
                         <div className="flex items-center justify-between gap-2">
                           <span className="inline-flex items-center gap-1.5 rounded-full bg-[#FF3B30]/12 px-2.5 py-0.5 text-[11px] font-semibold text-[#FF3B30]">
-                            <Bell className="h-3 w-3" /> 置顶提醒
+                            <Bell className="h-3 w-3" />{" "}
+                            {t("home.pinnedReminderBadge")}
                           </span>
                           <TtlBadge expiresAt={r.expiresAt} />
                         </div>
@@ -731,10 +780,10 @@ export default function HomePage() {
                           {r.data.title}
                         </h3>
                         <p className="mt-1 font-mono text-xs text-[var(--ios-subtext)]">
-                          {formatReminderDateTime(r.nextTriggerAt)}
+                          {formatReminderDateTime(r.nextTriggerAt, locale)}
                         </p>
                         <p className="mt-0.5 text-[11px] text-[var(--ios-tint)]">
-                          {formatRepeatLabel(r.data)}
+                          {formatRepeatLabel(r.data, locale)}
                         </p>
                       </div>
                       <div className="mt-3.5 flex items-center justify-between border-t border-[var(--ios-border)] pt-2.5">
@@ -744,13 +793,13 @@ export default function HomePage() {
                           onClick={() => void handleCompleteReminder(r)}
                           className="inline-flex items-center gap-1 rounded-full bg-[#34C759]/14 px-3 py-1 text-xs font-semibold text-[#248A3D] transition hover:bg-[#34C759]/25 dark:text-[#30D158]"
                         >
-                          <Check className="h-3 w-3" /> 完成
+                          <Check className="h-3 w-3" /> {t("common.complete")}
                         </button>
                         <Link
                           href="/reminders"
                           className="text-xs font-medium text-[var(--ios-tint)]"
                         >
-                          管理
+                          {t("common.manage")}
                         </Link>
                       </div>
                     </motion.div>
@@ -765,7 +814,8 @@ export default function HomePage() {
                       <div>
                         <div className="flex items-center justify-between gap-2">
                           <span className="inline-flex items-center gap-1.5 rounded-full bg-[#34C759]/12 px-2.5 py-0.5 text-[11px] font-semibold text-[#34C759]">
-                            <FolderArchive className="h-3 w-3" /> 常用文件
+                            <FolderArchive className="h-3 w-3" />{" "}
+                            {t("home.pinnedFileBadge")}
                           </span>
                           <TtlBadge expiresAt={f.expiresAt} />
                         </div>
@@ -773,8 +823,10 @@ export default function HomePage() {
                           {f.data.originalName}
                         </h3>
                         <p className="mt-1 text-xs text-[var(--ios-subtext)]">
-                          原大小 {formatFileSize(f.data.originalSize)} · 加密包{" "}
-                          {formatFileSize(f.fileSize)}
+                          {t("home.fileSizeSummary", {
+                            orig: formatFileSize(f.data.originalSize),
+                            enc: formatFileSize(f.fileSize),
+                          })}
                         </p>
                         {f.data.note && (
                           <p className="mt-1 line-clamp-2 text-xs text-[var(--ios-subtext)]">
@@ -790,7 +842,8 @@ export default function HomePage() {
                           href="/files"
                           className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--ios-tint)]"
                         >
-                          解密下载 <ArrowRight className="h-3 w-3" />
+                          {t("home.decryptDownload")}{" "}
+                          <ArrowRight className="h-3 w-3" />
                         </Link>
                       </div>
                     </motion.div>
@@ -799,15 +852,15 @@ export default function HomePage() {
               )}
             </section>
 
-            {/* Section B: 功能分类 (Category Bento Tiles) */}
+            {/* Section B: Category Bento Tiles */}
             <section className="space-y-3.5">
               <div className="flex items-center justify-between">
                 <h2 className="text-[19px] font-bold tracking-tight">
-                  功能分类
+                  {t("home.categoriesSection")}
                 </h2>
                 {expiringCount > 0 && (
                   <span className="rounded-full bg-[#FF9500]/12 px-2.5 py-0.5 text-xs font-medium text-[#FF9500]">
-                    {expiringCount} 项将在 24 小时内自动销毁
+                    {t("home.expiringSoonBadge", { count: expiringCount })}
                   </span>
                 )}
               </div>
@@ -827,12 +880,14 @@ export default function HomePage() {
                   </div>
                   <div className="mt-5 flex items-center justify-between">
                     <div>
-                      <h3 className="text-base font-bold">工作便签</h3>
+                      <h3 className="text-base font-bold">
+                        {t("home.catNotesTitle")}
+                      </h3>
                       <p className="text-xs text-[var(--ios-subtext)]">
-                        随时记录想法与工作备忘，支持定时销毁
+                        {t("home.catNotesDesc")}
                       </p>
                     </div>
-                    <ArrowRight className="h-4 w-4 text-[var(--ios-subtext)] transition group-hover:translate-x-0.5 group-hover:text-[var(--ios-tint)]" />
+                    <ArrowRight className="h-4 w-4 shrink-0 text-[var(--ios-subtext)] transition group-hover:translate-x-0.5 group-hover:text-[var(--ios-tint)]" />
                   </div>
                 </Link>
 
@@ -850,12 +905,14 @@ export default function HomePage() {
                   </div>
                   <div className="mt-5 flex items-center justify-between">
                     <div>
-                      <h3 className="text-base font-bold">收藏网站与密码</h3>
+                      <h3 className="text-base font-bold">
+                        {t("home.catBookmarksTitle")}
+                      </h3>
                       <p className="text-xs text-[var(--ios-subtext)]">
-                        加密保存网址、密码与网站 2FA，一键复制
+                        {t("home.catBookmarksDesc")}
                       </p>
                     </div>
-                    <ArrowRight className="h-4 w-4 text-[var(--ios-subtext)] transition group-hover:translate-x-0.5 group-hover:text-[var(--ios-tint)]" />
+                    <ArrowRight className="h-4 w-4 shrink-0 text-[var(--ios-subtext)] transition group-hover:translate-x-0.5 group-hover:text-[var(--ios-tint)]" />
                   </div>
                 </Link>
 
@@ -873,12 +930,14 @@ export default function HomePage() {
                   </div>
                   <div className="mt-5 flex items-center justify-between">
                     <div>
-                      <h3 className="text-base font-bold">2FA 令牌</h3>
+                      <h3 className="text-base font-bold">
+                        {t("home.catTotpTitle")}
+                      </h3>
                       <p className="text-xs text-[var(--ios-subtext)]">
-                        App 独立动态验证码，二维码导入一键复制
+                        {t("home.catTotpDesc")}
                       </p>
                     </div>
-                    <ArrowRight className="h-4 w-4 text-[var(--ios-subtext)] transition group-hover:translate-x-0.5 group-hover:text-[var(--ios-tint)]" />
+                    <ArrowRight className="h-4 w-4 shrink-0 text-[var(--ios-subtext)] transition group-hover:translate-x-0.5 group-hover:text-[var(--ios-tint)]" />
                   </div>
                 </Link>
 
@@ -896,12 +955,14 @@ export default function HomePage() {
                   </div>
                   <div className="mt-5 flex items-center justify-between">
                     <div>
-                      <h3 className="text-base font-bold">提醒事项</h3>
+                      <h3 className="text-base font-bold">
+                        {t("home.catRemindersTitle")}
+                      </h3>
                       <p className="text-xs text-[var(--ios-subtext)]">
-                        公历/农历重复、提前提醒、响铃与 PushDeer
+                        {t("home.catRemindersDesc")}
                       </p>
                     </div>
-                    <ArrowRight className="h-4 w-4 text-[var(--ios-subtext)] transition group-hover:translate-x-0.5 group-hover:text-[var(--ios-tint)]" />
+                    <ArrowRight className="h-4 w-4 shrink-0 text-[var(--ios-subtext)] transition group-hover:translate-x-0.5 group-hover:text-[var(--ios-tint)]" />
                   </div>
                 </Link>
 
@@ -919,12 +980,14 @@ export default function HomePage() {
                   </div>
                   <div className="mt-5 flex items-center justify-between">
                     <div>
-                      <h3 className="text-base font-bold">加密文件备份</h3>
+                      <h3 className="text-base font-bold">
+                        {t("home.catFilesTitle")}
+                      </h3>
                       <p className="text-xs text-[var(--ios-subtext)]">
-                        本地 AES-256 压缩加密后同步至 GitHub 仓库
+                        {t("home.catFilesDesc")}
                       </p>
                     </div>
-                    <ArrowRight className="h-4 w-4 text-[var(--ios-subtext)] transition group-hover:translate-x-0.5 group-hover:text-[var(--ios-tint)]" />
+                    <ArrowRight className="h-4 w-4 shrink-0 text-[var(--ios-subtext)] transition group-hover:translate-x-0.5 group-hover:text-[var(--ios-tint)]" />
                   </div>
                 </Link>
               </div>

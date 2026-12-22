@@ -4,7 +4,7 @@
   <strong>简体中文</strong> | <a href="./README.en.md">English</a>
 </p>
 
-基于 **Next.js 15 (App Router)** + **Neon Postgres (Vercel 免费版)** + **GitHub Contents API 加密文件存储** + **PushDeer 2FA** + **Vercel BotID** 构建的无独立后端、严格零知识端到端加密个人工作台。
+基于 **Next.js 15 (App Router)** + **Neon Postgres (Vercel 免费版)** + **GitHub Contents API 加密文件存储** + **多渠道可插拔推送 2FA（PushDeer / Bark / ntfy / Telegram Bot）** + **Vercel BotID** 构建的无独立后端、严格零知识端到端加密个人工作台。
 
 ---
 
@@ -14,9 +14,9 @@
 - **工作便签（`/notes`）**：彩色标签分类、置顶、自定义销毁时效（TTL）、支持粘贴剪贴板截图与上传多附件（客户端 AES-256 加密直传 GitHub，删除便签原子级联清理附件）。
 - **收藏网站密码库（`/bookmarks`）**：加密保存网址、账号、密码、备注、强密码生成器、内嵌可选 **2FA TOTP 实时动态码**与一键复制。
 - **独立 2FA 令牌验证器（`/totp`）**：纯浏览器端 RFC 6238 Web Crypto 计算（支持 SHA1 / SHA256 / SHA512、6/8 位、自定义周期），支持手动输入、`otpauth://` 链接粘贴与本地 Canvas + `jsQR` 二维码图片/截图离线识别（图片不上传服务器）。
-- **提醒事项（`/reminders`）**：支持单次 / 每天 / 每周 / 每月 / 每年（公历 & **农历**）/ 自定义天数重复、自定义分钟/小时/天提前提醒、网页弹窗 + Web Audio 响铃 + 浏览器通知 + PushDeer 离线定时推送（原子 CAS 去重防多端重复推送）。
+- **提醒事项（`/reminders`）**：支持单次 / 每天 / 每周 / 每月 / 每年（公历 & **农历**）/ 自定义天数重复、自定义分钟/小时/天提前提醒、网页弹窗 + Web Audio 响铃 + 浏览器通知 + 离线定时手机推送（优先默认渠道并自动容灾切换，原子 CAS 去重防多端重复推送）。
 - **加密文件备份（`/files`）**：浏览器端自动生成 12 位无偏随机字母数字密码压缩为 WinZip **AES-256 加密 ZIP**（内部条目名匿名化为 `payload.bin`），按 2.2 MB 分片经加密信道上传至 GitHub 私有仓库；支持一键浏览器本地解密下载与时效自动销毁。
-- **安全与设置（`/settings`）**：服务端同步定时自动锁定（1~1440 分钟，按最后一次操作重新倒计时，切后台持续计时）、一键悬浮锁屏、外观主题切换、修改登录密码、修改 PushDeer 绑定、在线轮换个人数据密钥（Vault Key）。
+- **安全与设置（`/settings`）**：**中英文双语国际化（登录/注册页实时切换，语言偏好写入数据库 `users.locale`，登录后自动按用户配置渲染并支持跨设备同步）**、服务端同步定时自动锁定（1~1440 分钟，按最后一次操作重新倒计时，切后台持续计时）、一键悬浮锁屏、外观主题切换、修改登录密码、**多推送渠道管理（PushDeer / Bark / ntfy / Telegram Bot 新增/编辑/删除/设默认，登录时自由选择接收渠道）**、在线轮换个人数据密钥（Vault Key）。
 - **严格零知识管理员控制台（`/admin`）**：仅保留系统注册通道开关、账号启停、级联删号（同步清理数据库与 GitHub 仓库文件）及全站/单用户条数与 `200 MB` 存储配额统计，**无任何解密或查看其他用户资料的后门**。
 
 ---
@@ -45,7 +45,7 @@ flowchart TB
   subgraph Infra["外部基础设施（免费层）"]
     PG[("Neon PostgreSQL<br/>仅存业务密文 / 哈希 / 会话 / Outbox")]
     GH[("GitHub 私有仓库<br/>仅存 AES-256 加密 ZIP 分片")]
-    PD["PushDeer 服务<br/>登录 2FA 验证码 / 异常告警 / 提醒推送"]
+    PD["多渠道可插拔推送<br/>PushDeer / Bark / ntfy / Telegram<br/>登录 2FA 验证码 / 异常告警 / 提醒推送"]
   end
 
   UI <--> Store
@@ -70,15 +70,15 @@ src/
 ├── app/
 │   ├── layout.tsx                    # 根布局：AntiDebugGuard → Theme → Toast → Confirm → Vault → VaultData
 │   ├── page.tsx                      # 首页工作台（全局内存搜索、日历/今日待办、置顶常用区）
-│   ├── login/ & register/            # 登录（账号密码 + PushDeer OTP + Vault Key）与注册页
+│   ├── login/ & register/            # 登录（账号密码 + 多渠道自由选择 OTP + Vault Key）与注册页
 │   ├── notes/ bookmarks/ totp/       # 加密便签（含附件）、收藏网站密码库、2FA 令牌
 │   ├── reminders/ files/             # 提醒事项（含农历/提前提醒）、加密文件备份
-│   ├── settings/ admin/              # 安全与设置、严格零知识管理员控制台
+│   ├── settings/ admin/              # 安全与设置（含多推送渠道管理）、严格零知识管理员控制台
 │   └── api/
 │       ├── handshake/                # 下发服务端 ECDH P-256 传输公钥
-│       ├── auth/                     # login-init / login-verify / register / logout / me / lock-state / update-settings / test-pushdeer / public-config
+│       ├── auth/                     # login-init / login-verify / register / logout / me / lock-state / update-settings / test-push / public-config
 │       ├── notes/ bookmarks/ totp/   # 业务 CRUD（严格单用户隔离 + 事务性配额锁）
-│       ├── reminders/                # 提醒 CRUD + 周期推进 + PushDeer 原子 CAS 去重触发
+│       ├── reminders/                # 提醒 CRUD + 周期推进 + 多渠道原子 CAS 去重推送触发
 │       ├── files/                    # upload-chunk / finalize / download-chunk / list-update-delete
 │       ├── admin/                    # 严格零知识管理接口（仅开关/启停/级联删号/配额统计）
 │       └── cron/cleanup/             # 定时清理（GitHub Actions 每 10 分钟 + Vercel Cron 兜底）
@@ -95,6 +95,7 @@ src/
 │   └── rotate-server-key.ts          # 服务端数据密钥 v2:<kid> 零停机全量轮换脚本
 └── lib/
     ├── api-wrapper.ts                # 统一加密 API 网关（鉴权 / BotID / 限流 / 防重放 / 锁屏门禁）
+    ├── push/                         # 可插拔多渠道推送（PushDeer / Bark / ntfy / Telegram）+ SSRF 防护 + 容灾回退
     ├── crypto/
     │   ├── vault.ts                  # 零知识信封加密（PBKDF2 600k / DEK / salt 绑定 Proof / v2 AAD）
     │   ├── transport-shared.ts       # 客户端与服务端共享的 ECDH + HKDF + AES-GCM 传输加密
@@ -146,13 +147,13 @@ flowchart LR
 ### 第四层：认证、防撞库与锁屏门禁
 - **三因素登录**：
   1. 账号密码（异步 `scrypt` 校验 + 并发信号量保护 + 不存在用户恒定时间 dummy `scrypt` 防计时枚举）；
-  2. PushDeer 6 位动态验证码（HMAC-SHA256 存库，5 分钟有效，最多 5 次尝试，绑定 `credential_version`）；
+  2. 多渠道 6 位动态验证码（支持 PushDeer / Bark / ntfy / Telegram Bot；配置多个渠道时登录可自由选择，HMAC-SHA256 存库，5 分钟有效，最多 5 次尝试，绑定 `credential_version`；所有自定义服务器强制 HTTPS + DNS 公网 IP 校验防 SSRF）；
   3. 本地输入 Vault Key 解包 DEK 并提交 `dekProof` 通过服务端 `/api/auth/lock-state` 核验后，服务端会话才从锁定态切换为解锁态（解锁前任何业务与管理接口均硬拦截返回 `HTTP 423`）。
 - **防脚本撞库四重防线**：
-  1. **Vercel BotID**：`/api/auth/login-init`、`/api/auth/login-verify`、`/api/auth/register`、`/api/auth/test-pushdeer` 在解密与写库前先执行无感机器人拦截；
+  1. **Vercel BotID**：`/api/auth/login-init`、`/api/auth/login-verify`、`/api/auth/register`、`/api/auth/test-push` 在解密与写库前先执行无感机器人拦截；
   2. **多维度原子限流**：内存突发限流 + PostgreSQL 原子共享入口限流（单 IP 优先判断，全局超额零写库）+ `(IP, 账号)` 组合限流；
   3. **账号级失败熔断 + 受信任设备免锁**：15 分钟内连续失败 15 次自动熔断陌生设备（防随机 IP 分布式撞库）；成功登录签发的域分离 `xhome_trusted_device` Cookie（绑定 `uid + credential_version`）可豁免熔断并隔离配额池，避免误伤机主；
-  4. **PushDeer 异常告警**：连续失败达到阈值后异步推送脱敏 IP 告警通知。
+  4. **异常登录实时告警**：连续失败达到阈值后异步推送脱敏 IP 告警通知（优先默认渠道并自动容灾切换）。
 - **统一 Vault Key 锁屏**：支持一键悬浮锁屏与服务端同步的空闲倒计时自动锁屏（支持点击/滚轮/键盘/容器滚动重置计时，切后台持续计时）；锁屏解锁受单会话限流 + `user-sec` 串行事务锁保护，连续 3 次输错立即吊销会话并静默跳转登录页。
 
 ---
@@ -162,7 +163,7 @@ flowchart LR
 | 威胁场景 | 普通用户核心数据（便签/密码/2FA/提醒备注/文件） | 备注 |
 | :--- | :--- | :--- |
 | 仅泄露源码 + 数据库备份 + 管理员账号/密码/Vault Key | **不可破解** | 无管理员托管密钥，零跨用户接口 |
-| 离线泄露源码 + 数据库备份 + Vercel 全部环境变量 | **核心业务数据不可破解** | 提醒标题 `reminders.push_title_enc` 为支持离线 Cron 推送采用服务端密钥加密，此场景下仅提醒标题与 PushDeer Key 可被解出 |
+| 离线泄露源码 + 数据库备份 + Vercel 全部环境变量 | **核心业务数据不可破解** | 提醒标题 `reminders.push_title_enc` 为支持离线 Cron 推送采用服务端密钥加密，此场景下仅提醒标题与推送渠道配置可被解出 |
 | 攻击者接管 Vercel / GitHub 账号并篡改线上前端代码 | 历史未登录用户数据仍不可破解；**后续在线输入 Vault Key 的用户会被恶意前端截获** | 所有 Web 端加密应用的固有物理边界；请务必为 GitHub 与 Vercel 账号开启 2FA，并在初始化后删除运行环境中的 `ADMIN_INIT_*` 临时密钥 |
 
 ---
@@ -205,7 +206,7 @@ pnpm db:seed   # 按环境变量初始化管理员账号与系统配置
 - `XHOME_SITE_URL`：你的线上域名（如 `https://x.vercelpro.com`）
 - `CRON_SECRET`：与 Vercel 中一致的 `CRON_SECRET`
 
-内置工作流 [.github/workflows/ttl-cleanup.yml](./.github/workflows/ttl-cleanup.yml) 将每 10 分钟自动调用 `/api/cron/cleanup` 执行 TTL 物理清理、GitHub 删除重试队列排水与离线提醒 PushDeer 推送；[vercel.json](./vercel.json) 同时保留每日凌晨兜底 Cron。
+内置工作流 [.github/workflows/ttl-cleanup.yml](./.github/workflows/ttl-cleanup.yml) 将每 10 分钟自动调用 `/api/cron/cleanup` 执行 TTL 物理清理、GitHub 删除重试队列排水与离线提醒多渠道推送；[vercel.json](./vercel.json) 同时保留每日凌晨兜底 Cron。
 
 ---
 

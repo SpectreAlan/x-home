@@ -4,6 +4,7 @@ import React, { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { X } from "lucide-react";
 import { Drawer } from "vaul";
+import { useI18n } from "@/components/providers/I18nProvider";
 
 interface IosModalProps {
   open: boolean;
@@ -22,6 +23,7 @@ export function IosModal({
   children,
   maxWidthClass = "max-w-lg",
 }: IosModalProps) {
+  const { t } = useI18n();
   const [isMobile, setIsMobile] = useState(false);
 
   useEffect(() => {
@@ -42,7 +44,7 @@ export function IosModal({
               <div className="mx-auto mb-2.5 h-1.5 w-10 rounded-full bg-zinc-300 dark:bg-zinc-600" />
               <button
                 type="button"
-                aria-label="关闭弹窗"
+                aria-label={t("common.closeModal")}
                 onClick={onClose}
                 className="absolute right-3.5 top-3.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-zinc-500/15 text-[var(--ios-subtext)] transition active:scale-90"
               >
@@ -95,7 +97,7 @@ export function IosModal({
               </div>
               <button
                 type="button"
-                aria-label="关闭弹窗"
+                aria-label={t("common.closeModal")}
                 onClick={onClose}
                 className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-zinc-500/15 text-[var(--ios-subtext)] transition hover:bg-zinc-500/25 active:scale-90"
               >

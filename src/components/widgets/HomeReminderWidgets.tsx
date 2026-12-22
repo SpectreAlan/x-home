@@ -12,6 +12,8 @@ import {
   Plus,
   Repeat,
 } from "lucide-react";
+import { useI18n } from "@/components/providers/I18nProvider";
+import { toIntlLocale, type Locale } from "@/lib/i18n";
 import {
   daysInGregorianMonth,
   expandReminderDaysInMonth,
@@ -23,12 +25,27 @@ import {
 } from "@/lib/reminder-schedule";
 import type { DecryptedReminder } from "@/lib/types";
 
-const WEEKDAYS = ["一", "二", "三", "四", "五", "六", "日"];
+const WEEKDAYS_ZH = ["一", "二", "三", "四", "五", "六", "日"];
+const WEEKDAYS_EN = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const EN_MONTH_NAMES = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+];
 
-function formatTimeOnly(iso: string): string {
+function formatTimeOnly(iso: string, locale: Locale): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "";
-  return d.toLocaleTimeString("zh-CN", {
+  return d.toLocaleTimeString(toIntlLocale(locale), {
     hour: "2-digit",
     minute: "2-digit",
     hour12: false,
@@ -44,6 +61,7 @@ export function HomeCalendarWidget({
   completingId: string | null;
   onComplete: (reminder: DecryptedReminder) => Promise<void>;
 }) {
+  const { locale, t } = useI18n();
   const today = useMemo(() => new Date(), []);
   const [viewYear, setViewYear] = useState(today.getFullYear());
   const [viewMonth, setViewMonth] = useState(today.getMonth() + 1); // 1..12
@@ -95,12 +113,15 @@ export function HomeCalendarWidget({
       const lunar = getGregorianToLunarParts(viewYear, viewMonth, d);
       cells.push({
         day: d,
-        lunarShort: lunar.shortCalendarLabel,
+        lunarShort:
+          locale === "en"
+            ? `${lunar.lunarMonth}/${lunar.lunarDay}`
+            : lunar.shortCalendarLabel,
         isMonthStart: lunar.isMonthStart,
       });
     }
     return cells;
-  }, [firstWeekdayMon0, totalDays, viewYear, viewMonth]);
+  }, [firstWeekdayMon0, totalDays, viewYear, viewMonth, locale]);
 
   const goPrevMonth = () => {
     if (viewMonth === 1) {
@@ -136,8 +157,15 @@ export function HomeCalendarWidget({
     [viewYear, viewMonth, clampedSelectedDay]
   );
 
+  const selectedLunarText =
+    locale === "en"
+      ? `${selectedLunar.isLeapMonth ? "Leap " : ""}M${selectedLunar.lunarMonth} D${selectedLunar.lunarDay}`
+      : selectedLunar.fullLabel;
+
   const isViewingTodayMonth =
     viewYear === today.getFullYear() && viewMonth === today.getMonth() + 1;
+
+  const weekdays = locale === "en" ? WEEKDAYS_EN : WEEKDAYS_ZH;
 
   return (
     <div className="ios-card flex flex-col justify-between rounded-[24px] p-4 sm:p-5">
@@ -150,10 +178,17 @@ export function HomeCalendarWidget({
             </span>
             <div>
               <h2 className="text-[16px] font-bold tracking-tight">
-                {viewYear} 年 {viewMonth} 月
+                {t("homeWidgets.calendarTitle", {
+                  year: viewYear,
+                  month:
+                    locale === "en" ? EN_MONTH_NAMES[viewMonth - 1] : viewMonth,
+                })}
               </h2>
               <p className="text-[11px] text-[var(--ios-subtext)]">
-                农历 {selectedLunar.fullLabel} · 本月 {dayReminderMap.size} 天有待办
+                {t("homeWidgets.calendarSubtitle", {
+                  lunar: selectedLunarText,
+                  days: dayReminderMap.size,
+                })}
               </p>
             </div>
           </div>
@@ -162,7 +197,7 @@ export function HomeCalendarWidget({
             <button
               type="button"
               onClick={goPrevMonth}
-              aria-label="上个月"
+              aria-label={t("homeWidgets.prevMonth")}
               className="flex h-8 w-8 items-center justify-center rounded-full bg-zinc-500/10 text-[var(--ios-text)] transition hover:bg-zinc-500/20"
             >
               <ChevronLeft className="h-4 w-4" />
@@ -172,12 +207,12 @@ export function HomeCalendarWidget({
               onClick={goToday}
               className="rounded-full bg-zinc-500/10 px-2.5 py-1 text-[11px] font-semibold text-[var(--ios-text)] transition hover:bg-zinc-500/20"
             >
-              今天
+              {t("homeWidgets.today")}
             </button>
             <button
               type="button"
               onClick={goNextMonth}
-              aria-label="下个月"
+              aria-label={t("homeWidgets.nextMonth")}
               className="flex h-8 w-8 items-center justify-center rounded-full bg-zinc-500/10 text-[var(--ios-text)] transition hover:bg-zinc-500/20"
             >
               <ChevronRight className="h-4 w-4" />
@@ -187,7 +222,7 @@ export function HomeCalendarWidget({
 
         {/* Weekday Headers */}
         <div className="mb-1.5 grid grid-cols-7 text-center text-[11px] font-semibold text-[var(--ios-subtext)]">
-          {WEEKDAYS.map((w) => (
+          {weekdays.map((w) => (
             <div key={w} className="py-1">
               {w}
             </div>
@@ -254,20 +289,24 @@ export function HomeCalendarWidget({
       <div className="mt-4 border-t border-[var(--ios-border)] pt-3">
         <div className="mb-2 flex items-center justify-between">
           <span className="text-xs font-semibold text-[var(--ios-subtext)]">
-            {viewMonth}月{clampedSelectedDay}日（农历{selectedLunar.fullLabel}）·{" "}
-            {selectedDayItems.length} 项待办
+            {t("homeWidgets.selectedDaySummary", {
+              month: viewMonth,
+              day: clampedSelectedDay,
+              lunar: selectedLunarText,
+              count: selectedDayItems.length,
+            })}
           </span>
           <Link
             href="/reminders"
             className="text-[11px] font-semibold text-[var(--ios-tint)] hover:underline"
           >
-            管理全部
+            {t("homeWidgets.manageAll")}
           </Link>
         </div>
 
         {selectedDayItems.length === 0 ? (
           <p className="rounded-xl bg-zinc-500/6 py-3 text-center text-xs text-[var(--ios-subtext)]">
-            当日暂无待办提醒
+            {t("homeWidgets.noRemindersOnDay")}
           </p>
         ) : (
           <div className="max-h-36 space-y-1.5 overflow-y-auto pr-0.5">
@@ -286,7 +325,7 @@ export function HomeCalendarWidget({
                     <p className="text-[10px] text-[var(--ios-subtext)]">
                       {String(r.data.hour).padStart(2, "0")}:
                       {String(r.data.minute).padStart(2, "0")} ·{" "}
-                      {formatRepeatLabel(r.data)}
+                      {formatRepeatLabel(r.data, locale)}
                     </p>
                   </div>
                   {isCurrentCycleDay ? (
@@ -297,11 +336,11 @@ export function HomeCalendarWidget({
                       className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#34C759]/15 px-2.5 py-1 text-[11px] font-semibold text-[#248A3D] transition hover:bg-[#34C759]/25 dark:text-[#30D158]"
                     >
                       <Check className="h-3 w-3" />
-                      完成
+                      {t("common.complete")}
                     </button>
                   ) : (
                     <span className="shrink-0 rounded-full bg-[var(--ios-tint)]/10 px-2 py-0.5 text-[10px] font-medium text-[var(--ios-tint)]">
-                      周期预览
+                      {t("homeWidgets.cyclePreview")}
                     </span>
                   )}
                 </div>
@@ -325,6 +364,7 @@ export function HomeTodayRemindersWidget({
   completingId: string | null;
   onComplete: (reminder: DecryptedReminder) => Promise<void>;
 }) {
+  const { locale, t } = useI18n();
   const now = new Date();
   const endOfToday = new Date(
     now.getFullYear(),
@@ -350,8 +390,8 @@ export function HomeTodayRemindersWidget({
     return reminders
       .filter((r) => {
         if (r.isCompleted) return false;
-        const t = new Date(r.nextTriggerAt).getTime();
-        return !Number.isNaN(t) && t <= endOfToday;
+        const tMs = new Date(r.nextTriggerAt).getTime();
+        return !Number.isNaN(tMs) && tMs <= endOfToday;
       })
       .sort(
         (a, b) =>
@@ -378,10 +418,13 @@ export function HomeTodayRemindersWidget({
             </span>
             <div>
               <h2 className="text-[16px] font-bold tracking-tight">
-                当日待办事项
+                {t("homeWidgets.todayTitle")}
               </h2>
               <p className="text-[11px] text-[var(--ios-subtext)]">
-                今日/逾期 {todayList.length} 项 · 后续计划 {upcomingCount} 项
+                {t("homeWidgets.todaySubtitle", {
+                  today: todayList.length,
+                  upcoming: upcomingCount,
+                })}
               </p>
             </div>
           </div>
@@ -391,7 +434,7 @@ export function HomeTodayRemindersWidget({
             className="inline-flex items-center gap-1 rounded-full bg-[var(--ios-tint)]/12 px-3 py-1.5 text-xs font-semibold text-[var(--ios-tint)] transition hover:bg-[var(--ios-tint)]/20"
           >
             <Plus className="h-3.5 w-3.5" />
-            新建提醒
+            {t("homeWidgets.newReminder")}
           </Link>
         </div>
 
@@ -409,9 +452,11 @@ export function HomeTodayRemindersWidget({
             <div className="mb-2.5 flex h-11 w-11 items-center justify-center rounded-2xl bg-[#34C759]/14 text-[#34C759]">
               <Check className="h-5 w-5" />
             </div>
-            <p className="text-sm font-semibold">今日待办已全部清空</p>
+            <p className="text-sm font-semibold">
+              {t("homeWidgets.allClearTitle")}
+            </p>
             <p className="mt-1 text-xs text-[var(--ios-subtext)]">
-              到点会自动弹窗、播放响铃并推送 PushDeer 通知
+              {t("homeWidgets.allClearDesc")}
             </p>
           </div>
         ) : (
@@ -420,7 +465,7 @@ export function HomeTodayRemindersWidget({
               const dueMs = new Date(r.nextTriggerAt).getTime();
               const isOverdue = dueMs < now.getTime();
               const isBeforeToday = dueMs < startOfToday;
-              const advLabel = formatAdvanceLabel(r.data);
+              const advLabel = formatAdvanceLabel(r.data, locale);
 
               return (
                 <div
@@ -438,7 +483,9 @@ export function HomeTodayRemindersWidget({
                       </h3>
                       {isOverdue && (
                         <span className="shrink-0 rounded-full bg-[#FF3B30]/15 px-2 py-0.5 text-[10px] font-semibold text-[#FF3B30]">
-                          {isBeforeToday ? "已逾期" : "已到点"}
+                          {isBeforeToday
+                            ? t("homeWidgets.overdue")
+                            : t("homeWidgets.dueNow")}
                         </span>
                       )}
                     </div>
@@ -447,13 +494,15 @@ export function HomeTodayRemindersWidget({
                       <span className="inline-flex items-center gap-1 font-mono font-medium">
                         <Clock className="h-3 w-3" />
                         {isBeforeToday
-                          ? formatReminderDateTime(r.nextTriggerAt)
-                          : `今天 ${formatTimeOnly(r.nextTriggerAt)}`}
+                          ? formatReminderDateTime(r.nextTriggerAt, locale)
+                          : t("homeWidgets.todayTime", {
+                              time: formatTimeOnly(r.nextTriggerAt, locale),
+                            })}
                       </span>
                       {r.data.repeatType !== "none" && (
                         <span className="inline-flex items-center gap-0.5 rounded-full bg-[var(--ios-tint)]/10 px-2 py-0.5 text-[10px] font-medium text-[var(--ios-tint)]">
                           <Repeat className="h-2.5 w-2.5" />
-                          {formatRepeatLabel(r.data)}
+                          {formatRepeatLabel(r.data, locale)}
                         </span>
                       )}
                       {advLabel && (
@@ -476,13 +525,13 @@ export function HomeTodayRemindersWidget({
                     onClick={() => void onComplete(r)}
                     title={
                       r.data.repeatType === "none"
-                        ? "标记完成并关闭提醒"
-                        : "完成本轮并进入下一重复周期"
+                        ? t("homeWidgets.completeSingleTitle")
+                        : t("homeWidgets.completeRepeatTitle")
                     }
                     className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-[#34C759] px-3 py-2 text-xs font-semibold text-white shadow-xs transition hover:opacity-90 active:scale-95 disabled:opacity-50"
                   >
                     <Check className="h-3.5 w-3.5" />
-                    {completingId === r.id ? "..." : "完成"}
+                    {completingId === r.id ? "..." : t("common.complete")}
                   </button>
                 </div>
               );
@@ -493,13 +542,13 @@ export function HomeTodayRemindersWidget({
 
       <div className="mt-3.5 flex items-center justify-between border-t border-[var(--ios-border)] pt-2.5 text-xs">
         <span className="text-[11px] text-[var(--ios-subtext)]">
-          点击「完成」后单次关闭，重复项自动进入下轮
+          {t("homeWidgets.todayFooterHint")}
         </span>
         <Link
           href="/reminders"
           className="font-semibold text-[var(--ios-tint)] hover:underline"
         >
-          全部提醒
+          {t("homeWidgets.allReminders")}
         </Link>
       </div>
     </div>

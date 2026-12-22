@@ -10,6 +10,7 @@ import React, {
 } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { AlertTriangle, Trash2 } from "lucide-react";
+import { useI18n } from "@/components/providers/I18nProvider";
 
 export interface IosConfirmOptions {
   title: string;
@@ -31,23 +32,27 @@ interface ConfirmContextValue {
 const ConfirmContext = createContext<ConfirmContextValue | null>(null);
 
 export function ConfirmProvider({ children }: { children: React.ReactNode }) {
+  const { t } = useI18n();
   const [active, setActive] = useState<ActiveConfirm | null>(null);
   const cancelBtnRef = useRef<HTMLButtonElement | null>(null);
 
-  const confirm = useCallback((options: IosConfirmOptions): Promise<boolean> => {
-    return new Promise<boolean>((resolve) => {
-      setActive((prev) => {
-        if (prev) prev.resolve(false);
-        return {
-          confirmText: "删除",
-          cancelText: "取消",
-          tone: "danger",
-          ...options,
-          resolve,
-        };
+  const confirm = useCallback(
+    (options: IosConfirmOptions): Promise<boolean> => {
+      return new Promise<boolean>((resolve) => {
+        setActive((prev) => {
+          if (prev) prev.resolve(false);
+          return {
+            confirmText: t("common.delete"),
+            cancelText: t("common.cancel"),
+            tone: "danger",
+            ...options,
+            resolve,
+          };
+        });
       });
-    });
-  }, []);
+    },
+    [t]
+  );
 
   const handleClose = useCallback((result: boolean) => {
     setActive((curr) => {

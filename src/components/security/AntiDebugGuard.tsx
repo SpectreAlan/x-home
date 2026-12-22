@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect } from "react";
+import { getActiveClientLocale, translate } from "@/lib/i18n";
 
 export function AntiDebugGuard() {
   useEffect(() => {
@@ -63,8 +64,10 @@ export function AntiDebugGuard() {
             } catch {
               // ignore
             }
-            document.body.innerHTML =
-              '<div style="display:flex;height:100vh;align-items:center;justify-content:center;font-family:-apple-system,sans-serif;background:#000;color:#fff;text-align:center;padding:24px;"><div><h2 style="font-size:20px;margin-bottom:8px;">xHome 安全保护已触发</h2><p style="color:#98989d;font-size:14px;">检测到开发者调试环境，会话已锁定。请关闭调试工具后刷新页面。</p></div></div>';
+            const activeLocale = getActiveClientLocale();
+            const title = translate(activeLocale, "antiDebug.title");
+            const desc = translate(activeLocale, "antiDebug.desc");
+            document.body.innerHTML = `<div style="display:flex;height:100vh;align-items:center;justify-content:center;font-family:-apple-system,sans-serif;background:#000;color:#fff;text-align:center;padding:24px;"><div><h2 style="font-size:20px;margin-bottom:8px;">${title}</h2><p style="color:#98989d;font-size:14px;">${desc}</p></div></div>`;
           },
         });
       })

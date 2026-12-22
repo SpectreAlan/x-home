@@ -594,27 +594,40 @@ export function expandReminderDaysInMonth(
   return [];
 }
 
-export function formatRepeatLabel(config: ReminderScheduleConfig): string {
+export function formatRepeatLabel(
+  config: ReminderScheduleConfig,
+  locale: "zh" | "en" = "zh"
+): string {
+  const isEn = locale === "en";
   switch (config.repeatType) {
     case "daily":
-      return "每天重复";
+      return isEn ? "Daily" : "每天重复";
     case "weekly":
-      return "每周重复";
+      return isEn ? "Weekly" : "每周重复";
     case "monthly":
-      return `每月 ${config.anchorDay || 1} 日`;
+      return isEn
+        ? `Monthly (Day ${config.anchorDay || 1})`
+        : `每月 ${config.anchorDay || 1} 日`;
     case "yearly":
-      return `每年 ${config.anchorMonth || 1}月${config.anchorDay || 1}日`;
+      return isEn
+        ? `Yearly (${config.anchorMonth || 1}/${config.anchorDay || 1})`
+        : `每年 ${config.anchorMonth || 1}月${config.anchorDay || 1}日`;
     case "yearly_lunar": {
+      if (isEn) {
+        return `Lunar Yearly (${config.lunarIsLeapMonth ? "Leap " : ""}M${config.lunarMonth || 1} D${config.lunarDay || 1})`;
+      }
       const mName =
         LUNAR_MONTH_NAMES[Math.max(0, Math.min(11, (config.lunarMonth || 1) - 1))];
       const dName =
         LUNAR_DAY_NAMES[Math.max(0, Math.min(29, (config.lunarDay || 1) - 1))];
       return `每年农历 ${config.lunarIsLeapMonth ? "闰" : ""}${mName}${dName}`;
     }
-    case "custom_days":
-      return `每 ${Math.max(1, config.customRepeatDays || 1)} 天重复`;
+    case "custom_days": {
+      const days = Math.max(1, config.customRepeatDays || 1);
+      return isEn ? `Every ${days}d` : `每 ${days} 天重复`;
+    }
     default:
-      return "单次提醒";
+      return isEn ? "One-time" : "单次提醒";
   }
 }
 
@@ -622,10 +635,19 @@ export function formatAdvanceLabel(
   config: Pick<
     ReminderScheduleConfig,
     "advanceEnabled" | "advanceValue" | "advanceUnit"
-  >
+  >,
+  locale: "zh" | "en" = "zh"
 ): string | null {
   if (!config.advanceEnabled || !config.advanceValue || config.advanceValue <= 0) {
     return null;
+  }
+  if (locale === "en") {
+    const unitEn: Record<AdvanceUnit, string> = {
+      minutes: "min",
+      hours: "hr",
+      days: "d",
+    };
+    return `${config.advanceValue}${unitEn[config.advanceUnit || "minutes"]} early`;
   }
   const unitMap: Record<AdvanceUnit, string> = {
     minutes: "分钟",
@@ -635,10 +657,13 @@ export function formatAdvanceLabel(
   return `提前 ${config.advanceValue} ${unitMap[config.advanceUnit || "minutes"]}`;
 }
 
-export function formatReminderDateTime(iso: string): string {
+export function formatReminderDateTime(
+  iso: string,
+  locale: "zh" | "en" = "zh"
+): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleString("zh-CN", {
+  return d.toLocaleString(locale === "en" ? "en-US" : "zh-CN", {
     year: "numeric",
     month: "2-digit",
     day: "2-digit",

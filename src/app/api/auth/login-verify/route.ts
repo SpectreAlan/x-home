@@ -3,7 +3,12 @@ import { z } from "zod";
 import { getDb, getNeonSql } from "@/db";
 import { otpChallenges, users } from "@/db/schema";
 import { ApiError, withEncryptedApi } from "@/lib/api-wrapper";
-import { getCandidateOtpHashes } from "@/lib/crypto/server-crypto";
+import {
+  decryptWithServerKey,
+  getCandidateOtpHashes,
+} from "@/lib/crypto/server-crypto";
+import { normalizeLocale } from "@/lib/i18n/types";
+import { parseStoredPushChannels, toPublicPushChannels } from "@/lib/push";
 import {
   SESSION_COOKIE_NAME,
   SESSION_MAX_AGE_SECONDS,
@@ -176,6 +181,18 @@ export const POST = withEncryptedApi(
       );
     });
 
+    let pushChannels = [] as ReturnType<typeof toPublicPushChannels>;
+    try {
+      const parsedChannels = parseStoredPushChannels(
+        decryptWithServerKey(user.pushdeerKeyEnc)
+      );
+      pushChannels = toPublicPushChannels(parsedChannels, {
+        includeServerUrl: true,
+      });
+    } catch {
+      pushChannels = [];
+    }
+
     return {
       user: {
         id: user.id,
@@ -183,9 +200,11 @@ export const POST = withEncryptedApi(
         role: user.role,
         vaultSalt: user.vaultSalt,
         dekWrappedUser: user.dekWrappedUser,
-        hasPushKey: true,
+        hasPushKey: pushChannels.length > 0,
+        pushChannels,
         autoLockEnabled: user.autoLockEnabled,
         autoLockMinutes: user.autoLockMinutes,
+        locale: normalizeLocale(user.locale),
         isLocked: true,
         lockFailedAttempts: 0,
         createdAt: user.createdAt.toISOString(),

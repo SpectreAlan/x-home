@@ -1,8 +1,10 @@
+import crypto from "node:crypto";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { getDb, getNeonSql } from "@/db";
 import { users } from "@/db/schema";
 import { ApiError, withEncryptedApi } from "@/lib/api-wrapper";
+import { validateAccountPassword } from "@/lib/auth-validation";
 import {
   decryptWithServerKey,
   encryptWithServerKey,
@@ -12,7 +14,23 @@ import {
   verifyStoredDekProof,
 } from "@/lib/crypto/server-crypto";
 import { isValidStrictVaultSalt } from "@/lib/crypto/vault";
-import { sendPushDeerMessage } from "@/lib/pushdeer";
+import {
+  MAX_PUSH_CHANNELS_PER_USER,
+  PUSH_PROVIDER_META,
+  createStoredPushChannel,
+  getDefaultLabelForType,
+  mergeEditedChannelConfig,
+  normalizeDefaultFlag,
+  parseStoredPushChannels,
+  pushChannelConfigSchema,
+  pushChannelLabelSchema,
+  pushChannelPatchConfigSchema,
+  sendPushViaChannel,
+  sendPushWithFallback,
+  serializePushChannelStore,
+  toPublicPushChannels,
+  type StoredPushChannel,
+} from "@/lib/push";
 import { consumeRateLimit } from "@/lib/rate-limit";
 import { normalizeUuid } from "@/lib/uuid";
 
@@ -22,15 +40,42 @@ const BASE64_REGEX = /^[A-Za-z0-9+/]+={0,2}$/;
 
 const schema = z.discriminatedUnion("action", [
   z.object({
-    action: z.literal("update-pushdeer"),
+    action: z.literal("upsert-push-channel"),
     currentPassword: z.string().min(1, "请输入当前登录密码以验证身份"),
     dekProof: z.string().min(40).max(128).regex(BASE64_REGEX),
-    pushdeerKey: z.string().trim().min(6, "PushDeer Key 长度无效").max(200),
+    channelId: z.string().trim().min(1).max(64).optional(),
+    label: pushChannelLabelSchema,
+    isDefault: z.boolean().optional(),
+    config: pushChannelPatchConfigSchema,
+  }),
+  z.object({
+    action: z.literal("delete-push-channel"),
+    currentPassword: z.string().min(1, "请输入当前登录密码以验证身份"),
+    dekProof: z.string().min(40).max(128).regex(BASE64_REGEX),
+    channelId: z.string().trim().min(1, "缺少渠道 ID").max(64),
+  }),
+  z.object({
+    action: z.literal("set-default-push-channel"),
+    currentPassword: z.string().min(1, "请输入当前登录密码以验证身份"),
+    dekProof: z.string().min(40).max(128).regex(BASE64_REGEX),
+    channelId: z.string().trim().min(1, "缺少渠道 ID").max(64),
+  }),
+  z.object({
+    action: z.literal("update-locale"),
+    locale: z.enum(["zh", "en"]),
   }),
   z.object({
     action: z.literal("update-password"),
-    currentPassword: z.string().min(1, "请输入当前密码"),
-    newPassword: z.string().min(8, "新密码至少 8 位").max(128),
+    currentPassword: z.string().min(1, "请输入当前密码").max(128),
+    newPassword: z.string().superRefine((val, ctx) => {
+      const check = validateAccountPassword(val, "zh");
+      if (!check.ok) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: check.error,
+        });
+      }
+    }),
   }),
   z.object({
     action: z.literal("update-auto-lock"),
@@ -78,6 +123,67 @@ async function enforceReauthRateLimit(userId: string, sessionId: string) {
   }
 }
 
+async function commitPushChannelsAtomically(params: {
+  uid: string;
+  sid: string;
+  expectedVersion: number;
+  nextVersion: number;
+  newPushEnc: string;
+}): Promise<boolean> {
+  const { uid, sid, expectedVersion, nextVersion, newPushEnc } = params;
+  const neonSql = getNeonSql();
+  const txRes = await neonSql.transaction((tx) => [
+    tx`SELECT pg_advisory_xact_lock(hashtext(${`user-sec:${uid}`}))`,
+    tx`
+      WITH locked_session AS (
+        SELECT id FROM sessions
+        WHERE id = ${sid}::uuid
+          AND user_id = ${uid}::uuid
+          AND revoked_at IS NULL
+          AND is_locked = false
+          AND credential_version = ${expectedVersion}::int
+          AND expires_at > now()
+        FOR UPDATE
+      ),
+      updated_user AS (
+        UPDATE users
+        SET pushdeer_key_enc = ${newPushEnc}::text,
+            credential_version = ${nextVersion}::int
+        WHERE id = ${uid}::uuid
+          AND is_active = true
+          AND deleting_at IS NULL
+          AND credential_version = ${expectedVersion}::int
+          AND EXISTS (SELECT 1 FROM locked_session)
+        RETURNING id, credential_version
+      ),
+      sync_curr AS (
+        UPDATE sessions
+        SET credential_version = (SELECT credential_version FROM updated_user),
+            last_seen_at = now()
+        WHERE id IN (SELECT id FROM locked_session)
+          AND EXISTS (SELECT 1 FROM updated_user)
+      ),
+      revoke_others AS (
+        UPDATE sessions
+        SET revoked_at = now()
+        WHERE user_id = ${uid}::uuid
+          AND id != ${sid}::uuid
+          AND revoked_at IS NULL
+          AND EXISTS (SELECT 1 FROM updated_user)
+      ),
+      purge_otps AS (
+        DELETE FROM otp_challenges
+        WHERE user_id = ${uid}::uuid
+          AND EXISTS (SELECT 1 FROM updated_user)
+      )
+      SELECT id FROM updated_user
+    `,
+  ]);
+
+  const updatedUser = txRes[1] as Array<{ id: string }>;
+  return updatedUser.length > 0;
+}
+
 export const POST = withEncryptedApi(
   { requireAuth: true },
   async ({ body, session }) => {
@@ -103,10 +209,12 @@ export const POST = withEncryptedApi(
     const sid = normalizeUuid(session!.sid);
     const neonSql = getNeonSql();
 
-    if (parsed.data.action === "update-pushdeer") {
+    // 1. Add or edit a push channel (requires password + Vault Key re-auth)
+    if (parsed.data.action === "upsert-push-channel") {
+      const input = parsed.data;
       await enforceReauthRateLimit(uid, sid);
       const pwdOk = await verifyPasswordAsync(
-        parsed.data.currentPassword,
+        input.currentPassword,
         user.passwordHash
       );
       if (!pwdOk) {
@@ -114,32 +222,275 @@ export const POST = withEncryptedApi(
       }
       if (
         !user.dekProofHash ||
-        !verifyStoredDekProof(parsed.data.dekProof, user.dekProofHash)
+        !verifyStoredDekProof(input.dekProof, user.dekProofHash)
       ) {
-        throw new ApiError("个人密钥校验未通过，无法更换 PushDeer 绑定", 403);
+        throw new ApiError("个人密钥校验未通过，无法修改推送渠道配置", 403);
       }
 
-      const verifyNew = await sendPushDeerMessage(
-        parsed.data.pushdeerKey,
-        "xHome 安全通知：PushDeer 绑定已更新",
-        `账号 **${user.username}** 已将登录二次验证通道切换至此设备。`
+      const existingChannels = parseStoredPushChannels(
+        decryptWithServerKey(user.pushdeerKeyEnc)
       );
-      if (!verifyNew.ok) {
-        throw new ApiError(
-          `新 PushDeer Key 推送验证失败：${verifyNew.error || "请检查 Key 是否有效"}`,
-          400
+      const nowIso = new Date().toISOString();
+      let nextChannels: StoredPushChannel[];
+      let targetChannel: StoredPushChannel;
+      let shouldVerifyReachability = true;
+      let isAddingNew = false;
+
+      if (input.channelId) {
+        const idx = existingChannels.findIndex(
+          (c) => c.id === input.channelId
         );
+        if (idx === -1) {
+          throw new ApiError("要修改的推送渠道不存在，请刷新后重试", 404);
+        }
+        const current = existingChannels[idx];
+        let merged;
+        try {
+          merged = mergeEditedChannelConfig(current.config, input.config);
+        } catch (err) {
+          throw new ApiError(
+            err instanceof Error ? err.message : "推送渠道配置无效",
+            400
+          );
+        }
+        shouldVerifyReachability = merged.configChanged;
+        const cleanLabel =
+          (input.label || "").trim().slice(0, 32) ||
+          current.label ||
+          getDefaultLabelForType(merged.config.type);
+
+        targetChannel = {
+          ...current,
+          label: cleanLabel,
+          isDefault:
+            input.isDefault !== undefined
+              ? input.isDefault
+              : current.isDefault,
+          config: merged.config,
+          updatedAt: nowIso,
+        };
+
+        nextChannels = existingChannels.map((ch, i) => {
+          if (i === idx) return targetChannel;
+          if (targetChannel.isDefault) return { ...ch, isDefault: false };
+          return ch;
+        });
+      } else {
+        isAddingNew = true;
+        if (existingChannels.length >= MAX_PUSH_CHANNELS_PER_USER) {
+          throw new ApiError(
+            `每个账号最多绑定 ${MAX_PUSH_CHANNELS_PER_USER} 个推送渠道`,
+            400
+          );
+        }
+        const fullCheck = pushChannelConfigSchema.safeParse(input.config);
+        if (!fullCheck.success) {
+          throw new ApiError(
+            fullCheck.error.issues[0]?.message || "请完整填写新推送渠道配置",
+            400
+          );
+        }
+        const setAsDefault =
+          existingChannels.length === 0 || Boolean(input.isDefault);
+        targetChannel = createStoredPushChannel({
+          id: crypto.randomUUID(),
+          label: input.label,
+          isDefault: setAsDefault,
+          config: fullCheck.data,
+          nowIso,
+        });
+        nextChannels = [
+          ...existingChannels.map((ch) =>
+            setAsDefault ? { ...ch, isDefault: false } : ch
+          ),
+          targetChannel,
+        ];
       }
 
-      const oldPushKey = decryptWithServerKey(user.pushdeerKeyEnc);
-      const newPushKeyEnc = encryptWithServerKey(parsed.data.pushdeerKey);
+      nextChannels = normalizeDefaultFlag(nextChannels);
 
-      // Strict lock order: `user-sec` advisory lock -> `sessions FOR UPDATE` -> conditional `users` update.
-      // Any concurrent logout or session lock serializes cleanly and aborts ALL side effects!
+      if (shouldVerifyReachability) {
+        const providerName = PUSH_PROVIDER_META[targetChannel.config.type].name;
+        const verifyRes = await sendPushViaChannel(targetChannel, {
+          title: isAddingNew
+            ? `xHome 安全通知：已新增 ${providerName} 推送渠道`
+            : `xHome 安全通知：${providerName} 推送渠道已更新`,
+          body: `账号 ${user.username} 已${isAddingNew ? "新增" : "更新"}推送渠道「${targetChannel.label}」，可用于接收登录验证码与安全提醒。`,
+          markdownBody: `账号 **${user.username}** 已${isAddingNew ? "新增" : "更新"}推送渠道 **${targetChannel.label}**（${providerName}），可用于接收登录验证码与安全提醒。`,
+          priority: "high",
+        });
+        if (!verifyRes.ok) {
+          throw new ApiError(
+            `新推送渠道验证失败：${verifyRes.error || "请检查配置是否有效"}`,
+            400
+          );
+        }
+      }
+
+      const newPushEnc = encryptWithServerKey(
+        serializePushChannelStore(nextChannels)
+      );
+      const committed = await commitPushChannelsAtomically({
+        uid,
+        sid,
+        expectedVersion,
+        nextVersion,
+        newPushEnc,
+      });
+
+      if (!committed) {
+        throw new ApiError("安全状态已并发变更或当前会话已失效，请刷新后重试", 409);
+      }
+
+      // Notify previously existing channels (other than the newly verified one) about the security change
+      const otherOldChannels = existingChannels.filter(
+        (c) => c.id !== targetChannel.id
+      );
+      if (otherOldChannels.length > 0) {
+        const providerName = PUSH_PROVIDER_META[targetChannel.config.type].name;
+        await sendPushWithFallback(otherOldChannels, {
+          title: `xHome 安全告警：推送渠道配置已变更`,
+          body: `你的账号 ${user.username} 刚刚${isAddingNew ? "新增" : "修改"}了二次验证推送渠道「${targetChannel.label} (${providerName})」，并已注销其他设备会话。如非本人操作，请立即修改登录密码。`,
+          markdownBody: `你的账号 **${user.username}** 刚刚${isAddingNew ? "新增" : "修改"}了二次验证推送渠道 **${targetChannel.label} (${providerName})**，并已注销其他设备会话。如非本人操作，请立即修改登录密码。`,
+          priority: "high",
+        }).catch(() => {});
+      }
+
+      return {
+        updated: true,
+        pushChannels: toPublicPushChannels(nextChannels, {
+          includeServerUrl: true,
+        }),
+      };
+    }
+
+    // 2. Delete an existing push channel (must keep at least 1 channel)
+    if (parsed.data.action === "delete-push-channel") {
+      const input = parsed.data;
+      await enforceReauthRateLimit(uid, sid);
+      const pwdOk = await verifyPasswordAsync(
+        input.currentPassword,
+        user.passwordHash
+      );
+      if (!pwdOk) {
+        throw new ApiError("当前登录密码不正确", 400);
+      }
+      if (
+        !user.dekProofHash ||
+        !verifyStoredDekProof(input.dekProof, user.dekProofHash)
+      ) {
+        throw new ApiError("个人密钥校验未通过，无法删除推送渠道", 403);
+      }
+
+      const existingChannels = parseStoredPushChannels(
+        decryptWithServerKey(user.pushdeerKeyEnc)
+      );
+      const target = existingChannels.find((c) => c.id === input.channelId);
+      if (!target) {
+        throw new ApiError("目标推送渠道不存在", 404);
+      }
+      if (existingChannels.length <= 1) {
+        throw new ApiError("至少需保留 1 个登录验证推送渠道，无法删除最后一个", 400);
+      }
+
+      const nextChannels = normalizeDefaultFlag(
+        existingChannels.filter((c) => c.id !== target.id)
+      );
+      const newPushEnc = encryptWithServerKey(
+        serializePushChannelStore(nextChannels)
+      );
+
+      const committed = await commitPushChannelsAtomically({
+        uid,
+        sid,
+        expectedVersion,
+        nextVersion,
+        newPushEnc,
+      });
+
+      if (!committed) {
+        throw new ApiError("安全状态已并发变更或当前会话已失效，请刷新后重试", 409);
+      }
+
+      const providerName = PUSH_PROVIDER_META[target.config.type].name;
+      await sendPushWithFallback(nextChannels, {
+        title: `xHome 安全通知：已移除推送渠道`,
+        body: `你的账号 ${user.username} 已删除推送渠道「${target.label} (${providerName})」，并已注销其他设备会话。如非本人操作，请立即修改登录密码。`,
+        markdownBody: `你的账号 **${user.username}** 已删除推送渠道 **${target.label} (${providerName})**，并已注销其他设备会话。如非本人操作，请立即修改登录密码。`,
+        priority: "high",
+      }).catch(() => {});
+
+      return {
+        updated: true,
+        pushChannels: toPublicPushChannels(nextChannels, {
+          includeServerUrl: true,
+        }),
+      };
+    }
+
+    // 3. Set default push channel (used by reminders, security alerts, and pre-selected at login)
+    if (parsed.data.action === "set-default-push-channel") {
+      const input = parsed.data;
+      await enforceReauthRateLimit(uid, sid);
+      const pwdOk = await verifyPasswordAsync(
+        input.currentPassword,
+        user.passwordHash
+      );
+      if (!pwdOk) {
+        throw new ApiError("当前登录密码不正确", 400);
+      }
+      if (
+        !user.dekProofHash ||
+        !verifyStoredDekProof(input.dekProof, user.dekProofHash)
+      ) {
+        throw new ApiError("个人密钥校验未通过，无法更改默认推送渠道", 403);
+      }
+
+      const existingChannels = parseStoredPushChannels(
+        decryptWithServerKey(user.pushdeerKeyEnc)
+      );
+      if (!existingChannels.some((c) => c.id === input.channelId)) {
+        throw new ApiError("目标推送渠道不存在", 404);
+      }
+
+      const nowIso = new Date().toISOString();
+      const nextChannels = normalizeDefaultFlag(
+        existingChannels.map((c) => ({
+          ...c,
+          isDefault: c.id === input.channelId,
+          updatedAt: c.id === input.channelId ? nowIso : c.updatedAt,
+        }))
+      );
+
+      const newPushEnc = encryptWithServerKey(
+        serializePushChannelStore(nextChannels)
+      );
+
+      const committed = await commitPushChannelsAtomically({
+        uid,
+        sid,
+        expectedVersion,
+        nextVersion,
+        newPushEnc,
+      });
+
+      if (!committed) {
+        throw new ApiError("安全状态已并发变更或当前会话已失效，请刷新后重试", 409);
+      }
+
+      return {
+        updated: true,
+        pushChannels: toPublicPushChannels(nextChannels, {
+          includeServerUrl: true,
+        }),
+      };
+    }
+
+    if (parsed.data.action === "update-locale") {
+      const nextLocale = parsed.data.locale;
       const txRes = await neonSql.transaction((tx) => [
-        tx`SELECT pg_advisory_xact_lock(hashtext(${`user-sec:${uid}`}))`,
         tx`
-          WITH locked_session AS (
+          WITH active_session AS (
             SELECT id FROM sessions
             WHERE id = ${sid}::uuid
               AND user_id = ${uid}::uuid
@@ -147,57 +498,33 @@ export const POST = withEncryptedApi(
               AND is_locked = false
               AND credential_version = ${expectedVersion}::int
               AND expires_at > now()
-            FOR UPDATE
           ),
           updated_user AS (
             UPDATE users
-            SET pushdeer_key_enc = ${newPushKeyEnc}::text,
-                credential_version = ${nextVersion}::int
+            SET locale = ${nextLocale}::text
             WHERE id = ${uid}::uuid
               AND is_active = true
               AND deleting_at IS NULL
-              AND credential_version = ${expectedVersion}::int
-              AND EXISTS (SELECT 1 FROM locked_session)
-            RETURNING id, credential_version
+              AND EXISTS (SELECT 1 FROM active_session)
+            RETURNING id, locale
           ),
-          sync_curr AS (
+          touch_session AS (
             UPDATE sessions
-            SET credential_version = (SELECT credential_version FROM updated_user),
-                last_seen_at = now()
-            WHERE id IN (SELECT id FROM locked_session)
-              AND EXISTS (SELECT 1 FROM updated_user)
-          ),
-          revoke_others AS (
-            UPDATE sessions
-            SET revoked_at = now()
-            WHERE user_id = ${uid}::uuid
-              AND id != ${sid}::uuid
-              AND revoked_at IS NULL
-              AND EXISTS (SELECT 1 FROM updated_user)
-          ),
-          purge_otps AS (
-            DELETE FROM otp_challenges
-            WHERE user_id = ${uid}::uuid
+            SET last_seen_at = now()
+            WHERE id IN (SELECT id FROM active_session)
               AND EXISTS (SELECT 1 FROM updated_user)
           )
-          SELECT id FROM updated_user
+          SELECT id, locale FROM updated_user
         `,
       ]);
-
-      const updatedUser = txRes[1] as Array<{ id: string }>;
-      if (updatedUser.length === 0) {
-        throw new ApiError("安全状态已并发变更或当前会话已失效，请刷新后重试", 409);
+      const updatedRows = txRes[0] as Array<{ id: string; locale: string }>;
+      if (updatedRows.length === 0) {
+        throw new ApiError("当前会话已失效或处于锁定状态，请刷新后重试", 409);
       }
-
-      if (oldPushKey && oldPushKey !== parsed.data.pushdeerKey) {
-        await sendPushDeerMessage(
-          oldPushKey,
-          "xHome 安全警告：二次验证 PushDeer 已被更换",
-          `你的账号 **${user.username}** 刚刚更换了 PushDeer 推送绑定并注销了其他设备会话。如非本人操作，请立即联系管理员处理。`
-        ).catch(() => {});
-      }
-
-      return { updated: true };
+      return {
+        updated: true,
+        locale: nextLocale,
+      };
     }
 
     if (parsed.data.action === "update-auto-lock") {
@@ -226,8 +553,6 @@ export const POST = withEncryptedApi(
       }
 
       // Evaluate weakening strictly against the LIVE locked row inside `user-sec` lock!
-      // Prevents concurrent tightening (e.g. 10m->1m vs 10m->5m) or concurrent enabling from disabled
-      // from bypassing password verification.
       const txRes = await neonSql.transaction((tx) => [
         tx`SELECT pg_advisory_xact_lock(hashtext(${`user-sec:${uid}`}))`,
         tx`

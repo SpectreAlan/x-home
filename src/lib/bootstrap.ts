@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { eq } from "drizzle-orm";
 import { getDb, getNeonSql } from "@/db";
 import { systemConfig, users } from "@/db/schema";
@@ -14,6 +15,10 @@ import {
   generateVersionedVaultSalt,
   wrapBytesWithKEK,
 } from "./crypto/vault";
+import {
+  createStoredPushChannel,
+  serializePushChannelStore,
+} from "./push/store";
 
 let initializedPromise: Promise<void> | null = null;
 let warnedResidualInitSecrets = false;
@@ -163,7 +168,22 @@ async function runBootstrap(): Promise<void> {
   }
   const dekProofHash = hashDekProofForStorage(rawDekProof);
 
-  const pushdeerKeyEnc = encryptWithServerKey(creds.pushKey);
+  const initialChannels = creds.pushKey
+    ? [
+        createStoredPushChannel({
+          id: crypto.randomUUID(),
+          label: "PushDeer（默认）",
+          isDefault: true,
+          config: {
+            type: "pushdeer",
+            pushKey: creds.pushKey,
+          },
+        }),
+      ]
+    : [];
+  const pushdeerKeyEnc = encryptWithServerKey(
+    initialChannels.length > 0 ? serializePushChannelStore(initialChannels) : ""
+  );
 
   // Single atomic PostgreSQL transaction over Neon HTTP with transaction-scoped advisory lock
   const sql = getNeonSql();

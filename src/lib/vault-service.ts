@@ -20,6 +20,7 @@ import {
   formatReminderDateTime,
   formatRepeatLabel,
 } from "./reminder-schedule";
+import { getActiveClientLocale, translate } from "./i18n";
 import { sanitizeDownloadMimeType } from "./safe-url";
 import type {
   BookmarkPayload,
@@ -82,7 +83,7 @@ export async function decryptNotesList(
           expiresAt: r.expiresAt,
           createdAt: r.createdAt,
           updatedAt: r.updatedAt,
-          data: { title: "[解密失败]", content: "", tags: [] },
+          data: { title: translate(getActiveClientLocale(), "vaultService.decryptFailedTitle"), content: "", tags: [] },
         };
       }
     })
@@ -120,7 +121,7 @@ export async function decryptBookmarksList(
           createdAt: r.createdAt,
           updatedAt: r.updatedAt,
           data: {
-            title: "[解密失败]",
+            title: translate(getActiveClientLocale(), "vaultService.decryptFailedTitle"),
             url: "",
             username: "",
             password: "",
@@ -163,7 +164,7 @@ export async function decryptTotpList(
           createdAt: r.createdAt,
           updatedAt: r.updatedAt,
           data: {
-            issuer: "[解密失败]",
+            issuer: translate(getActiveClientLocale(), "vaultService.decryptFailedTitle"),
             account: "",
             secret: "",
             algorithm: "SHA1",
@@ -220,7 +221,7 @@ export async function decryptRemindersList(
           createdAt: r.createdAt,
           updatedAt: r.updatedAt,
           data: {
-            title: "[解密失败]",
+            title: translate(getActiveClientLocale(), "vaultService.decryptFailedTitle"),
             note: "",
             category: "",
             repeatType: "none",
@@ -269,7 +270,7 @@ export async function decryptFilesList(
           createdAt: r.createdAt,
           updatedAt: r.updatedAt,
           data: {
-            originalName: "[解密失败]",
+            originalName: translate(getActiveClientLocale(), "vaultService.decryptFailedTitle"),
             mimeType: "application/octet-stream",
             originalSize: 0,
             note: "",
@@ -542,11 +543,12 @@ function buildReminderPushMeta(
   payload: ReminderPayload,
   nextTriggerAtIso: string
 ) {
+  const locale = getActiveClientLocale();
   return {
     title: payload.title.slice(0, 120),
-    advanceLabel: formatAdvanceLabel(payload),
-    repeatLabel: formatRepeatLabel(payload),
-    eventTimeText: formatReminderDateTime(nextTriggerAtIso),
+    advanceLabel: formatAdvanceLabel(payload, locale),
+    repeatLabel: formatRepeatLabel(payload, locale),
+    eventTimeText: formatReminderDateTime(nextTriggerAtIso, locale),
   };
 }
 
@@ -737,16 +739,18 @@ export async function uploadEncryptedFile(params: {
   ownerUserId?: string;
   onStage?: (stage: string, percent: number) => void;
 }): Promise<DecryptedFile> {
+  const locale = getActiveClientLocale();
   if (params.file.size > MAX_UPLOAD_SIZE_BYTES) {
-    throw new Error("单个文件上限为 25 MB");
+    throw new Error(translate(locale, "vaultService.fileTooLarge"));
   }
 
-  params.onStage?.("正在浏览器端压缩并 AES-256 加密...", 5);
+  const compressingText = translate(locale, "vaultService.compressing");
+  params.onStage?.(compressingText, 5);
   const zipBlob = await compressAndEncryptFile(
     params.file,
     params.archivePassword,
     (pct) => {
-      params.onStage?.("正在浏览器端压缩并 AES-256 加密...", Math.round(pct * 0.4));
+      params.onStage?.(compressingText, Math.round(pct * 0.4));
     }
   );
 
@@ -762,8 +766,11 @@ export async function uploadEncryptedFile(params: {
     const basePct = 40 + Math.round((i / totalChunks) * 50);
     params.onStage?.(
       totalChunks > 1
-        ? `正在加密上传至 GitHub (${i + 1}/${totalChunks})...`
-        : "正在加密上传至 GitHub 仓库...",
+        ? translate(locale, "vaultService.uploadingChunk", {
+            current: i + 1,
+            total: totalChunks,
+          })
+        : translate(locale, "vaultService.uploadingSingle"),
       basePct
     );
 
@@ -775,7 +782,7 @@ export async function uploadEncryptedFile(params: {
     });
   }
 
-  params.onStage?.("正在加密保存文件索引...", 95);
+  params.onStage?.(translate(locale, "vaultService.savingIndex"), 95);
   const payload: FilePayload = {
     originalName: params.file.name,
     mimeType: params.file.type || "application/octet-stream",
@@ -804,7 +811,7 @@ export async function uploadEncryptedFile(params: {
     }
   );
 
-  params.onStage?.("上传完成", 100);
+  params.onStage?.(translate(locale, "vaultService.uploadDone"), 100);
   return {
     id: finalized.item.id,
     isPinned: finalized.item.isPinned,
@@ -940,23 +947,26 @@ export async function downloadAndDecryptFile(params: {
   archivePassword: string;
   onProgress?: (stage: string, percent: number) => void;
 }): Promise<{ filename: string; blob: Blob }> {
-  params.onProgress?.("正在从 GitHub 下载加密压缩包...", 10);
+  const locale = getActiveClientLocale();
+  const downloadingText = translate(locale, "vaultService.downloading");
+  const decryptingText = translate(locale, "vaultService.decrypting");
+  params.onProgress?.(downloadingText, 10);
   const zipBlob = await downloadEncryptedFileZip({
     fileId: params.fileId,
     chunkCount: params.chunkCount,
-    onProgress: (p) => params.onProgress?.("正在从 GitHub 下载加密压缩包...", p),
+    onProgress: (p) => params.onProgress?.(downloadingText, p),
   });
 
-  params.onProgress?.("正在浏览器端校验密码并解压...", 85);
+  params.onProgress?.(decryptingText, 85);
   try {
     const extracted = await decryptAndExtractFile(
       zipBlob,
       params.archivePassword,
-      (p) => params.onProgress?.("正在浏览器端校验密码并解压...", 80 + Math.round(p * 0.2))
+      (p) => params.onProgress?.(decryptingText, 80 + Math.round(p * 0.2))
     );
     return extracted;
   } catch {
-    throw new Error("解压失败：压缩包密码错误或文件已损坏");
+    throw new Error(translate(locale, "vaultService.extractFailed"));
   }
 }
 

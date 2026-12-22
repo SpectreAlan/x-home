@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { useConfirm } from "@/components/providers/ConfirmProvider";
+import { useI18n } from "@/components/providers/I18nProvider";
 import { useToast } from "@/components/providers/ToastProvider";
 import { useVaultData } from "@/components/providers/VaultDataProvider";
 import { useVault } from "@/components/providers/VaultProvider";
@@ -34,6 +35,7 @@ import {
 } from "@/lib/crypto/file-crypto";
 import { computeExpiresAt, type TtlPreset } from "@/lib/ttl";
 import type { DecryptedFile } from "@/lib/types";
+import { useFieldErrors } from "@/lib/use-field-errors";
 import {
   MAX_UPLOAD_SIZE_BYTES,
   deleteFileRecord,
@@ -50,6 +52,7 @@ export default function FilesPage() {
   const { files, filesLoaded, setFiles, refreshFiles } = useVaultData();
   const { showToast } = useToast();
   const { confirm } = useConfirm();
+  const { t } = useI18n();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const loading = !filesLoaded;
@@ -87,14 +90,19 @@ export default function FilesPage() {
   const [downloading, setDownloading] = useState(false);
   const [dlStage, setDlStage] = useState("");
   const [dlPct, setDlPct] = useState(0);
+  const { markInvalid, clearFieldError, fieldErrorClass } =
+    useFieldErrors<"downloadPwd">();
 
   useEffect(() => {
     if (isUnlocked) {
       refreshFiles({ silent: true }).catch((err) => {
-        showToast(err instanceof Error ? err.message : "加载文件失败", "error");
+        showToast(
+          err instanceof Error ? err.message : t("files.loadFailed"),
+          "error"
+        );
       });
     }
-  }, [isUnlocked, refreshFiles, showToast]);
+  }, [isUnlocked, refreshFiles, showToast, t]);
 
   const openUploadModal = () => {
     setSelectedFile(null);
@@ -113,9 +121,9 @@ export default function FilesPage() {
   const copyArchivePassword = async (pwd: string) => {
     try {
       await navigator.clipboard.writeText(pwd);
-      showToast("已复制 12 位随机压缩包密码", "success");
+      showToast(t("files.copiedArchivePwd"), "success");
     } catch {
-      showToast("复制失败，请手动复制", "error");
+      showToast(t("common.copyFailed"), "error");
     }
   };
 
@@ -123,11 +131,11 @@ export default function FilesPage() {
     e.preventDefault();
     if (!dek) return;
     if (!selectedFile) {
-      showToast("请选择要备份的文件", "error");
+      showToast(t("files.selectFileErr"), "error");
       return;
     }
     if (selectedFile.size > MAX_UPLOAD_SIZE_BYTES) {
-      showToast("单个文件不能超过 25 MB", "error");
+      showToast(t("files.fileTooLargeErr"), "error");
       return;
     }
     const effectivePwd =
@@ -143,7 +151,7 @@ export default function FilesPage() {
       ttlPreset === "custom" &&
       (!expiresAt || new Date(expiresAt) <= new Date())
     ) {
-      showToast("自定义销毁时间必须晚于当前时间", "error");
+      showToast(t("common.customTtlMustBeFuture"), "error");
       return;
     }
 
@@ -156,7 +164,7 @@ export default function FilesPage() {
         note: note.trim(),
         tags: tagsText
           .split(/[,，\s]+/)
-          .map((t) => t.trim())
+          .map((tag) => tag.trim())
           .filter(Boolean),
         isPinned,
         expiresAt,
@@ -167,10 +175,13 @@ export default function FilesPage() {
         },
       });
       setFiles((prev) => [created, ...prev]);
-      showToast("文件已使用 12 位随机密码加密并备份至 GitHub 仓库", "success");
+      showToast(t("files.uploadedToast"), "success");
       setUploadOpen(false);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "上传失败", "error");
+      showToast(
+        err instanceof Error ? err.message : t("files.uploadFailed"),
+        "error"
+      );
     } finally {
       setUploading(false);
     }
@@ -206,7 +217,7 @@ export default function FilesPage() {
       editTtlPreset === "custom" &&
       (!expiresAt || new Date(expiresAt) <= new Date())
     ) {
-      showToast("自定义销毁时间必须晚于当前时间", "error");
+      showToast(t("common.customTtlMustBeFuture"), "error");
       return;
     }
 
@@ -220,16 +231,19 @@ export default function FilesPage() {
           note: editNote.trim(),
           tags: editTags
             .split(/[,，\s]+/)
-            .map((t) => t.trim())
+            .map((tag) => tag.trim())
             .filter(Boolean),
         },
         { isPinned: editPinned, expiresAt, ownerUserId: user?.id }
       );
       setFiles((prev) => prev.map((x) => (x.id === editing.id ? updated : x)));
-      showToast("文件信息已更新", "success");
+      showToast(t("files.updatedToast"), "success");
       setEditing(null);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "更新失败", "error");
+      showToast(
+        err instanceof Error ? err.message : t("common.updateFailed"),
+        "error"
+      );
     } finally {
       setSavingEdit(false);
     }
@@ -244,26 +258,35 @@ export default function FilesPage() {
         ownerUserId: user?.id,
       });
       setFiles((prev) => prev.map((x) => (x.id === f.id ? updated : x)));
-      showToast(updated.isPinned ? "已置顶到首页常用区" : "已取消置顶", "info");
+      showToast(
+        updated.isPinned ? t("common.pinnedToast") : t("common.unpinnedToast"),
+        "info"
+      );
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "操作失败", "error");
+      showToast(
+        err instanceof Error ? err.message : t("common.operationFailed"),
+        "error"
+      );
     }
   };
 
   const handleDelete = async (f: DecryptedFile) => {
     const ok = await confirm({
-      title: "删除加密备份文件",
+      title: t("files.deleteModalTitle"),
       itemName: f.data.originalName,
-      description: "将同步从数据库与 GitHub 仓库永久移除该加密压缩包，无法恢复。",
-      confirmText: "永久删除",
+      description: t("files.deleteDesc"),
+      confirmText: t("common.permanentDelete"),
     });
     if (!ok) return;
     try {
       await deleteFileRecord(f.id);
       setFiles((prev) => prev.filter((x) => x.id !== f.id));
-      showToast("已从数据库和 GitHub 仓库删除", "success");
+      showToast(t("files.deletedToast"), "success");
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "删除失败", "error");
+      showToast(
+        err instanceof Error ? err.message : t("common.deleteFailed"),
+        "error"
+      );
     }
   };
 
@@ -272,9 +295,11 @@ export default function FilesPage() {
     if (!downloadingFile) return;
     const pwdToUse = downloadingFile.data.archivePassword || downloadPwd;
     if (!pwdToUse) {
-      showToast("请输入该文件的压缩包密码", "error");
+      markInvalid("downloadPwd");
+      showToast(t("files.enterArchivePwd"), "error");
       return;
     }
+    clearFieldError("downloadPwd");
     setDownloading(true);
     try {
       const res = await downloadAndDecryptFile({
@@ -291,12 +316,15 @@ export default function FilesPage() {
           ? res.filename
           : downloadingFile.data.originalName;
       triggerBrowserDownload(res.blob, outFilename);
-      showToast("解密成功，已开始保存文件", "success");
+      showToast(t("files.decryptedToast"), "success");
       setDownloadingFile(null);
       setDownloadPwd("");
       setShowDownloadPwd(false);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "解密下载失败", "error");
+      showToast(
+        err instanceof Error ? err.message : t("files.decryptFailed"),
+        "error"
+      );
     } finally {
       setDownloading(false);
     }
@@ -306,7 +334,7 @@ export default function FilesPage() {
     if (!downloadingFile) return;
     setDownloading(true);
     try {
-      setDlStage("正在拉取原始 AES-256 加密 ZIP...");
+      setDlStage(t("files.fetchingRawZip"));
       setDlPct(20);
       const blob = await downloadEncryptedFileZip({
         fileId: downloadingFile.id,
@@ -314,10 +342,13 @@ export default function FilesPage() {
         onProgress: (p) => setDlPct(p),
       });
       triggerBrowserDownload(blob, `${downloadingFile.data.originalName}.zip`);
-      showToast("已保存加密压缩包（可用 7-Zip/Keka 解压）", "success");
+      showToast(t("files.rawZipSavedToast"), "success");
       setDownloadingFile(null);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "下载失败", "error");
+      showToast(
+        err instanceof Error ? err.message : t("files.downloadFailed"),
+        "error"
+      );
     } finally {
       setDownloading(false);
     }
@@ -331,7 +362,7 @@ export default function FilesPage() {
         return (
           f.data.originalName.toLowerCase().includes(q) ||
           f.data.note.toLowerCase().includes(q) ||
-          f.data.tags.some((t) => t.toLowerCase().includes(q))
+          f.data.tags.some((tag) => tag.toLowerCase().includes(q))
         );
       })
       .sort((a, b) => Number(b.isPinned) - Number(a.isPinned));
@@ -343,7 +374,7 @@ export default function FilesPage() {
         <header className="space-y-1">
           <div className="flex items-center justify-between gap-3">
             <h1 className="truncate text-2xl font-bold tracking-tight sm:text-3xl">
-              加密文件备份
+              {t("files.title")}
             </h1>
             <button
               type="button"
@@ -351,11 +382,11 @@ export default function FilesPage() {
               className="ios-btn-primary inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-3.5 py-2 text-xs font-semibold sm:gap-1.5 sm:px-4 sm:py-2.5 sm:text-sm"
             >
               <Plus className="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" />
-              加密上传
+              {t("files.uploadBtn")}
             </button>
           </div>
           <p className="text-xs leading-relaxed text-[var(--ios-subtext)]">
-            浏览器端压缩 + WinZip AES-256 加密 → GitHub API 备份 · 共 {files.length} 个文件
+            {t("files.subtitle", { count: files.length })}
           </p>
         </header>
 
@@ -363,10 +394,10 @@ export default function FilesPage() {
           <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ios-subtext)]" />
           <input
             type="search"
-            aria-label="搜索加密文件"
+            aria-label={t("files.searchAria")}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索文件名、备注或标签..."
+            placeholder={t("files.searchPlaceholder")}
             className="ios-input w-full rounded-2xl py-3 pl-10 pr-4 text-sm"
           />
         </div>
@@ -384,24 +415,24 @@ export default function FilesPage() {
           files.length === 0 ? (
             <div className="ios-card flex flex-col items-center justify-center rounded-[24px] py-14 text-center">
               <FolderArchive className="mb-3 h-10 w-10 text-[#34C759]/60" />
-              <p className="text-sm font-semibold">暂无加密备份文件</p>
-              <p className="mt-1 text-xs text-[var(--ios-subtext)]">
-                上传前会自动生成 12 位随机密码并打成 AES-256 加密压缩包，服务器与 GitHub 仓库均无法看到明文和原文件名
+              <p className="text-sm font-semibold">{t("files.emptyTitle")}</p>
+              <p className="mt-1 max-w-md text-xs text-[var(--ios-subtext)]">
+                {t("files.emptyDesc")}
               </p>
             </div>
           ) : (
             <div className="ios-card flex flex-col items-center justify-center rounded-[24px] py-14 text-center">
               <Search className="mb-3 h-10 w-10 text-[#34C759]/60" />
-              <p className="text-sm font-semibold">未找到匹配的文件</p>
+              <p className="text-sm font-semibold">{t("files.noMatchTitle")}</p>
               <p className="mt-1 text-xs text-[var(--ios-subtext)]">
-                当前搜索条件下没有符合的文件记录
+                {t("files.noMatchDesc")}
               </p>
               <button
                 type="button"
                 onClick={() => setQuery("")}
                 className="mt-4 rounded-full bg-zinc-500/12 px-4 py-2 text-xs font-semibold text-[var(--ios-text)] transition hover:bg-zinc-500/20"
               >
-                清除搜索
+                {t("common.clearSearch")}
               </button>
             </div>
           )
@@ -427,20 +458,29 @@ export default function FilesPage() {
                           {f.data.originalName}
                         </h3>
                         <p className="mt-0.5 text-xs text-[var(--ios-subtext)]">
-                          原 {formatFileSize(f.data.originalSize)} · 密文{" "}
-                          {formatFileSize(f.fileSize)}
-                          {f.chunkCount > 1 ? ` · ${f.chunkCount}片` : ""}
+                          {t("files.sizeInfo", {
+                            orig: formatFileSize(f.data.originalSize),
+                            enc: formatFileSize(f.fileSize),
+                            chunks:
+                              f.chunkCount > 1
+                                ? t("files.chunksSuffix", {
+                                    count: f.chunkCount,
+                                  })
+                                : "",
+                          })}
                         </p>
                       </div>
                     </div>
                     <button
                       type="button"
                       onClick={() => handleTogglePin(f)}
-                      title={f.isPinned ? "取消常用置顶" : "置顶到首页常用区"}
+                      title={
+                        f.isPinned ? t("common.unpin") : t("common.pinToHome")
+                      }
                       aria-label={
                         f.isPinned
-                          ? `取消置顶 ${f.data.originalName}`
-                          : `置顶 ${f.data.originalName}`
+                          ? t("files.unpinAria", { name: f.data.originalName })
+                          : t("files.pinAria", { name: f.data.originalName })
                       }
                       className={`shrink-0 rounded-full p-1.5 transition ${
                         f.isPinned
@@ -462,12 +502,12 @@ export default function FilesPage() {
                     <span className="inline-flex items-center gap-1 rounded-full bg-[#34C759]/12 px-2 py-0.5 text-[10px] font-semibold text-[#34C759]">
                       <Archive className="h-3 w-3" /> AES-256 ZIP
                     </span>
-                    {f.data.tags.map((t) => (
+                    {f.data.tags.map((tag) => (
                       <span
-                        key={t}
+                        key={tag}
                         className="rounded-full bg-zinc-500/10 px-2 py-0.5 text-[11px] text-[var(--ios-subtext)]"
                       >
-                        #{t}
+                        #{tag}
                       </span>
                     ))}
                     <TtlBadge expiresAt={f.expiresAt} />
@@ -486,14 +526,17 @@ export default function FilesPage() {
                     }}
                     className="inline-flex items-center gap-1.5 rounded-full bg-[var(--ios-tint)]/12 px-3 py-1.5 text-xs font-semibold text-[var(--ios-tint)] transition hover:bg-[var(--ios-tint)]/20"
                   >
-                    <Download className="h-3.5 w-3.5" /> 解密下载
+                    <Download className="h-3.5 w-3.5" />{" "}
+                    {t("home.decryptDownload")}
                   </button>
                   <div className="flex items-center gap-1">
                     <button
                       type="button"
                       onClick={() => openEditModal(f)}
-                      title="编辑文件备注与时效"
-                      aria-label={`编辑 ${f.data.originalName}`}
+                      title={t("files.editTitle")}
+                      aria-label={t("files.editAria", {
+                        name: f.data.originalName,
+                      })}
                       className="rounded-lg p-1.5 text-[var(--ios-subtext)] hover:bg-zinc-500/12 hover:text-[var(--ios-tint)]"
                     >
                       <Pencil className="h-3.5 w-3.5" />
@@ -501,8 +544,10 @@ export default function FilesPage() {
                     <button
                       type="button"
                       onClick={() => handleDelete(f)}
-                      title="删除文件"
-                      aria-label={`删除 ${f.data.originalName}`}
+                      title={t("files.deleteTitle")}
+                      aria-label={t("files.deleteAria", {
+                        name: f.data.originalName,
+                      })}
                       className="rounded-lg p-1.5 text-[var(--ios-subtext)] hover:bg-[#FF3B30]/12 hover:text-[#FF3B30]"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
@@ -519,8 +564,8 @@ export default function FilesPage() {
       <IosModal
         open={uploadOpen}
         onClose={() => !uploading && setUploadOpen(false)}
-        title="压缩加密并备份文件"
-        subtitle="浏览器端 AES-256 ZIP 加密后再传输至 GitHub 仓库（支持最大 25MB）"
+        title={t("files.uploadModalTitle")}
+        subtitle={t("files.uploadModalSubtitle")}
       >
         <form onSubmit={handleUpload} className="space-y-4">
           <div
@@ -532,14 +577,18 @@ export default function FilesPage() {
               <div>
                 <p className="text-sm font-semibold">{selectedFile.name}</p>
                 <p className="mt-0.5 text-xs text-[var(--ios-subtext)]">
-                  {formatFileSize(selectedFile.size)} · 点击更换文件
+                  {t("files.replaceFileHint", {
+                    size: formatFileSize(selectedFile.size),
+                  })}
                 </p>
               </div>
             ) : (
               <div>
-                <p className="text-sm font-semibold">点击选择本地文件</p>
+                <p className="text-sm font-semibold">
+                  {t("files.chooseFileTitle")}
+                </p>
                 <p className="mt-0.5 text-xs text-[var(--ios-subtext)]">
-                  单文件上限 25 MB，自动压缩并按需分片加密上传
+                  {t("files.chooseFileDesc")}
                 </p>
               </div>
             )}
@@ -558,7 +607,7 @@ export default function FilesPage() {
                 className="flex items-center gap-1.5 text-xs font-semibold text-[#248A3D] dark:text-[#30D158]"
               >
                 <KeyRound className="h-3.5 w-3.5" />
-                压缩包随机强密码（12 位大小写字母+数字）
+                {t("files.archivePwdLabel")}
               </label>
               <button
                 type="button"
@@ -570,7 +619,7 @@ export default function FilesPage() {
                 }
                 className="inline-flex items-center gap-1 text-xs font-medium text-[var(--ios-tint)] hover:underline disabled:opacity-50"
               >
-                <RefreshCw className="h-3 w-3" /> 重新生成
+                <RefreshCw className="h-3 w-3" /> {t("files.regenerate")}
               </button>
             </div>
             <div className="flex items-center gap-2">
@@ -584,7 +633,11 @@ export default function FilesPage() {
               />
               <button
                 type="button"
-                aria-label={showUploadPwd ? "隐藏压缩包密码" : "显示压缩包密码"}
+                aria-label={
+                  showUploadPwd
+                    ? t("files.hideArchivePwd")
+                    : t("files.showArchivePwd")
+                }
                 onClick={() => setShowUploadPwd((s) => !s)}
                 className="rounded-xl bg-zinc-500/12 p-2 text-[var(--ios-subtext)] transition hover:bg-zinc-500/20"
               >
@@ -596,7 +649,7 @@ export default function FilesPage() {
               </button>
               <button
                 type="button"
-                aria-label="复制压缩包密码"
+                aria-label={t("files.copyArchivePwd")}
                 onClick={() => void copyArchivePassword(archivePassword)}
                 className="rounded-xl bg-zinc-500/12 p-2 text-[var(--ios-subtext)] transition hover:bg-zinc-500/20"
               >
@@ -604,38 +657,38 @@ export default function FilesPage() {
               </button>
             </div>
             <p className="text-[11px] leading-relaxed text-[var(--ios-subtext)]">
-              每次上传自动生成独立 12 位随机密码并随文件索引端到端加密存入个人保险库；ZIP 内部文件名已匿名化为 <code className="font-mono">payload.bin</code>，GitHub 侧无法看到原文件名。
+              {t("files.archivePwdDesc")}
             </p>
           </div>
 
           <div>
             <label className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]">
-              文件备注（密文存库）
+              {t("files.noteLabel")}
             </label>
             <input
               type="text"
               value={note}
               onChange={(e) => setNote(e.target.value)}
-              placeholder="例如：2026 合同扫描件 / SSH 私钥备份"
+              placeholder={t("files.notePlaceholder")}
               className="ios-input w-full rounded-2xl px-3.5 py-2.5 text-sm"
             />
           </div>
 
           <div>
             <label className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]">
-              标签（空格或逗号分隔）
+              {t("files.tagsLabel")}
             </label>
             <input
               type="text"
               value={tagsText}
               onChange={(e) => setTagsText(e.target.value)}
-              placeholder="证书, 备份"
+              placeholder={t("files.tagsPlaceholder")}
               className="ios-input w-full rounded-2xl px-3.5 py-2.5 text-sm"
             />
           </div>
 
           <div className="flex items-center justify-between rounded-2xl bg-zinc-500/8 px-4 py-3">
-            <span className="text-xs font-medium">置顶到首页常用区</span>
+            <span className="text-xs font-medium">{t("common.pinToHome")}</span>
             <IosSwitch checked={isPinned} onChange={setIsPinned} />
           </div>
 
@@ -649,7 +702,7 @@ export default function FilesPage() {
           {uploading && (
             <div className="space-y-1.5 rounded-2xl bg-[var(--ios-tint)]/10 p-3.5">
               <div className="flex justify-between text-xs font-medium text-[var(--ios-tint)]">
-                <span>{progressText || "处理中..."}</span>
+                <span>{progressText || t("common.processing")}</span>
                 <span>{progressPct}%</span>
               </div>
               <div className="h-2 overflow-hidden rounded-full bg-zinc-500/20">
@@ -668,14 +721,16 @@ export default function FilesPage() {
               onClick={() => setUploadOpen(false)}
               className="flex-1 rounded-2xl bg-zinc-500/12 py-3 text-sm font-semibold disabled:opacity-50"
             >
-              取消
+              {t("common.cancel")}
             </button>
             <button
               type="submit"
               disabled={uploading}
               className="ios-btn-primary flex-1 rounded-2xl py-3 text-sm font-semibold"
             >
-              {uploading ? "加密上传中..." : "开始压缩加密上传"}
+              {uploading
+                ? t("files.uploadingBtn")
+                : t("files.startUploadBtn")}
             </button>
           </div>
         </form>
@@ -685,13 +740,13 @@ export default function FilesPage() {
       <IosModal
         open={Boolean(editing)}
         onClose={() => setEditing(null)}
-        title="编辑文件备注与时效"
+        title={t("files.editTitle")}
         subtitle={editing?.data.originalName}
       >
         <form onSubmit={handleSaveEdit} className="space-y-4">
           <div>
             <label className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]">
-              备注
+              {t("common.note")}
             </label>
             <input
               type="text"
@@ -702,7 +757,7 @@ export default function FilesPage() {
           </div>
           <div>
             <label className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]">
-              标签
+              {t("common.tags")}
             </label>
             <input
               type="text"
@@ -712,7 +767,7 @@ export default function FilesPage() {
             />
           </div>
           <div className="flex items-center justify-between rounded-2xl bg-zinc-500/8 px-4 py-3">
-            <span className="text-xs font-medium">置顶到首页常用区</span>
+            <span className="text-xs font-medium">{t("common.pinToHome")}</span>
             <IosSwitch checked={editPinned} onChange={setEditPinned} />
           </div>
           <TtlSelector
@@ -727,14 +782,14 @@ export default function FilesPage() {
               onClick={() => setEditing(null)}
               className="flex-1 rounded-2xl bg-zinc-500/12 py-3 text-sm font-semibold"
             >
-              取消
+              {t("common.cancel")}
             </button>
             <button
               type="submit"
               disabled={savingEdit}
               className="ios-btn-primary flex-1 rounded-2xl py-3 text-sm font-semibold"
             >
-              {savingEdit ? "保存中..." : "保存修改"}
+              {savingEdit ? t("common.saving") : t("common.saveChanges")}
             </button>
           </div>
         </form>
@@ -744,7 +799,7 @@ export default function FilesPage() {
       <IosModal
         open={Boolean(downloadingFile)}
         onClose={() => !downloading && setDownloadingFile(null)}
-        title="解密并下载文件"
+        title={t("files.decryptModalTitle")}
         subtitle={downloadingFile?.data.originalName}
       >
         <form onSubmit={handleDecryptDownload} className="space-y-4">
@@ -754,7 +809,7 @@ export default function FilesPage() {
                 htmlFor="file-stored-password"
                 className="block text-xs font-medium text-[var(--ios-subtext)]"
               >
-                该文件已使用 12 位随机强密码加密（已从你的保险库自动解密读取）
+                {t("files.storedPwdLabel")}
               </label>
               <div className="flex items-center gap-2">
                 <input
@@ -766,7 +821,11 @@ export default function FilesPage() {
                 />
                 <button
                   type="button"
-                  aria-label={showDownloadPwd ? "隐藏密码" : "显示密码"}
+                  aria-label={
+                    showDownloadPwd
+                      ? t("bookmarks.hidePassword")
+                      : t("bookmarks.showPassword")
+                  }
                   onClick={() => setShowDownloadPwd((s) => !s)}
                   className="rounded-xl bg-zinc-500/12 p-2 text-[var(--ios-subtext)] hover:bg-zinc-500/20"
                 >
@@ -778,7 +837,7 @@ export default function FilesPage() {
                 </button>
                 <button
                   type="button"
-                  aria-label="复制 12 位解压密码"
+                  aria-label={t("files.copy12PwdAria")}
                   onClick={() =>
                     void copyArchivePassword(
                       downloadingFile.data.archivePassword!
@@ -796,17 +855,18 @@ export default function FilesPage() {
                 htmlFor="file-download-password"
                 className="mb-1.5 block text-xs font-medium text-[var(--ios-subtext)]"
               >
-                请输入上传时设置的压缩包密码（历史文件）
+                {t("files.legacyPwdLabel")}
               </label>
               <input
                 id="file-download-password"
                 name="downloadPassword"
                 type="password"
                 value={downloadPwd}
+                onFocus={() => clearFieldError("downloadPwd")}
                 onChange={(e) => setDownloadPwd(e.target.value)}
-                placeholder="输入 AES-256 ZIP 解压密码"
+                placeholder={t("files.legacyPwdPlaceholder")}
                 autoFocus
-                className="ios-input w-full rounded-2xl px-4 py-3 text-sm"
+                className={`ios-input w-full rounded-2xl px-4 py-3 text-sm ${fieldErrorClass("downloadPwd")}`}
               />
             </div>
           )}
@@ -814,7 +874,7 @@ export default function FilesPage() {
           {downloading && (
             <div className="space-y-1.5 rounded-2xl bg-[#34C759]/10 p-3.5">
               <div className="flex justify-between text-xs font-medium text-[#34C759]">
-                <span>{dlStage || "处理中..."}</span>
+                <span>{dlStage || t("common.processing")}</span>
                 <span>{dlPct}%</span>
               </div>
               <div className="h-2 overflow-hidden rounded-full bg-zinc-500/20">
@@ -831,7 +891,9 @@ export default function FilesPage() {
             disabled={downloading}
             className="ios-btn-primary w-full rounded-2xl py-3 text-sm font-semibold"
           >
-            {downloading ? "下载并解密中..." : "浏览器端解密并下载原文件"}
+            {downloading
+              ? t("files.downloadingAndDecrypting")
+              : t("files.decryptAndDownloadBtn")}
           </button>
 
           <button
@@ -840,7 +902,7 @@ export default function FilesPage() {
             onClick={handleDownloadRawZip}
             className="w-full rounded-2xl bg-zinc-500/12 py-2.5 text-xs font-semibold text-[var(--ios-subtext)] transition hover:bg-zinc-500/20"
           >
-            直接保存原始加密 .zip（可用 7-Zip / Keka 本地解压）
+            {t("files.downloadRawZipBtn")}
           </button>
         </form>
       </IosModal>

@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { Check, Copy, ShieldCheck } from "lucide-react";
+import { useI18n } from "@/components/providers/I18nProvider";
 import { useToast } from "@/components/providers/ToastProvider";
 import {
   generateTotpCode,
@@ -79,10 +80,12 @@ function CountdownRing({
   progress,
   remaining,
   size = 28,
+  title,
 }: {
   progress: number;
   remaining: number;
   size?: number;
+  title: string;
 }) {
   const strokeWidth = size >= 32 ? 3 : 2.5;
   const radius = (size - strokeWidth) / 2;
@@ -90,17 +93,13 @@ function CountdownRing({
   const clamped = Math.max(0, Math.min(1, progress));
   const dashOffset = circumference * (1 - clamped);
   const color =
-    remaining <= 5
-      ? "#FF3B30"
-      : remaining <= 10
-        ? "#FF9500"
-        : "#00B8B0";
+    remaining <= 5 ? "#FF3B30" : remaining <= 10 ? "#FF9500" : "#00B8B0";
 
   return (
     <div
       className="relative inline-flex shrink-0 items-center justify-center"
       style={{ width: size, height: size }}
-      title={`剩余 ${remaining} 秒刷新`}
+      title={title}
     >
       <svg
         width={size}
@@ -150,6 +149,7 @@ export function TotpCodeDisplay({
   label?: string;
 }) {
   const { showToast } = useToast();
+  const { t } = useI18n();
   const { totp, error } = useLiveTotp(config);
   const [copied, setCopied] = useState(false);
 
@@ -160,19 +160,21 @@ export function TotpCodeDisplay({
       await navigator.clipboard.writeText(totp.code);
       setCopied(true);
       showToast(
-        label ? `已复制 ${label} 的 2FA 验证码` : "已复制 2FA 验证码",
+        label
+          ? t("totpDisplay.copiedWithLabel", { label })
+          : t("totpDisplay.copiedGeneric"),
         "success"
       );
       window.setTimeout(() => setCopied(false), 1600);
     } catch {
-      showToast("复制失败，请手动复制", "error");
+      showToast(t("common.copyFailed"), "error");
     }
   };
 
   if (error) {
     return (
       <span className="text-xs font-medium text-[#FF3B30]">
-        2FA 密钥无效，请编辑修正
+        {t("totpDisplay.invalidSecret")}
       </span>
     );
   }
@@ -180,19 +182,22 @@ export function TotpCodeDisplay({
   if (!totp) {
     return (
       <span className="font-mono text-xs text-[var(--ios-subtext)]">
-        计算中...
+        {t("totpDisplay.calculating")}
       </span>
     );
   }
 
   const urgent = totp.remainingSeconds <= 5;
+  const ringTitle = t("totpDisplay.refreshTooltip", {
+    seconds: totp.remainingSeconds,
+  });
 
   if (variant === "pill") {
     return (
       <button
         type="button"
         onClick={handleCopy}
-        title={`点击一键复制 2FA 验证码（剩余 ${totp.remainingSeconds} 秒）`}
+        title={t("totpDisplay.pillTooltip", { seconds: totp.remainingSeconds })}
         className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold transition active:scale-95 ${
           urgent
             ? "bg-[#FF3B30]/12 text-[#FF3B30] hover:bg-[#FF3B30]/20"
@@ -221,13 +226,14 @@ export function TotpCodeDisplay({
         <button
           type="button"
           onClick={handleCopy}
-          title="点击一键复制 2FA 验证码"
+          title={t("totpDisplay.clickToCopy")}
           className="flex min-w-0 items-center gap-2 text-left transition hover:opacity-85"
         >
           <CountdownRing
             progress={totp.progress}
             remaining={totp.remainingSeconds}
             size={24}
+            title={ringTitle}
           />
           <div className="flex items-baseline gap-1.5">
             <span className="text-[10px] font-semibold uppercase tracking-wide text-[#008E88] dark:text-[#30D5C8]">
@@ -245,19 +251,23 @@ export function TotpCodeDisplay({
         <button
           type="button"
           onClick={handleCopy}
-          title="一键复制 2FA 验证码"
-          aria-label={label ? `复制 ${label} 2FA 验证码` : "复制 2FA 验证码"}
+          title={t("totpDisplay.clickToCopy")}
+          aria-label={
+            label
+              ? t("totpDisplay.copyAriaNamed", { label })
+              : t("totpDisplay.copyAria")
+          }
           className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#00B8B0] px-2.5 py-1 text-[11px] font-semibold text-white shadow-xs transition hover:opacity-90 active:scale-95"
         >
           {copied ? (
             <>
               <Check className="h-3 w-3" />
-              已复制
+              {t("common.copied")}
             </>
           ) : (
             <>
               <Copy className="h-3 w-3" />
-              复制
+              {t("common.copy")}
             </>
           )}
         </button>
@@ -270,13 +280,14 @@ export function TotpCodeDisplay({
       <button
         type="button"
         onClick={handleCopy}
-        title="点击一键复制验证码"
+        title={t("totpDisplay.clickToCopy")}
         className="flex min-w-0 items-center gap-3 text-left transition hover:opacity-85 active:scale-[0.99]"
       >
         <CountdownRing
           progress={totp.progress}
           remaining={totp.remainingSeconds}
           size={36}
+          title={ringTitle}
         />
         <span
           className={`font-mono text-2xl font-bold tracking-[0.16em] tabular-nums sm:text-[28px] ${
@@ -290,18 +301,22 @@ export function TotpCodeDisplay({
       <button
         type="button"
         onClick={handleCopy}
-        aria-label={label ? `一键复制 ${label} 验证码` : "一键复制验证码"}
+        aria-label={
+          label
+            ? t("totpDisplay.copyAriaNamed", { label })
+            : t("totpDisplay.copyAria")
+        }
         className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-gradient-to-br from-[#00C7BE] to-[#0A84FF] px-3 py-2 text-xs font-semibold text-white shadow-sm shadow-cyan-500/20 transition hover:opacity-95 active:scale-95"
       >
         {copied ? (
           <>
             <Check className="h-3.5 w-3.5" />
-            已复制
+            {t("common.copied")}
           </>
         ) : (
           <>
             <Copy className="h-3.5 w-3.5" />
-            一键复制
+            {t("totpDisplay.oneClickCopy")}
           </>
         )}
       </button>

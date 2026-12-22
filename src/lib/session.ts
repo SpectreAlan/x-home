@@ -27,6 +27,20 @@ export interface TrustedDevicePayload {
   exp: number; // Unix seconds
 }
 
+export interface OtpChannelSelectPayload {
+  uid: string;
+  cv: number; // Bound to users.credential_version; password/push-channel mutation immediately invalidates token
+  exp: number; // Unix seconds
+}
+
+export interface RegisterOtpTokenPayload {
+  jti: string; // Single-use challenge UUID (consumed in used_nonces upon completion)
+  u: string; // SHA-256 hex of target username
+  fp: string; // SHA-256 hex of push channel fingerprint
+  ch: string; // Salted/HMAC OTP hash bound to jti (never plaintext OTP)
+  exp: number; // Unix seconds
+}
+
 const MIN_PROD_SESSION_SECRET_LEN = 32;
 
 function getSessionSecret(): string {
@@ -196,6 +210,129 @@ export async function verifyTrustedDeviceToken(
       typeof payload.cv !== "number" ||
       !Number.isInteger(payload.cv) ||
       payload.cv < 1 ||
+      typeof payload.exp !== "number"
+    ) {
+      return null;
+    }
+    if (payload.exp < Math.floor(Date.now() / 1000)) return null;
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+export const OTP_SELECT_TOKEN_MAX_AGE_SECONDS = 300; // 5 minutes
+
+export async function signOtpSelectToken(
+  payload: Omit<OtpChannelSelectPayload, "exp">,
+  maxAgeSeconds = OTP_SELECT_TOKEN_MAX_AGE_SECONDS
+): Promise<string> {
+  const fullPayload: OtpChannelSelectPayload = {
+    uid: payload.uid,
+    cv: payload.cv,
+    exp: Math.floor(Date.now() / 1000) + maxAgeSeconds,
+  };
+  const body = toBase64Url(utf8ToBytes(JSON.stringify(fullPayload)));
+  const key = await getHmacKey("xhome-otp-channel-select-v1");
+  const sig = await globalThis.crypto.subtle.sign(
+    "HMAC",
+    key,
+    toArrayBuffer(utf8ToBytes(body))
+  );
+  return `${body}.${toBase64Url(new Uint8Array(sig))}`;
+}
+
+export async function verifyOtpSelectToken(
+  token: string | undefined | null
+): Promise<OtpChannelSelectPayload | null> {
+  if (!token) return null;
+  const parts = token.split(".");
+  if (parts.length !== 2) return null;
+  const [body, sigStr] = parts;
+
+  try {
+    const key = await getHmacKey("xhome-otp-channel-select-v1");
+    const valid = await globalThis.crypto.subtle.verify(
+      "HMAC",
+      key,
+      toArrayBuffer(fromBase64Url(sigStr)),
+      toArrayBuffer(utf8ToBytes(body))
+    );
+    if (!valid) return null;
+
+    const payload = JSON.parse(
+      bytesToUtf8(fromBase64Url(body))
+    ) as OtpChannelSelectPayload;
+    if (
+      typeof payload.uid !== "string" ||
+      !payload.uid ||
+      typeof payload.cv !== "number" ||
+      !Number.isInteger(payload.cv) ||
+      payload.cv < 1 ||
+      typeof payload.exp !== "number"
+    ) {
+      return null;
+    }
+    if (payload.exp < Math.floor(Date.now() / 1000)) return null;
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+export const REGISTER_OTP_TOKEN_MAX_AGE_SECONDS = 300; // 5 minutes
+
+export async function signRegisterOtpToken(
+  payload: Omit<RegisterOtpTokenPayload, "exp">,
+  maxAgeSeconds = REGISTER_OTP_TOKEN_MAX_AGE_SECONDS
+): Promise<string> {
+  const fullPayload: RegisterOtpTokenPayload = {
+    jti: payload.jti,
+    u: payload.u,
+    fp: payload.fp,
+    ch: payload.ch,
+    exp: Math.floor(Date.now() / 1000) + maxAgeSeconds,
+  };
+  const body = toBase64Url(utf8ToBytes(JSON.stringify(fullPayload)));
+  const key = await getHmacKey("xhome-register-otp-v1");
+  const sig = await globalThis.crypto.subtle.sign(
+    "HMAC",
+    key,
+    toArrayBuffer(utf8ToBytes(body))
+  );
+  return `${body}.${toBase64Url(new Uint8Array(sig))}`;
+}
+
+export async function verifyRegisterOtpToken(
+  token: string | undefined | null
+): Promise<RegisterOtpTokenPayload | null> {
+  if (!token) return null;
+  const parts = token.split(".");
+  if (parts.length !== 2) return null;
+  const [body, sigStr] = parts;
+
+  try {
+    const key = await getHmacKey("xhome-register-otp-v1");
+    const valid = await globalThis.crypto.subtle.verify(
+      "HMAC",
+      key,
+      toArrayBuffer(fromBase64Url(sigStr)),
+      toArrayBuffer(utf8ToBytes(body))
+    );
+    if (!valid) return null;
+
+    const payload = JSON.parse(
+      bytesToUtf8(fromBase64Url(body))
+    ) as RegisterOtpTokenPayload;
+    if (
+      typeof payload.jti !== "string" ||
+      !payload.jti ||
+      typeof payload.u !== "string" ||
+      payload.u.length !== 64 ||
+      typeof payload.fp !== "string" ||
+      payload.fp.length !== 64 ||
+      typeof payload.ch !== "string" ||
+      !payload.ch ||
       typeof payload.exp !== "number"
     ) {
       return null;

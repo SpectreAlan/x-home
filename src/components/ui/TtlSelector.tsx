@@ -2,6 +2,7 @@
 
 import React from "react";
 import { Clock } from "lucide-react";
+import { useI18n } from "@/components/providers/I18nProvider";
 import {
   TTL_PRESET_OPTIONS,
   formatRemainingTtl,
@@ -21,11 +22,12 @@ export function TtlSelector({
   onPresetChange,
   onCustomDateChange,
 }: TtlSelectorProps) {
+  const { locale, t } = useI18n();
   return (
     <div className="space-y-2.5">
       <label className="flex items-center gap-1.5 text-xs font-medium text-[var(--ios-subtext)]">
         <Clock className="h-3.5 w-3.5" />
-        自动销毁时效（到期自动从数据库/仓库永久删除）
+        {t("ttl.label")}
       </label>
       <div className="flex flex-wrap gap-1.5">
         {TTL_PRESET_OPTIONS.map((opt) => {
@@ -41,7 +43,7 @@ export function TtlSelector({
                   : "bg-zinc-500/12 text-[var(--ios-text)] hover:bg-zinc-500/20"
               }`}
             >
-              {opt.label}
+              {locale === "en" ? opt.labelEn : opt.label}
             </button>
           );
         })}
@@ -59,8 +61,9 @@ export function TtlSelector({
 }
 
 export function TtlBadge({ expiresAt }: { expiresAt: string | null }) {
+  const { locale } = useI18n();
   if (!expiresAt) return null;
-  const info = formatRemainingTtl(expiresAt);
+  const info = formatRemainingTtl(expiresAt, locale);
   return (
     <span
       className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${

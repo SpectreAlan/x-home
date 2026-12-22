@@ -1,3 +1,4 @@
+import { getActiveClientLocale } from "../i18n/types";
 import { toArrayBuffer } from "./encoding";
 
 export type TotpAlgorithm = "SHA1" | "SHA256" | "SHA512";
@@ -38,6 +39,7 @@ const VALID_ALGORITHMS = new Set<TotpAlgorithm>(["SHA1", "SHA256", "SHA512"]);
  * and validates RFC 4648 Base32 secret format.
  */
 export function normalizeBase32Secret(raw: string): string {
+  const isEn = getActiveClientLocale() === "en";
   const cleaned = raw
     .trim()
     .replace(/[\s-]+/g, "")
@@ -45,15 +47,25 @@ export function normalizeBase32Secret(raw: string): string {
     .replace(/=+$/, "");
 
   if (cleaned.length < 8) {
-    throw new Error("2FA 密钥长度过短，请输入有效的 Base32 密钥（至少 8 位）");
+    throw new Error(
+      isEn
+        ? "2FA secret is too short. Enter a valid Base32 secret (at least 8 chars)."
+        : "2FA 密钥长度过短，请输入有效的 Base32 密钥（至少 8 位）"
+    );
   }
   if (cleaned.length > 256) {
-    throw new Error("2FA 密钥过长，请检查输入内容");
+    throw new Error(
+      isEn
+        ? "2FA secret is too long. Please check your input."
+        : "2FA 密钥过长，请检查输入内容"
+    );
   }
   for (let i = 0; i < cleaned.length; i++) {
     if (!BASE32_LOOKUP.has(cleaned[i])) {
       throw new Error(
-        `2FA 密钥包含非法字符「${cleaned[i]}」，仅支持 Base32 字符（A-Z、2-7）`
+        isEn
+          ? `2FA secret contains invalid character "${cleaned[i]}" (only Base32 A-Z, 2-7 allowed).`
+          : `2FA 密钥包含非法字符「${cleaned[i]}」，仅支持 Base32 字符（A-Z、2-7）`
       );
     }
   }
@@ -191,30 +203,45 @@ export async function generateTotpCode(
  * Parses standard `otpauth://totp/...` URIs (from QR codes or authenticator exports).
  */
 export function parseOtpAuthUri(raw: string): ParsedOtpAuth {
+  const isEn = getActiveClientLocale() === "en";
   const trimmed = raw.trim();
   if (!trimmed.toLowerCase().startsWith("otpauth://")) {
-    throw new Error("不是有效的 otpauth:// 二维码或链接");
+    throw new Error(
+      isEn
+        ? "Not a valid otpauth:// QR code or URI"
+        : "不是有效的 otpauth:// 二维码或链接"
+    );
   }
 
   let parsed: URL;
   try {
     parsed = new URL(trimmed);
   } catch {
-    throw new Error("无法解析 otpauth:// 链接格式");
+    throw new Error(
+      isEn ? "Failed to parse otpauth:// URI format" : "无法解析 otpauth:// 链接格式"
+    );
   }
 
   const otpType = parsed.hostname.toLowerCase();
   if (otpType !== "totp") {
     throw new Error(
       otpType === "hotp"
-        ? "暂仅支持基于时间的 TOTP 令牌（不支持计数器型 HOTP）"
-        : `不支持的 2FA 协议类型：${otpType}`
+        ? isEn
+          ? "Only time-based TOTP tokens are supported (counter-based HOTP is unsupported)"
+          : "暂仅支持基于时间的 TOTP 令牌（不支持计数器型 HOTP）"
+        : isEn
+          ? `Unsupported 2FA protocol type: ${otpType}`
+          : `不支持的 2FA 协议类型：${otpType}`
     );
   }
 
   const secretParam = parsed.searchParams.get("secret");
   if (!secretParam) {
-    throw new Error("二维码或链接中缺少 secret 密钥参数");
+    throw new Error(
+      isEn
+        ? "Missing secret parameter in QR code or URI"
+        : "二维码或链接中缺少 secret 密钥参数"
+    );
   }
   const secret = normalizeBase32Secret(secretParam);
 
@@ -228,7 +255,8 @@ export function parseOtpAuthUri(raw: string): ParsedOtpAuth {
   }
 
   const issuerParam = (parsed.searchParams.get("issuer") || "").trim();
-  const issuer = issuerParam || labelIssuer || account || "未命名服务";
+  const issuer =
+    issuerParam || labelIssuer || account || (isEn ? "Untitled Service" : "未命名服务");
 
   const rawAlgo = (parsed.searchParams.get("algorithm") || "SHA1")
     .trim()

@@ -9,9 +9,12 @@ import {
   RefreshCw,
   ShieldCheck,
 } from "lucide-react";
+import { useI18n } from "@/components/providers/I18nProvider";
 import { useToast } from "@/components/providers/ToastProvider";
 import { useVault } from "@/components/providers/VaultProvider";
 import { XHomeLogo } from "@/components/ui/XHomeLogo";
+import { toIntlLocale } from "@/lib/i18n";
+import { useFieldErrors } from "@/lib/use-field-errors";
 
 export function VaultLockOverlay() {
   const {
@@ -24,6 +27,7 @@ export function VaultLockOverlay() {
     logout,
   } = useVault();
   const { showToast } = useToast();
+  const { locale, t } = useI18n();
 
   const [inputSecret, setInputSecret] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -31,19 +35,22 @@ export function VaultLockOverlay() {
   const [shakeCount, setShakeCount] = useState(0);
   const [clock, setClock] = useState("");
   const [dateLabel, setDateLabel] = useState("");
+  const { markInvalid, clearFieldError, fieldErrorClass } =
+    useFieldErrors<"vaultKey">();
 
   useEffect(() => {
+    const intl = toIntlLocale(locale);
     const updateClock = () => {
       const now = new Date();
       setClock(
-        now.toLocaleTimeString("zh-CN", {
+        now.toLocaleTimeString(intl, {
           hour: "2-digit",
           minute: "2-digit",
           hour12: false,
         })
       );
       setDateLabel(
-        now.toLocaleDateString("zh-CN", {
+        now.toLocaleDateString(intl, {
           month: "long",
           day: "numeric",
           weekday: "long",
@@ -53,15 +60,17 @@ export function VaultLockOverlay() {
     updateClock();
     const timer = window.setInterval(updateClock, 1000);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [locale]);
 
   const handleUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
     if (redirectingToLogin) return;
     if (!inputSecret.trim()) {
-      showToast("请输入个人数据密钥", "error");
+      markInvalid("vaultKey");
+      showToast(t("lock.enterVaultKey"), "error");
       return;
     }
+    clearFieldError("vaultKey");
     setSubmitting(true);
     let redirected = false;
     try {
@@ -72,12 +81,13 @@ export function VaultLockOverlay() {
         return;
       }
       setInputSecret("");
-      showToast("保险库已解锁", "success");
+      showToast(t("vault.unlockedToast"), "success");
     } catch (err) {
       setInputSecret("");
       setShakeCount((c) => c + 1);
+      markInvalid("vaultKey");
       showToast(
-        err instanceof Error ? err.message : "个人密钥不正确",
+        err instanceof Error ? err.message : t("vault.invalidVaultKey"),
         "error"
       );
     } finally {
@@ -115,26 +125,24 @@ export function VaultLockOverlay() {
           <XHomeLogo size={60} showLockBadge />
         </div>
         <h1 className="text-center text-2xl font-bold tracking-tight">
-          解锁 xHome 保险库
+          {t("lock.title")}
         </h1>
         <p className="mt-1.5 text-center text-xs leading-relaxed text-[var(--ios-subtext)]">
-          当前账号{" "}
+          {t("lock.accountPrefix")}{" "}
           <span className="font-semibold text-[var(--ios-text)]">
             {user?.username}
           </span>
           {user?.autoLockEnabled
-            ? ` · 已开启 ${user.autoLockMinutes} 分钟自动锁定`
+            ? t("lock.autoLockBadge", { minutes: user.autoLockMinutes })
             : ""}
-          。请输入个人数据密钥（Vault Key）解除锁定并在本地解密资料。
+          {t("lock.subtitle")}
         </p>
 
         {serverLogoutFailed && (
           <div className="mt-4 space-y-2 rounded-2xl bg-[#FF3B30]/12 px-3.5 py-2.5 text-xs text-[#FF3B30]">
             <div className="flex items-start gap-2">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-              <span>
-                本地内存密钥已清除，但服务端会话撤销尚未确认成功。请检查网络连接后点击重试退出。
-              </span>
+              <span>{t("lock.logoutFailedBanner")}</span>
             </div>
             <button
               type="button"
@@ -142,7 +150,7 @@ export function VaultLockOverlay() {
               className="inline-flex items-center gap-1.5 rounded-xl bg-[#FF3B30] px-3 py-1.5 text-[11px] font-semibold text-white transition hover:opacity-90"
             >
               <LogOut className="h-3 w-3" />
-              重试安全退出
+              {t("lock.retryLogout")}
             </button>
           </div>
         )}
@@ -151,9 +159,7 @@ export function VaultLockOverlay() {
           <div className="mt-4 space-y-2 rounded-2xl bg-[#FF9500]/14 px-3.5 py-2.5 text-xs text-[#C46B00] dark:text-[#FF9F0A]">
             <div className="flex items-start gap-2">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-              <span>
-                本地内存密钥已清除，但网络异常导致服务端锁定状态尚未确认。请点击下方重试同步或直接退出账号。
-              </span>
+              <span>{t("lock.syncFailedBanner")}</span>
             </div>
             <button
               type="button"
@@ -168,7 +174,7 @@ export function VaultLockOverlay() {
               <RefreshCw
                 className={`h-3 w-3 ${retryingLock ? "animate-spin" : ""}`}
               />
-              {retryingLock ? "同步中..." : "重试服务端锁定"}
+              {retryingLock ? t("lock.syncing") : t("lock.retryServerLock")}
             </button>
           </div>
         )}
@@ -180,11 +186,12 @@ export function VaultLockOverlay() {
               type="password"
               value={inputSecret}
               disabled={submitting || redirectingToLogin}
+              onFocus={() => clearFieldError("vaultKey")}
               onChange={(e) => setInputSecret(e.target.value)}
-              placeholder="输入个人数据密钥 (Vault Key)"
+              placeholder={t("lock.inputPlaceholder")}
               autoComplete="current-password"
               autoFocus
-              className="ios-input w-full rounded-2xl py-3.5 pl-10 pr-4 text-sm disabled:opacity-60"
+              className={`ios-input w-full rounded-2xl py-3.5 pl-10 pr-4 text-sm disabled:opacity-60 ${fieldErrorClass("vaultKey")}`}
             />
           </div>
 
@@ -195,10 +202,10 @@ export function VaultLockOverlay() {
           >
             <ShieldCheck className="h-4 w-4" />
             {redirectingToLogin
-              ? "正在退出登录..."
+              ? t("lock.loggingOut")
               : submitting
-                ? "正在解锁并恢复本地密钥..."
-                : "解锁进入主页"}
+                ? t("lock.unlocking")
+                : t("lock.unlockButton")}
           </button>
         </form>
 
@@ -208,7 +215,7 @@ export function VaultLockOverlay() {
           className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-medium text-[var(--ios-subtext)] transition hover:text-[#FF3B30]"
         >
           <LogOut className="h-3.5 w-3.5" />
-          切换账号 / 退出登录
+          {t("lock.switchAccount")}
         </button>
       </motion.div>
     </div>

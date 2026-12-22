@@ -19,12 +19,14 @@ import {
 } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { useConfirm } from "@/components/providers/ConfirmProvider";
+import { useI18n } from "@/components/providers/I18nProvider";
 import { useToast } from "@/components/providers/ToastProvider";
 import { useVaultData } from "@/components/providers/VaultDataProvider";
 import { useVault } from "@/components/providers/VaultProvider";
 import { IosModal } from "@/components/ui/IosModal";
 import { IosSwitch } from "@/components/ui/IosSwitch";
 import { TtlBadge, TtlSelector } from "@/components/ui/TtlSelector";
+import type { Locale, TranslationKey } from "@/lib/i18n";
 import {
   LUNAR_DAY_NAMES,
   LUNAR_MONTH_NAMES,
@@ -41,6 +43,7 @@ import {
 import { playReminderChime } from "@/lib/reminder-sound";
 import { computeExpiresAt, type TtlPreset } from "@/lib/ttl";
 import type { DecryptedReminder, ReminderPayload } from "@/lib/types";
+import { useFieldErrors } from "@/lib/use-field-errors";
 import {
   completeReminder,
   createReminder,
@@ -48,15 +51,25 @@ import {
   updateReminder,
 } from "@/lib/vault-service";
 
-const REPEAT_OPTIONS: Array<{ value: RepeatType; label: string }> = [
-  { value: "none", label: "不重复（单次）" },
-  { value: "daily", label: "每天" },
-  { value: "weekly", label: "每周" },
-  { value: "monthly", label: "每月" },
-  { value: "yearly", label: "每年（公历）" },
-  { value: "yearly_lunar", label: "每年（农历）" },
-  { value: "custom_days", label: "自定义天数" },
+const REPEAT_OPTION_KEYS: Array<{ value: RepeatType; labelKey: TranslationKey }> = [
+  { value: "none", labelKey: "reminders.repeat.none" },
+  { value: "daily", labelKey: "reminders.repeat.daily" },
+  { value: "weekly", labelKey: "reminders.repeat.weekly" },
+  { value: "monthly", labelKey: "reminders.repeat.monthly" },
+  { value: "yearly", labelKey: "reminders.repeat.yearly" },
+  { value: "yearly_lunar", labelKey: "reminders.repeat.yearly_lunar" },
+  { value: "custom_days", labelKey: "reminders.repeat.custom_days" },
 ];
+
+function formatLunarDisplay(
+  lunar: ReturnType<typeof getGregorianToLunarParts>,
+  locale: Locale
+): string {
+  if (locale === "en") {
+    return `${lunar.isLeapMonth ? "Leap " : ""}M${lunar.lunarMonth} D${lunar.lunarDay}`;
+  }
+  return lunar.fullLabel;
+}
 
 function toLocalDateStr(d: Date): string {
   const y = d.getFullYear();
@@ -77,6 +90,7 @@ export default function RemindersPage() {
     useVaultData();
   const { showToast } = useToast();
   const { confirm } = useConfirm();
+  const { locale, t } = useI18n();
 
   const loading = !remindersLoaded;
   const [query, setQuery] = useState("");
@@ -90,7 +104,7 @@ export default function RemindersPage() {
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<DecryptedReminder | null>(null);
   const [title, setTitle] = useState("");
-  const [category, setCategory] = useState("日常");
+  const [category, setCategory] = useState("");
   const [note, setNote] = useState("");
   const [dateStr, setDateStr] = useState("");
   const [timeStr, setTimeStr] = useState("09:00");
@@ -106,6 +120,8 @@ export default function RemindersPage() {
   const [ttlPreset, setTtlPreset] = useState<TtlPreset>("permanent");
   const [customDate, setCustomDate] = useState("");
   const [saving, setSaving] = useState(false);
+  const { markInvalid, clearFieldError, clearAllErrors, fieldErrorClass } =
+    useFieldErrors<"title" | "dateStr" | "customRepeatDays" | "advanceValue">();
 
   useEffect(() => {
     if (typeof window !== "undefined" && "Notification" in window) {
@@ -117,12 +133,12 @@ export default function RemindersPage() {
     if (isUnlocked) {
       refreshReminders({ silent: true }).catch((err) => {
         showToast(
-          err instanceof Error ? err.message : "加载提醒事项失败",
+          err instanceof Error ? err.message : t("reminders.loadFailed"),
           "error"
         );
       });
     }
-  }, [isUnlocked, refreshReminders, showToast]);
+  }, [isUnlocked, refreshReminders, showToast, t]);
 
   const openCreate = useCallback(() => {
     const soon = new Date(Date.now() + 30 * 60_000);
@@ -135,7 +151,7 @@ export default function RemindersPage() {
 
     setEditing(null);
     setTitle("");
-    setCategory("日常");
+    setCategory(t("reminders.defaultCategory"));
     setNote("");
     setDateStr(toLocalDateStr(soon));
     setTimeStr(toLocalTimeStr(soon));
@@ -151,7 +167,7 @@ export default function RemindersPage() {
     setTtlPreset("permanent");
     setCustomDate("");
     setModalOpen(true);
-  }, []);
+  }, [t]);
 
   // Support `/reminders?new=1` quick launch from Home widget
   useEffect(() => {
@@ -173,7 +189,7 @@ export default function RemindersPage() {
 
     setEditing(r);
     setTitle(r.data.title);
-    setCategory(r.data.category || "日常");
+    setCategory(r.data.category || t("reminders.defaultCategory"));
     setNote(r.data.note || "");
     setDateStr(toLocalDateStr(dt));
     setTimeStr(toLocalTimeStr(dt));
@@ -258,7 +274,7 @@ export default function RemindersPage() {
 
     return {
       triggerDate,
-      lunarFull: lunarInfo.fullLabel,
+      lunarFull: formatLunarDisplay(lunarInfo, locale),
       advDate,
     };
   }, [
@@ -271,17 +287,20 @@ export default function RemindersPage() {
     advanceEnabled,
     advanceValue,
     advanceUnit,
+    locale,
   ]);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!dek) return;
     if (!title.trim()) {
-      showToast("请填写提醒事项标题", "error");
+      markInvalid("title");
+      showToast(t("reminders.fillTitle"), "error");
       return;
     }
     if (!schedulePreview) {
-      showToast("请选择有效的提醒日期与时间", "error");
+      markInvalid("dateStr");
+      showToast(t("reminders.selectValidDateTime"), "error");
       return;
     }
 
@@ -291,7 +310,8 @@ export default function RemindersPage() {
         customRepeatDays < 1 ||
         customRepeatDays > 3650)
     ) {
-      showToast("自定义重复天数须为 1–3650 的整数", "error");
+      markInvalid("customRepeatDays");
+      showToast(t("reminders.invalidCustomDays"), "error");
       return;
     }
 
@@ -299,9 +319,11 @@ export default function RemindersPage() {
       advanceEnabled &&
       (!Number.isInteger(advanceValue) || advanceValue < 1 || advanceValue > 36500)
     ) {
-      showToast("请输入有效的提前提醒数值（正整数）", "error");
+      markInvalid("advanceValue");
+      showToast(t("reminders.invalidAdvanceValue"), "error");
       return;
     }
+    clearAllErrors();
 
     const expiresAt = computeExpiresAt(
       ttlPreset,
@@ -311,7 +333,7 @@ export default function RemindersPage() {
       ttlPreset === "custom" &&
       (!expiresAt || new Date(expiresAt) <= new Date())
     ) {
-      showToast("自定义销毁时间必须晚于当前时间", "error");
+      showToast(t("common.customTtlMustBeFuture"), "error");
       return;
     }
 
@@ -324,7 +346,7 @@ export default function RemindersPage() {
     const payload: ReminderPayload = {
       title: title.trim(),
       note: note.trim(),
-      category: category.trim() || "日常",
+      category: category.trim() || t("reminders.defaultCategory"),
       repeatType,
       customRepeatDays:
         repeatType === "custom_days" ? customRepeatDays : undefined,
@@ -356,7 +378,7 @@ export default function RemindersPage() {
         setReminders((prev) =>
           prev.map((x) => (x.id === editing.id ? updated : x))
         );
-        showToast("提醒事项已加密更新", "success");
+        showToast(t("reminders.updatedToast"), "success");
       } else {
         const created = await createReminder(dek, payload, {
           nextTriggerAt: triggerDate,
@@ -365,11 +387,11 @@ export default function RemindersPage() {
           ownerUserId: user?.id,
         });
         setReminders((prev) => [created, ...prev]);
-        showToast("提醒事项已加密创建", "success");
+        showToast(t("reminders.createdToast"), "success");
       }
       setModalOpen(false);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "保存失败", "error");
+      showToast(err instanceof Error ? err.message : t("common.saveFailed"), "error");
     } finally {
       setSaving(false);
     }
@@ -385,12 +407,17 @@ export default function RemindersPage() {
       );
       showToast(
         res.advancedToNextCycle
-          ? `已完成本轮，已自动安排下次提醒：${formatReminderDateTime(res.item.nextTriggerAt)}`
-          : `已完成并关闭「${r.data.title}」`,
+          ? t("reminders.advancedNextToast", {
+              time: formatReminderDateTime(res.item.nextTriggerAt, locale),
+            })
+          : t("reminders.completedClosedToast", { title: r.data.title }),
         "success"
       );
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "操作失败", "error");
+      showToast(
+        err instanceof Error ? err.message : t("common.operationFailed"),
+        "error"
+      );
     } finally {
       setCompletingId(null);
     }
@@ -412,9 +439,12 @@ export default function RemindersPage() {
         ownerUserId: user?.id,
       });
       setReminders((prev) => prev.map((x) => (x.id === r.id ? updated : x)));
-      showToast("已重新开启该提醒事项", "info");
+      showToast(t("reminders.reopenedToast"), "info");
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "操作失败", "error");
+      showToast(
+        err instanceof Error ? err.message : t("common.operationFailed"),
+        "error"
+      );
     }
   };
 
@@ -430,40 +460,49 @@ export default function RemindersPage() {
         ownerUserId: user?.id,
       });
       setReminders((prev) => prev.map((x) => (x.id === r.id ? updated : x)));
-      showToast(updated.isPinned ? "已置顶到首页常用区" : "已取消置顶", "info");
+      showToast(
+        updated.isPinned ? t("common.pinnedToast") : t("common.unpinnedToast"),
+        "info"
+      );
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "操作失败", "error");
+      showToast(
+        err instanceof Error ? err.message : t("common.operationFailed"),
+        "error"
+      );
     }
   };
 
   const handleDelete = async (r: DecryptedReminder) => {
     const ok = await confirm({
-      title: "删除提醒事项",
+      title: t("reminders.deleteModalTitle"),
       itemName: r.data.title,
-      description: "删除后将不再触发弹窗、响铃及 PushDeer 推送提醒，且无法恢复。",
-      confirmText: "删除",
+      description: t("reminders.deleteDesc"),
+      confirmText: t("common.delete"),
     });
     if (!ok) return;
     try {
       await deleteReminder(r.id);
       setReminders((prev) => prev.filter((x) => x.id !== r.id));
-      showToast("已删除提醒事项", "success");
+      showToast(t("reminders.deletedToast"), "success");
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "删除失败", "error");
+      showToast(
+        err instanceof Error ? err.message : t("common.deleteFailed"),
+        "error"
+      );
     }
   };
 
   const handleRequestBrowserNotification = async () => {
     if (typeof window === "undefined" || !("Notification" in window)) {
-      showToast("当前浏览器不支持桌面系统通知", "info");
+      showToast(t("reminders.notifUnsupported"), "info");
       return;
     }
     const perm = await Notification.requestPermission();
     setNotifPermission(perm);
     if (perm === "granted") {
-      showToast("已开启浏览器桌面通知权限", "success");
+      showToast(t("reminders.notifGranted"), "success");
     } else {
-      showToast("未授予桌面通知权限，仍会在页面内弹窗、响铃并推送 PushDeer", "info");
+      showToast(t("reminders.notifDeniedFallback"), "info");
     }
   };
 
@@ -515,18 +554,18 @@ export default function RemindersPage() {
         <header className="space-y-2">
           <div className="flex items-center justify-between gap-3">
             <h1 className="truncate text-2xl font-bold tracking-tight sm:text-3xl">
-              提醒事项
+              {t("reminders.title")}
             </h1>
             <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
               {notifPermission === "default" && (
                 <button
                   type="button"
                   onClick={() => void handleRequestBrowserNotification()}
-                  title="允许桌面通知"
+                  title={t("reminders.allowDesktopNotif")}
                   className="hidden items-center gap-1.5 whitespace-nowrap rounded-full bg-zinc-500/12 px-3 py-2 text-xs font-semibold text-[var(--ios-text)] transition hover:bg-zinc-500/20 sm:inline-flex"
                 >
                   <Bell className="h-3.5 w-3.5 text-[var(--ios-tint)]" />
-                  允许桌面通知
+                  {t("reminders.allowDesktopNotif")}
                 </button>
               )}
               <button
@@ -535,16 +574,18 @@ export default function RemindersPage() {
                   const ok = await playReminderChime("due");
                   showToast(
                     ok
-                      ? "已播放提醒响铃（浏览器音频已就绪）"
-                      : "当前浏览器不支持响铃播放",
+                      ? t("reminders.chimePlayed")
+                      : t("reminders.chimeUnsupported"),
                     ok ? "info" : "error"
                   );
                 }}
-                title="试听响铃"
+                title={t("reminders.testChime")}
                 className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-zinc-500/12 px-3 py-2 text-xs font-semibold text-[var(--ios-text)] transition hover:bg-zinc-500/20"
               >
                 <Volume2 className="h-3.5 w-3.5 text-[#FF9500]" />
-                <span className="hidden sm:inline">试听响铃</span>
+                <span className="hidden sm:inline">
+                  {t("reminders.testChime")}
+                </span>
               </button>
               <button
                 type="button"
@@ -552,13 +593,12 @@ export default function RemindersPage() {
                 className="ios-btn-primary inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-3.5 py-2 text-xs font-semibold sm:gap-1.5 sm:px-4 sm:py-2.5 sm:text-sm"
               >
                 <Plus className="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" />
-                新建提醒
+                {t("reminders.newBtn")}
               </button>
             </div>
           </div>
           <p className="text-xs leading-relaxed text-[var(--ios-subtext)]">
-            到点与提前提醒自动弹窗 + 响铃 + PushDeer 推送 · 支持公历与农历重复 · 进行中{" "}
-            {activeCount} 项
+            {t("reminders.subtitle", { count: activeCount })}
           </p>
         </header>
 
@@ -567,10 +607,10 @@ export default function RemindersPage() {
             <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ios-subtext)]" />
             <input
               type="search"
-              aria-label="搜索提醒事项"
+              aria-label={t("reminders.searchAria")}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="搜索提醒标题、分类或备注..."
+              placeholder={t("reminders.searchPlaceholder")}
               className="ios-input w-full rounded-2xl py-3 pl-10 pr-4 text-sm"
             />
           </div>
@@ -578,10 +618,19 @@ export default function RemindersPage() {
           <div className="flex flex-wrap gap-1.5">
             {(
               [
-                { key: "active", label: `进行中 (${activeCount})` },
-                { key: "today", label: "今日与逾期" },
-                { key: "completed", label: `已完成 (${completedCount})` },
-                { key: "all", label: `全部 (${reminders.length})` },
+                {
+                  key: "active",
+                  label: t("reminders.tabActive", { count: activeCount }),
+                },
+                { key: "today", label: t("reminders.tabToday") },
+                {
+                  key: "completed",
+                  label: t("reminders.tabCompleted", { count: completedCount }),
+                },
+                {
+                  key: "all",
+                  label: t("reminders.tabAll", { count: reminders.length }),
+                },
               ] as const
             ).map((tab) => (
               <button
@@ -614,11 +663,11 @@ export default function RemindersPage() {
             <BellRing className="mb-3 h-10 w-10 text-[#FF3B30]/65" />
             <p className="text-sm font-semibold">
               {reminders.length === 0
-                ? "还没有创建任何提醒事项"
-                : "当前筛选条件下没有提醒事项"}
+                ? t("reminders.emptyTitle")
+                : t("reminders.emptyFilterTitle")}
             </p>
             <p className="mt-1 max-w-md text-xs text-[var(--ios-subtext)]">
-              支持单次、每天/每周/每月/每年（含农历）/自定义天数重复，以及自定义分钟/小时/天提前提醒
+              {t("reminders.emptyDesc")}
             </p>
             {reminders.length === 0 && (
               <button
@@ -627,7 +676,7 @@ export default function RemindersPage() {
                 className="ios-btn-primary mt-4 inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold"
               >
                 <Plus className="h-3.5 w-3.5" />
-                立即创建第一条提醒
+                {t("reminders.createFirstBtn")}
               </button>
             )}
           </div>
@@ -645,7 +694,7 @@ export default function RemindersPage() {
                 dueDate.getMonth() + 1,
                 dueDate.getDate()
               );
-              const advLabel = formatAdvanceLabel(r.data);
+              const advLabel = formatAdvanceLabel(r.data, locale);
 
               return (
                 <motion.article
@@ -673,15 +722,15 @@ export default function RemindersPage() {
                           )}
                           {r.isCompleted ? (
                             <span className="rounded-full bg-[#34C759]/14 px-2 py-0.5 text-[10px] font-semibold text-[#34C759]">
-                              已完成
+                              {t("common.completed")}
                             </span>
                           ) : isOverdue ? (
                             <span className="rounded-full bg-[#FF3B30]/14 px-2 py-0.5 text-[10px] font-semibold text-[#FF3B30]">
-                              已到点 / 逾期
+                              {t("reminders.statusOverdue")}
                             </span>
                           ) : isToday ? (
                             <span className="rounded-full bg-[#FF9500]/14 px-2 py-0.5 text-[10px] font-semibold text-[#FF9500]">
-                              今日待办
+                              {t("reminders.statusToday")}
                             </span>
                           ) : null}
                         </div>
@@ -690,23 +739,29 @@ export default function RemindersPage() {
                           <div className="flex flex-wrap items-center gap-2 text-[var(--ios-text)]">
                             <span className="inline-flex items-center gap-1 font-mono font-semibold">
                               <Calendar className="h-3.5 w-3.5 text-[#FF3B30]" />
-                              {formatReminderDateTime(r.nextTriggerAt)}
+                              {formatReminderDateTime(r.nextTriggerAt, locale)}
                             </span>
                             <span className="text-[11px] text-[var(--ios-subtext)]">
-                              农历 {lunar.fullLabel}
+                              {t("reminders.lunarPrefix", {
+                                lunar: formatLunarDisplay(lunar, locale),
+                              })}
                             </span>
                           </div>
 
                           <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                             <span className="inline-flex items-center gap-1 rounded-full bg-[var(--ios-tint)]/12 px-2.5 py-0.5 text-[11px] font-medium text-[var(--ios-tint)]">
                               <Repeat className="h-3 w-3" />
-                              {formatRepeatLabel(r.data)}
+                              {formatRepeatLabel(r.data, locale)}
                             </span>
                             {advLabel && r.advanceTriggerAt && (
                               <span className="inline-flex items-center gap-1 rounded-full bg-[#FF9500]/12 px-2.5 py-0.5 text-[11px] font-medium text-[#C46B00] dark:text-[#FF9F0A]">
                                 <Clock className="h-3 w-3" />
-                                {advLabel}（
-                                {formatReminderDateTime(r.advanceTriggerAt)}）
+                                {advLabel} (
+                                {formatReminderDateTime(
+                                  r.advanceTriggerAt,
+                                  locale
+                                )}
+                                )
                               </span>
                             )}
                           </div>
@@ -716,7 +771,11 @@ export default function RemindersPage() {
                       <button
                         type="button"
                         onClick={() => handleTogglePin(r)}
-                        title={r.isPinned ? "取消常用置顶" : "置顶到首页常用区"}
+                        title={
+                          r.isPinned
+                            ? t("common.unpin")
+                            : t("common.pinToHome")
+                        }
                         className={`shrink-0 rounded-full p-1.5 transition ${
                           r.isPinned
                             ? "bg-[#FF9500]/15 text-[#FF9500]"
@@ -745,10 +804,10 @@ export default function RemindersPage() {
                         >
                           <Check className="h-3.5 w-3.5" />
                           {completingId === r.id
-                            ? "处理中..."
+                            ? t("common.processing")
                             : r.data.repeatType === "none"
-                              ? "完成并关闭"
-                              : "完成进入下轮"}
+                              ? t("reminderWatcher.completeAndClose")
+                              : t("reminderWatcher.completeNextCycle")}
                         </button>
                       ) : (
                         <button
@@ -757,7 +816,7 @@ export default function RemindersPage() {
                           className="inline-flex items-center gap-1 rounded-xl bg-zinc-500/12 px-3 py-1.5 text-xs font-semibold text-[var(--ios-text)] transition hover:bg-zinc-500/20"
                         >
                           <RotateCcw className="h-3.5 w-3.5" />
-                          重新开启
+                          {t("reminders.reopen")}
                         </button>
                       )}
                       <TtlBadge expiresAt={r.expiresAt} />
@@ -767,7 +826,7 @@ export default function RemindersPage() {
                       <button
                         type="button"
                         onClick={() => openEdit(r)}
-                        title="编辑提醒"
+                        title={t("reminders.editTitle")}
                         className="rounded-lg p-1.5 text-[var(--ios-subtext)] transition hover:bg-zinc-500/12 hover:text-[var(--ios-tint)]"
                       >
                         <Pencil className="h-3.5 w-3.5" />
@@ -775,7 +834,7 @@ export default function RemindersPage() {
                       <button
                         type="button"
                         onClick={() => handleDelete(r)}
-                        title="删除提醒"
+                        title={t("reminders.deleteTitle")}
                         className="rounded-lg p-1.5 text-[var(--ios-subtext)] transition hover:bg-[#FF3B30]/12 hover:text-[#FF3B30]"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
@@ -793,8 +852,12 @@ export default function RemindersPage() {
       <IosModal
         open={modalOpen}
         onClose={() => setModalOpen(false)}
-        title={editing ? "编辑提醒事项" : "新建提醒事项"}
-        subtitle="支持到点与提前提醒（弹窗 + 响铃 + PushDeer 推送），支持公历与农历周期重复"
+        title={
+          editing
+            ? t("reminders.editModalTitle")
+            : t("reminders.createModalTitle")
+        }
+        subtitle={t("reminders.modalSubtitle")}
       >
         <form onSubmit={handleSave} className="space-y-3.5">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -803,15 +866,16 @@ export default function RemindersPage() {
                 htmlFor="rem-title"
                 className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]"
               >
-                提醒事项标题 *
+                {t("reminders.titleLabel")}
               </label>
               <input
                 id="rem-title"
                 type="text"
                 value={title}
+                onFocus={() => clearFieldError("title")}
                 onChange={(e) => setTitle(e.target.value)}
-                placeholder="例如：交房租 / 妈妈生日 / 续费域名"
-                className="ios-input w-full rounded-2xl px-3.5 py-2.5 text-sm"
+                placeholder={t("reminders.titlePlaceholder")}
+                className={`ios-input w-full rounded-2xl px-3.5 py-2.5 text-sm ${fieldErrorClass("title")}`}
               />
             </div>
             <div>
@@ -819,14 +883,14 @@ export default function RemindersPage() {
                 htmlFor="rem-category"
                 className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]"
               >
-                分类
+                {t("common.category")}
               </label>
               <input
                 id="rem-category"
                 type="text"
                 value={category}
                 onChange={(e) => setCategory(e.target.value)}
-                placeholder="日常 / 工作 / 生日 / 账单"
+                placeholder={t("reminders.categoryPlaceholder")}
                 className="ios-input w-full rounded-2xl px-3.5 py-2.5 text-sm"
               />
             </div>
@@ -835,10 +899,10 @@ export default function RemindersPage() {
           {/* Repeat Cycle Selector */}
           <div>
             <label className="mb-1.5 block text-xs font-medium text-[var(--ios-subtext)]">
-              重复提醒周期
+              {t("reminders.repeatCycleLabel")}
             </label>
             <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
-              {REPEAT_OPTIONS.map((opt) => (
+              {REPEAT_OPTION_KEYS.map((opt) => (
                 <button
                   key={opt.value}
                   type="button"
@@ -849,7 +913,7 @@ export default function RemindersPage() {
                       : "bg-zinc-500/10 text-[var(--ios-text)] hover:bg-zinc-500/20"
                   }`}
                 >
-                  {opt.label}
+                  {t(opt.labelKey)}
                 </button>
               ))}
             </div>
@@ -858,18 +922,21 @@ export default function RemindersPage() {
           {/* Custom Days Input */}
           {repeatType === "custom_days" && (
             <div className="flex items-center gap-2 rounded-2xl bg-zinc-500/8 px-3.5 py-2.5 text-xs">
-              <span className="font-medium">每隔</span>
+              <span className="font-medium">{t("reminders.customEvery")}</span>
               <input
                 type="number"
                 min={1}
                 max={3650}
                 value={customRepeatDays}
+                onFocus={() => clearFieldError("customRepeatDays")}
                 onChange={(e) =>
                   setCustomRepeatDays(Math.max(1, Number(e.target.value) || 1))
                 }
-                className="ios-input w-20 rounded-xl px-2.5 py-1.5 text-center font-mono text-sm"
+                className={`ios-input w-20 rounded-xl px-2.5 py-1.5 text-center font-mono text-sm ${fieldErrorClass("customRepeatDays")}`}
               />
-              <span className="font-medium">天重复一次</span>
+              <span className="font-medium">
+                {t("reminders.customDaysUnit")}
+              </span>
             </div>
           )}
 
@@ -878,7 +945,7 @@ export default function RemindersPage() {
             <div className="space-y-3 rounded-2xl border border-[#FF3B30]/25 bg-[#FF3B30]/5 p-3.5">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-semibold text-[#FF3B30]">
-                  农历日期设置（每年农历重复）
+                  {t("reminders.lunarBoxTitle")}
                 </span>
                 <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] font-medium">
                   <input
@@ -887,13 +954,13 @@ export default function RemindersPage() {
                     onChange={(e) => setLunarIsLeapMonth(e.target.checked)}
                     className="rounded"
                   />
-                  优先闰月
+                  {t("reminders.lunarLeapPrefer")}
                 </label>
               </div>
               <div className="grid grid-cols-3 gap-2">
                 <div>
                   <label className="mb-1 block text-[11px] text-[var(--ios-subtext)]">
-                    农历月份
+                    {t("reminders.lunarMonth")}
                   </label>
                   <select
                     value={lunarMonth}
@@ -902,14 +969,14 @@ export default function RemindersPage() {
                   >
                     {LUNAR_MONTH_NAMES.map((name, idx) => (
                       <option key={name} value={idx + 1}>
-                        {name}
+                        {locale === "en" ? `Month ${idx + 1}` : name}
                       </option>
                     ))}
                   </select>
                 </div>
                 <div>
                   <label className="mb-1 block text-[11px] text-[var(--ios-subtext)]">
-                    农历日期
+                    {t("reminders.lunarDay")}
                   </label>
                   <select
                     value={lunarDay}
@@ -918,14 +985,14 @@ export default function RemindersPage() {
                   >
                     {LUNAR_DAY_NAMES.map((name, idx) => (
                       <option key={name} value={idx + 1}>
-                        {name}
+                        {locale === "en" ? `Day ${idx + 1}` : name}
                       </option>
                     ))}
                   </select>
                 </div>
                 <div>
                   <label className="mb-1 block text-[11px] text-[var(--ios-subtext)]">
-                    提醒时间
+                    {t("reminders.remindTime")}
                   </label>
                   <input
                     type="time"
@@ -937,13 +1004,14 @@ export default function RemindersPage() {
               </div>
               {schedulePreview && (
                 <p className="text-[11px] text-[var(--ios-subtext)]">
-                  下一次公历触发时间：
+                  {t("reminders.nextGregorianPreview")}
                   <span className="font-mono font-semibold text-[var(--ios-text)]">
                     {formatReminderDateTime(
-                      schedulePreview.triggerDate.toISOString()
+                      schedulePreview.triggerDate.toISOString(),
+                      locale
                     )}
-                  </span>
-                  （农历 {schedulePreview.lunarFull}）
+                  </span>{" "}
+                  ({t("reminders.lunarPrefix", { lunar: schedulePreview.lunarFull })})
                 </p>
               )}
             </div>
@@ -955,14 +1023,15 @@ export default function RemindersPage() {
                     htmlFor="rem-date"
                     className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]"
                   >
-                    提醒日期 *
+                    {t("reminders.dateLabel")}
                   </label>
                   <input
                     id="rem-date"
                     type="date"
                     value={dateStr}
+                    onFocus={() => clearFieldError("dateStr")}
                     onChange={(e) => setDateStr(e.target.value)}
-                    className="ios-input w-full rounded-2xl px-3.5 py-2.5 font-mono text-sm"
+                    className={`ios-input w-full rounded-2xl px-3.5 py-2.5 font-mono text-sm ${fieldErrorClass("dateStr")}`}
                   />
                 </div>
                 <div>
@@ -970,7 +1039,7 @@ export default function RemindersPage() {
                     htmlFor="rem-time"
                     className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]"
                   >
-                    提醒时间 *
+                    {t("reminders.timeLabel")}
                   </label>
                   <input
                     id="rem-time"
@@ -983,7 +1052,9 @@ export default function RemindersPage() {
               </div>
               {schedulePreview && (
                 <p className="px-1 text-[11px] text-[var(--ios-subtext)]">
-                  对应农历：{schedulePreview.lunarFull}
+                  {t("reminders.correspondingLunar", {
+                    lunar: schedulePreview.lunarFull,
+                  })}
                 </p>
               )}
             </div>
@@ -996,15 +1067,15 @@ export default function RemindersPage() {
                 <Clock className="h-4 w-4 text-[#FF9500]" />
                 <div>
                   <span className="block text-xs font-semibold">
-                    开启提前提醒
+                    {t("reminders.advanceTitle")}
                   </span>
                   <span className="block text-[11px] text-[var(--ios-subtext)]">
-                    到达提前时间时同样弹窗 + 响铃 + 推送 PushDeer
+                    {t("reminders.advanceDesc")}
                   </span>
                 </div>
               </div>
               <IosSwitch
-                ariaLabel="开启提前提醒"
+                ariaLabel={t("reminders.advanceTitle")}
                 checked={advanceEnabled}
                 onChange={setAdvanceEnabled}
               />
@@ -1013,16 +1084,19 @@ export default function RemindersPage() {
             {advanceEnabled && (
               <div className="space-y-2 border-t border-[var(--ios-border)] pt-3">
                 <div className="flex items-center gap-2">
-                  <span className="text-xs font-medium">提前</span>
+                  <span className="text-xs font-medium">
+                    {t("reminders.advancePrefix")}
+                  </span>
                   <input
                     type="number"
                     min={1}
                     max={36500}
                     value={advanceValue}
+                    onFocus={() => clearFieldError("advanceValue")}
                     onChange={(e) =>
                       setAdvanceValue(Math.max(1, Number(e.target.value) || 1))
                     }
-                    className="ios-input w-24 rounded-xl px-3 py-2 text-center font-mono text-sm"
+                    className={`ios-input w-24 rounded-xl px-3 py-2 text-center font-mono text-sm ${fieldErrorClass("advanceValue")}`}
                   />
                   <select
                     value={advanceUnit}
@@ -1031,18 +1105,21 @@ export default function RemindersPage() {
                     }
                     className="ios-input rounded-xl px-3 py-2 text-xs font-medium"
                   >
-                    <option value="minutes">分钟</option>
-                    <option value="hours">小时</option>
-                    <option value="days">天</option>
+                    <option value="minutes">{t("reminders.unit.minutes")}</option>
+                    <option value="hours">{t("reminders.unit.hours")}</option>
+                    <option value="days">{t("reminders.unit.days")}</option>
                   </select>
-                  <span className="text-xs font-medium">提醒</span>
+                  <span className="text-xs font-medium">
+                    {t("reminders.advanceSuffix")}
+                  </span>
                 </div>
                 {schedulePreview?.advDate && (
                   <p className="text-[11px] text-[#C46B00] dark:text-[#FF9F0A]">
-                    提前提醒触发时间：
+                    {t("reminders.advanceTriggerPreview")}
                     <span className="font-mono font-semibold">
                       {formatReminderDateTime(
-                        schedulePreview.advDate.toISOString()
+                        schedulePreview.advDate.toISOString(),
+                        locale
                       )}
                     </span>
                   </p>
@@ -1056,22 +1133,22 @@ export default function RemindersPage() {
               htmlFor="rem-note"
               className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]"
             >
-              备注（可选）
+              {t("reminders.noteLabel")}
             </label>
             <textarea
               id="rem-note"
               rows={2}
               value={note}
               onChange={(e) => setNote(e.target.value)}
-              placeholder="可选：补充说明、地点或准备清单"
+              placeholder={t("reminders.notePlaceholder")}
               className="ios-input w-full resize-none rounded-2xl px-3.5 py-2.5 text-sm"
             />
           </div>
 
           <div className="flex items-center justify-between rounded-2xl bg-zinc-500/8 px-4 py-3">
-            <span className="text-xs font-medium">置顶到首页常用区</span>
+            <span className="text-xs font-medium">{t("common.pinToHome")}</span>
             <IosSwitch
-              ariaLabel="置顶到首页常用区"
+              ariaLabel={t("common.pinToHome")}
               checked={isPinned}
               onChange={setIsPinned}
             />
@@ -1090,14 +1167,16 @@ export default function RemindersPage() {
               onClick={() => setModalOpen(false)}
               className="flex-1 rounded-2xl bg-zinc-500/12 py-3 text-sm font-semibold"
             >
-              取消
+              {t("common.cancel")}
             </button>
             <button
               type="submit"
               disabled={saving}
               className="ios-btn-primary flex-1 rounded-2xl py-3 text-sm font-semibold"
             >
-              {saving ? "加密保存中..." : "加密保存"}
+              {saving
+                ? t("common.encryptingAndSaving")
+                : t("common.encryptAndSave")}
             </button>
           </div>
         </form>

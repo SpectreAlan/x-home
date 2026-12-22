@@ -2,6 +2,9 @@ import { eq } from "drizzle-orm";
 import { getDb } from "@/db";
 import { users } from "@/db/schema";
 import { ApiError, withEncryptedApi } from "@/lib/api-wrapper";
+import { decryptWithServerKey } from "@/lib/crypto/server-crypto";
+import { normalizeLocale } from "@/lib/i18n/types";
+import { parseStoredPushChannels, toPublicPushChannels } from "@/lib/push";
 
 export const dynamic = "force-dynamic";
 
@@ -19,6 +22,16 @@ export const POST = withEncryptedApi(
       throw new ApiError("账号不存在或已被停用", 401);
     }
 
+    let pushChannels = [] as ReturnType<typeof toPublicPushChannels>;
+    try {
+      const parsed = parseStoredPushChannels(
+        decryptWithServerKey(user.pushdeerKeyEnc)
+      );
+      pushChannels = toPublicPushChannels(parsed, { includeServerUrl: true });
+    } catch {
+      pushChannels = [];
+    }
+
     return {
       user: {
         id: user.id,
@@ -26,9 +39,11 @@ export const POST = withEncryptedApi(
         role: user.role,
         vaultSalt: user.vaultSalt,
         dekWrappedUser: user.dekWrappedUser,
-        hasPushKey: Boolean(user.pushdeerKeyEnc),
+        hasPushKey: pushChannels.length > 0,
+        pushChannels,
         autoLockEnabled: user.autoLockEnabled,
         autoLockMinutes: user.autoLockMinutes,
+        locale: normalizeLocale(user.locale),
         // Per-session lock status from authoritative sessions table
         isLocked: session!.isLocked,
         lockFailedAttempts: session!.lockFailedAttempts,

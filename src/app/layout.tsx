@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import "./globals.css";
 import { ConfirmProvider } from "@/components/providers/ConfirmProvider";
+import { I18nProvider } from "@/components/providers/I18nProvider";
 import { ThemeProvider } from "@/components/providers/ThemeProvider";
 import { ToastProvider } from "@/components/providers/ToastProvider";
 import { VaultDataProvider } from "@/components/providers/VaultDataProvider";
@@ -43,13 +44,15 @@ export default function RootLayout({
       <body className="antialiased selection:bg-[#007AFF]/20">
         <AntiDebugGuard />
         <ThemeProvider>
-          <ToastProvider>
-            <ConfirmProvider>
-              <VaultProvider>
-                <VaultDataProvider>{children}</VaultDataProvider>
-              </VaultProvider>
-            </ConfirmProvider>
-          </ToastProvider>
+          <I18nProvider>
+            <ToastProvider>
+              <ConfirmProvider>
+                <VaultProvider>
+                  <VaultDataProvider>{children}</VaultDataProvider>
+                </VaultProvider>
+              </ConfirmProvider>
+            </ToastProvider>
+          </I18nProvider>
         </ThemeProvider>
       </body>
     </html>

@@ -2,6 +2,7 @@
 
 import React, { useRef, useState } from "react";
 import { ImageUp, Link2, QrCode } from "lucide-react";
+import { useI18n } from "@/components/providers/I18nProvider";
 import { useToast } from "@/components/providers/ToastProvider";
 import { parseOtpAuthUri, type ParsedOtpAuth } from "@/lib/crypto/totp";
 import { decodeQrFromImageFile } from "@/lib/qr-decoder";
@@ -14,6 +15,7 @@ export function TotpQrImportBox({
   compact?: boolean;
 }) {
   const { showToast } = useToast();
+  const { t } = useI18n();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [decoding, setDecoding] = useState(false);
   const [uriInput, setUriInput] = useState("");
@@ -25,7 +27,7 @@ export function TotpQrImportBox({
     setUriInput("");
     setShowUriInput(false);
     showToast(
-      `已通过${sourceLabel}自动导入「${parsed.issuer}」2FA 密钥`,
+      t("totpQr.importedToast", { source: sourceLabel, issuer: parsed.issuer }),
       "success"
     );
   };
@@ -35,10 +37,10 @@ export function TotpQrImportBox({
     setDecoding(true);
     try {
       const decodedText = await decodeQrFromImageFile(file);
-      handleDecodedString(decodedText, "二维码");
+      handleDecodedString(decodedText, t("totpQr.sourceQr"));
     } catch (err) {
       showToast(
-        err instanceof Error ? err.message : "二维码识别失败，请重试",
+        err instanceof Error ? err.message : t("totpQr.decodeFailed"),
         "error"
       );
     } finally {
@@ -65,13 +67,16 @@ export function TotpQrImportBox({
 
   const handleParseUri = () => {
     if (!uriInput.trim()) {
-      showToast("请先粘贴 otpauth:// 链接", "error");
+      showToast(t("totpQr.pasteUriFirst"), "error");
       return;
     }
     try {
-      handleDecodedString(uriInput, "链接");
+      handleDecodedString(uriInput, t("totpQr.sourceUri"));
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "链接格式无效", "error");
+      showToast(
+        err instanceof Error ? err.message : t("totpQr.invalidUri"),
+        "error"
+      );
     }
   };
 
@@ -88,9 +93,9 @@ export function TotpQrImportBox({
             <QrCode className="h-4 w-4" />
           </span>
           <div>
-            <p className="text-xs font-semibold">二维码快速导入（纯本地解析）</p>
+            <p className="text-xs font-semibold">{t("totpQr.title")}</p>
             <p className="text-[11px] text-[var(--ios-subtext)]">
-              支持选择二维码截图、拍照或直接 Ctrl+V 粘贴截图
+              {t("totpQr.subtitle")}
             </p>
           </div>
         </div>
@@ -110,7 +115,7 @@ export function TotpQrImportBox({
             className="inline-flex items-center gap-1 rounded-xl bg-[#00B8B0] px-3 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:opacity-90 disabled:opacity-50"
           >
             <ImageUp className="h-3.5 w-3.5" />
-            {decoding ? "识别中..." : "导入二维码"}
+            {decoding ? t("totpQr.decoding") : t("totpQr.importQrBtn")}
           </button>
           <button
             type="button"
@@ -118,7 +123,7 @@ export function TotpQrImportBox({
             className="inline-flex items-center gap-1 rounded-xl bg-zinc-500/12 px-2.5 py-1.5 text-xs font-medium text-[var(--ios-text)] transition hover:bg-zinc-500/20"
           >
             <Link2 className="h-3.5 w-3.5" />
-            粘贴链接
+            {t("totpQr.pasteUriBtn")}
           </button>
         </div>
       </div>
@@ -129,7 +134,7 @@ export function TotpQrImportBox({
             type="text"
             value={uriInput}
             onChange={(e) => setUriInput(e.target.value)}
-            placeholder="粘贴 otpauth://totp/..."
+            placeholder={t("totpQr.uriPlaceholder")}
             className="ios-input min-w-0 flex-1 rounded-xl px-3 py-2 font-mono text-xs"
           />
           <button
@@ -137,7 +142,7 @@ export function TotpQrImportBox({
             onClick={handleParseUri}
             className="shrink-0 rounded-xl bg-[var(--ios-tint)] px-3 py-2 text-xs font-semibold text-white transition hover:opacity-90"
           >
-            解析填充
+            {t("totpQr.parseAndFill")}
           </button>
         </div>
       )}

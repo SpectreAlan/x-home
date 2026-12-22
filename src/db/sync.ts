@@ -33,6 +33,7 @@ export async function syncDatabaseSchema(): Promise<void> {
       credential_version integer DEFAULT 1 NOT NULL,
       auto_lock_enabled boolean DEFAULT false NOT NULL,
       auto_lock_minutes integer DEFAULT 5 NOT NULL,
+      locale text DEFAULT 'zh' NOT NULL,
       is_active boolean DEFAULT true NOT NULL,
       deleting_at timestamptz,
       created_at timestamptz DEFAULT now() NOT NULL,

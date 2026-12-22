@@ -9,7 +9,7 @@ import {
   decryptWithServerKey,
   encryptWithServerKey,
 } from "@/lib/crypto/server-crypto";
-import { sendReminderAlertViaPushDeer } from "@/lib/pushdeer";
+import { parseStoredPushChannels, sendReminderAlert } from "@/lib/push";
 import { normalizeUuid } from "@/lib/uuid";
 
 export const dynamic = "force-dynamic";
@@ -221,8 +221,10 @@ export const POST = withEncryptedApi(
       }
 
       try {
-        const pushkey = decryptWithServerKey(owner.pushdeerKeyEnc);
-        const res = await sendReminderAlertViaPushDeer(pushkey, {
+        const channels = parseStoredPushChannels(
+          decryptWithServerKey(owner.pushdeerKeyEnc)
+        );
+        const res = await sendReminderAlert(channels, {
           title: data.title || fallbackMeta.title || "待办提醒",
           phase: data.phase,
           advanceLabel: data.advanceLabel ?? fallbackMeta.advanceLabel,
@@ -231,13 +233,13 @@ export const POST = withEncryptedApi(
         });
 
         if (!res.ok) {
-          // Roll back claim on transient PushDeer failure so next retry/Cron can deliver
+          // Roll back claim on transient push failure so next retry/Cron can deliver
           if (data.phase === "advance") {
             await neonSql`UPDATE reminders SET advance_notified_at = NULL WHERE id = ${reminderId}::uuid AND user_id = ${ownerId}::uuid`;
           } else {
             await neonSql`UPDATE reminders SET due_notified_at = NULL WHERE id = ${reminderId}::uuid AND user_id = ${ownerId}::uuid`;
           }
-          return { sent: false, error: res.error || "PushDeer 推送失败" };
+          return { sent: false, error: res.error || "提醒推送失败" };
         }
 
         return { sent: true, alreadyNotified: false };
@@ -251,7 +253,7 @@ export const POST = withEncryptedApi(
             () => {}
           );
         }
-        return { sent: false, error: "PushDeer 推送异常" };
+        return { sent: false, error: "提醒推送异常" };
       }
     }
 

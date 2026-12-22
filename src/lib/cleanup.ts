@@ -23,7 +23,7 @@ import {
   drainClaimedOutboxTasks,
   inspectGitHubObject,
 } from "./github-storage";
-import { sendReminderAlertViaPushDeer } from "./pushdeer";
+import { parseStoredPushChannels, sendReminderAlert } from "./push";
 import { normalizeUuid } from "./uuid";
 
 const MAX_DELETION_RETRY_ATTEMPTS = 10;
@@ -624,8 +624,10 @@ export async function cleanupExpiredRecords(
 
       for (const row of claimedRows) {
         try {
-          const pushkey = decryptWithServerKey(row.pushdeer_key_enc);
-          if (!pushkey || !pushkey.trim()) continue;
+          const channels = parseStoredPushChannels(
+            decryptWithServerKey(row.pushdeer_key_enc)
+          );
+          if (channels.length === 0) continue;
           let meta: {
             title?: string;
             advanceLabel?: string | null;
@@ -639,7 +641,7 @@ export async function cleanupExpiredRecords(
               meta = {};
             }
           }
-          const res = await sendReminderAlertViaPushDeer(pushkey, {
+          const res = await sendReminderAlert(channels, {
             title: meta.title || "待办提醒",
             phase,
             advanceLabel: meta.advanceLabel,

@@ -28,12 +28,14 @@ import {
 } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { useConfirm } from "@/components/providers/ConfirmProvider";
+import { useI18n } from "@/components/providers/I18nProvider";
 import { useToast } from "@/components/providers/ToastProvider";
 import { useVaultData } from "@/components/providers/VaultDataProvider";
 import { useVault } from "@/components/providers/VaultProvider";
 import { IosModal } from "@/components/ui/IosModal";
 import { IosSwitch } from "@/components/ui/IosSwitch";
 import { TtlBadge, TtlSelector } from "@/components/ui/TtlSelector";
+import { toIntlLocale, type Locale, type TranslationKey } from "@/lib/i18n";
 import { isSafeInlinePreviewImage } from "@/lib/safe-url";
 import { computeExpiresAt, type TtlPreset } from "@/lib/ttl";
 import type {
@@ -41,6 +43,7 @@ import type {
   NoteAttachmentRef,
   NotePayload,
 } from "@/lib/types";
+import { useFieldErrors } from "@/lib/use-field-errors";
 import {
   MAX_UPLOAD_SIZE_BYTES,
   createNote,
@@ -54,13 +57,18 @@ import {
 } from "@/lib/vault-service";
 
 const MAX_ATTACHMENTS_PER_NOTE = 10;
+const ALL_TAG = "__ALL__";
 
-const COLOR_DOTS: { value: NotePayload["color"]; label: string; ring: string }[] = [
-  { value: "default", label: "默认", ring: "bg-zinc-400" },
-  { value: "orange", label: "暖橙", ring: "bg-[#FF9500]" },
-  { value: "blue", label: "海蓝", ring: "bg-[#007AFF]" },
-  { value: "green", label: "森绿", ring: "bg-[#34C759]" },
-  { value: "purple", label: "暮紫", ring: "bg-[#AF52DE]" },
+const COLOR_DOTS: {
+  value: NotePayload["color"];
+  labelKey: TranslationKey;
+  ring: string;
+}[] = [
+  { value: "default", labelKey: "notes.color.default", ring: "bg-zinc-400" },
+  { value: "orange", labelKey: "notes.color.orange", ring: "bg-[#FF9500]" },
+  { value: "blue", labelKey: "notes.color.blue", ring: "bg-[#007AFF]" },
+  { value: "green", labelKey: "notes.color.green", ring: "bg-[#34C759]" },
+  { value: "purple", labelKey: "notes.color.purple", ring: "bg-[#AF52DE]" },
 ];
 
 const ACCENT_BORDER: Record<string, string> = {
@@ -87,13 +95,16 @@ function isImageMime(mime: string, name: string): boolean {
   return isSafeInlinePreviewImage(mime, name);
 }
 
-function makeScreenshotFilename(mimeType: string): string {
+function makeScreenshotFilename(mimeType: string, locale: Locale): string {
   const now = new Date();
   const pad = (n: number) => String(n).padStart(2, "0");
   const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
-  const extRaw = (mimeType.split("/")[1] || "png").toLowerCase().replace(/[^a-z0-9]/g, "");
+  const extRaw = (mimeType.split("/")[1] || "png")
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "");
   const ext = extRaw === "jpeg" ? "jpg" : extRaw || "png";
-  return `截图-${stamp}.${ext}`;
+  const prefix = locale === "en" ? "screenshot" : "截图";
+  return `${prefix}-${stamp}.${ext}`;
 }
 
 function NotesContent() {
@@ -102,10 +113,11 @@ function NotesContent() {
   const { notes, notesLoaded, setNotes, refreshNotes } = useVaultData();
   const { showToast } = useToast();
   const { confirm } = useConfirm();
+  const { locale, t } = useI18n();
 
   const loading = !notesLoaded;
   const [query, setQuery] = useState("");
-  const [selectedTag, setSelectedTag] = useState<string>("全部");
+  const [selectedTag, setSelectedTag] = useState<string>(ALL_TAG);
 
   // Modal & form state
   const [modalOpen, setModalOpen] = useState(false);
@@ -119,6 +131,8 @@ function NotesContent() {
   const [customDate, setCustomDate] = useState("");
   const [saving, setSaving] = useState(false);
   const [uploadStatus, setUploadStatus] = useState<string | null>(null);
+  const { markInvalid, clearFieldError, clearAllErrors, fieldErrorClass } =
+    useFieldErrors<"title" | "content">();
 
   // Attachment state inside editor modal
   const [existingAttachments, setExistingAttachments] = useState<
@@ -160,7 +174,6 @@ function NotesContent() {
 
   useEffect(() => {
     return () => {
-      // Cleanup any lingering object URLs on unmount
       setPendingAttachments((prev) => {
         revokePendingPreviews(prev);
         return [];
@@ -171,10 +184,13 @@ function NotesContent() {
   useEffect(() => {
     if (isUnlocked) {
       refreshNotes({ silent: true }).catch((err) => {
-        showToast(err instanceof Error ? err.message : "加载便签失败", "error");
+        showToast(
+          err instanceof Error ? err.message : t("notes.loadFailed"),
+          "error"
+        );
       });
     }
-  }, [isUnlocked, refreshNotes, showToast]);
+  }, [isUnlocked, refreshNotes, showToast, t]);
 
   const openCreateModal = useCallback(() => {
     setEditing(null);
@@ -240,7 +256,7 @@ function NotesContent() {
       const remainingSlots = MAX_ATTACHMENTS_PER_NOTE - currentTotal;
       if (remainingSlots <= 0) {
         showToast(
-          `单条便签最多添加 ${MAX_ATTACHMENTS_PER_NOTE} 个附件`,
+          t("notes.maxAttachmentsErr", { max: MAX_ATTACHMENTS_PER_NOTE }),
           "error"
         );
         return;
@@ -249,11 +265,11 @@ function NotesContent() {
       const validItems: PendingAttachment[] = [];
       for (const file of incomingFiles.slice(0, remainingSlots)) {
         if (file.size <= 0) {
-          showToast(`文件「${file.name}」为空，已跳过`, "error");
+          showToast(t("notes.emptyFileSkipped", { name: file.name }), "error");
           continue;
         }
         if (file.size > MAX_UPLOAD_SIZE_BYTES) {
-          showToast(`文件「${file.name}」超过 25 MB 上限`, "error");
+          showToast(t("notes.fileTooLarge", { name: file.name }), "error");
           continue;
         }
         const previewUrl = isImageMime(file.type, file.name)
@@ -270,13 +286,13 @@ function NotesContent() {
         setPendingAttachments((prev) => [...prev, ...validItems]);
         if (source === "paste") {
           showToast(
-            `已粘贴 ${validItems.length} 张剪贴板截图，保存时将加密上传至 GitHub`,
+            t("notes.pastedScreenshots", { count: validItems.length }),
             "success"
           );
         }
       }
     },
-    [existingAttachments.length, pendingAttachments.length, showToast]
+    [existingAttachments.length, pendingAttachments.length, showToast, t]
   );
 
   const handleContentPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
@@ -289,9 +305,11 @@ function NotesContent() {
       if (item.kind === "file" && item.type.startsWith("image/")) {
         const blob = item.getAsFile();
         if (blob) {
-          const named = new File([blob], makeScreenshotFilename(blob.type), {
-            type: blob.type || "image/png",
-          });
+          const named = new File(
+            [blob],
+            makeScreenshotFilename(blob.type, locale),
+            { type: blob.type || "image/png" }
+          );
           pastedImages.push(named);
         }
       }
@@ -333,9 +351,11 @@ function NotesContent() {
     const hasAttachments =
       existingAttachments.length + pendingAttachments.length > 0;
     if (!title.trim() && !content.trim() && !hasAttachments) {
-      showToast("请填写便签标题、内容或添加至少一个附件", "error");
+      markInvalid(["title", "content"]);
+      showToast(t("notes.emptyNoteErr"), "error");
       return;
     }
+    clearAllErrors();
 
     const expiresAt = computeExpiresAt(
       ttlPreset,
@@ -345,7 +365,7 @@ function NotesContent() {
       ttlPreset === "custom" &&
       (!expiresAt || new Date(expiresAt) <= new Date())
     ) {
-      showToast("自定义销毁时间必须晚于当前时间", "error");
+      showToast(t("common.customTtlMustBeFuture"), "error");
       return;
     }
 
@@ -354,11 +374,14 @@ function NotesContent() {
     const newlyUploadedRefs: NoteAttachmentRef[] = [];
 
     try {
-      // 1. Encrypt & upload all newly added files/screenshots to GitHub
       for (let i = 0; i < pendingAttachments.length; i++) {
         const pending = pendingAttachments[i];
         setUploadStatus(
-          `正在加密上传附件 (${i + 1}/${pendingAttachments.length})：${pending.file.name}`
+          t("notes.uploadingAttachment", {
+            index: i + 1,
+            total: pendingAttachments.length,
+            name: pending.file.name,
+          })
         );
         const ref = await uploadNoteAttachment({
           dek,
@@ -368,24 +391,31 @@ function NotesContent() {
           ownerUserId: user?.id,
           onStage: (stage, pct) => {
             setUploadStatus(
-              `附件 ${i + 1}/${pendingAttachments.length}（${pct}%）：${stage}`
+              t("notes.uploadingAttachmentStage", {
+                index: i + 1,
+                total: pendingAttachments.length,
+                pct,
+                stage,
+              })
             );
           },
         });
         newlyUploadedRefs.push(ref);
       }
 
-      setUploadStatus("正在加密保存便签内容...");
+      setUploadStatus(t("notes.savingNoteStage"));
       const finalAttachments = [...existingAttachments, ...newlyUploadedRefs];
 
       const payload: NotePayload = {
         title:
           title.trim() ||
-          (finalAttachments.length > 0 ? finalAttachments[0].originalName : "未命名便签"),
+          (finalAttachments.length > 0
+            ? finalAttachments[0].originalName
+            : t("home.unnamedNote")),
         content: content.trim(),
         tags: tagsText
           .split(/[,，\s]+/)
-          .map((t) => t.trim())
+          .map((tag) => tag.trim())
           .filter(Boolean),
         color,
         attachments: finalAttachments.length > 0 ? finalAttachments : undefined,
@@ -397,14 +427,13 @@ function NotesContent() {
           expiresAt,
           ownerUserId: user?.id,
         });
-        // Purge removed old attachments from DB & GitHub in background
         for (const removedId of removedAttachmentIds) {
           deleteFileRecord(removedId).catch(() => {});
         }
         setNotes((prev) =>
           prev.map((n) => (n.id === editing.id ? updated : n))
         );
-        showToast("便签及附件已加密更新", "success");
+        showToast(t("notes.updatedToast"), "success");
       } else {
         const created = await createNote(dek, payload, {
           id: noteId,
@@ -413,7 +442,7 @@ function NotesContent() {
           ownerUserId: user?.id,
         });
         setNotes((prev) => [created, ...prev]);
-        showToast("便签及附件已加密保存", "success");
+        showToast(t("notes.savedToast"), "success");
       }
 
       setPendingAttachments((prev) => {
@@ -422,11 +451,13 @@ function NotesContent() {
       });
       setModalOpen(false);
     } catch (err) {
-      // Clean up any newly uploaded GitHub attachment files if note save failed
       for (const orphan of newlyUploadedRefs) {
         deleteFileRecord(orphan.fileId).catch(() => {});
       }
-      showToast(err instanceof Error ? err.message : "保存失败", "error");
+      showToast(
+        err instanceof Error ? err.message : t("common.saveFailed"),
+        "error"
+      );
     } finally {
       setSaving(false);
       setUploadStatus(null);
@@ -443,35 +474,43 @@ function NotesContent() {
       });
       setNotes((prev) => prev.map((n) => (n.id === note.id ? updated : n)));
       showToast(
-        updated.isPinned ? "已置顶到首页常用区" : "已取消置顶",
+        updated.isPinned ? t("common.pinnedToast") : t("common.unpinnedToast"),
         "info"
       );
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "操作失败", "error");
+      showToast(
+        err instanceof Error ? err.message : t("common.operationFailed"),
+        "error"
+      );
     }
   };
 
   const handleDelete = async (note: DecryptedNote) => {
     const attCount = note.data.attachments?.length || 0;
     const ok = await confirm({
-      title: "删除便签",
-      itemName: note.data.title || "无标题便签",
+      title: t("notes.deleteTitle"),
+      itemName: note.data.title || t("home.untitledNote"),
       description:
         attCount > 0
-          ? `删除后该加密便签及所含 ${attCount} 个加密附件将同步从数据库与 GitHub 仓库永久移除，无法恢复。`
-          : "删除后该加密便签将永久移除，无法恢复。",
-      confirmText: "永久删除",
+          ? t("notes.deleteDescWithAtt", { count: attCount })
+          : t("notes.deleteDescPlain"),
+      confirmText: t("common.permanentDelete"),
     });
     if (!ok) return;
     try {
       await deleteNote(note.id);
       setNotes((prev) => prev.filter((n) => n.id !== note.id));
       showToast(
-        attCount > 0 ? "便签及 GitHub 附件已同步删除" : "便签已删除",
+        attCount > 0
+          ? t("notes.deletedWithAttToast")
+          : t("notes.deletedToast"),
         "success"
       );
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "删除失败", "error");
+      showToast(
+        err instanceof Error ? err.message : t("common.deleteFailed"),
+        "error"
+      );
     }
   };
 
@@ -485,7 +524,10 @@ function NotesContent() {
         return { url, filename, blob };
       });
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "解密预览失败", "error");
+      showToast(
+        err instanceof Error ? err.message : t("notes.previewFailed"),
+        "error"
+      );
     } finally {
       setBusyAttachmentId(null);
     }
@@ -496,9 +538,12 @@ function NotesContent() {
     try {
       const { filename, blob } = await decryptNoteAttachmentBlob(att);
       triggerBrowserDownload(blob, filename);
-      showToast(`已解密下载「${filename}」`, "success");
+      showToast(t("notes.downloadedToast", { name: filename }), "success");
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "解密下载失败", "error");
+      showToast(
+        err instanceof Error ? err.message : t("notes.downloadFailed"),
+        "error"
+      );
     } finally {
       setBusyAttachmentId(null);
     }
@@ -506,22 +551,22 @@ function NotesContent() {
 
   const allTags = useMemo(() => {
     const set = new Set<string>();
-    notes.forEach((n) => n.data.tags.forEach((t) => set.add(t)));
-    return ["全部", ...Array.from(set)];
+    notes.forEach((n) => n.data.tags.forEach((tag) => set.add(tag)));
+    return [ALL_TAG, ...Array.from(set)];
   }, [notes]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return notes
       .filter((n) => {
-        if (selectedTag !== "全部" && !n.data.tags.includes(selectedTag)) {
+        if (selectedTag !== ALL_TAG && !n.data.tags.includes(selectedTag)) {
           return false;
         }
         if (!q) return true;
         return (
           n.data.title.toLowerCase().includes(q) ||
           n.data.content.toLowerCase().includes(q) ||
-          n.data.tags.some((t) => t.toLowerCase().includes(q)) ||
+          n.data.tags.some((tag) => tag.toLowerCase().includes(q)) ||
           (n.data.attachments || []).some((a) =>
             a.originalName.toLowerCase().includes(q)
           )
@@ -536,7 +581,7 @@ function NotesContent() {
         <header className="space-y-1">
           <div className="flex items-center justify-between gap-3">
             <h1 className="truncate text-2xl font-bold tracking-tight sm:text-3xl">
-              工作便签
+              {t("notes.title")}
             </h1>
             <button
               type="button"
@@ -544,11 +589,11 @@ function NotesContent() {
               className="ios-btn-primary inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-3.5 py-2 text-xs font-semibold sm:gap-1.5 sm:px-4 sm:py-2.5 sm:text-sm"
             >
               <Plus className="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" />
-              新建便签
+              {t("notes.newBtn")}
             </button>
           </div>
           <p className="text-xs leading-relaxed text-[var(--ios-subtext)]">
-            支持加密附件上传至 GitHub 与剪贴板直接粘贴截图 · 共 {notes.length} 条
+            {t("notes.subtitle", { count: notes.length })}
           </p>
         </header>
 
@@ -557,10 +602,10 @@ function NotesContent() {
             <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ios-subtext)]" />
             <input
               type="search"
-              aria-label="搜索便签"
+              aria-label={t("notes.searchAria")}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="搜索便签标题、正文、附件名或标签..."
+              placeholder={t("notes.searchPlaceholder")}
               className="ios-input w-full rounded-2xl py-3 pl-10 pr-4 text-sm"
             />
           </div>
@@ -578,7 +623,7 @@ function NotesContent() {
                       : "bg-zinc-500/12 text-[var(--ios-text)] hover:bg-zinc-500/20"
                   }`}
                 >
-                  {tag}
+                  {tag === ALL_TAG ? t("common.all") : tag}
                 </button>
               ))}
             </div>
@@ -598,27 +643,27 @@ function NotesContent() {
           notes.length === 0 ? (
             <div className="ios-card flex flex-col items-center justify-center rounded-[24px] py-14 text-center">
               <StickyNote className="mb-3 h-10 w-10 text-[#FF9500]/60" />
-              <p className="text-sm font-semibold">暂无便签记录</p>
+              <p className="text-sm font-semibold">{t("notes.emptyTitle")}</p>
               <p className="mt-1 text-xs text-[var(--ios-subtext)]">
-                点击右上角「新建便签」，支持粘贴截图与上传加密附件
+                {t("notes.emptyDesc")}
               </p>
             </div>
           ) : (
             <div className="ios-card flex flex-col items-center justify-center rounded-[24px] py-14 text-center">
               <Search className="mb-3 h-10 w-10 text-[#FF9500]/60" />
-              <p className="text-sm font-semibold">未找到匹配的便签</p>
+              <p className="text-sm font-semibold">{t("notes.noMatchTitle")}</p>
               <p className="mt-1 text-xs text-[var(--ios-subtext)]">
-                当前搜索或标签筛选条件下没有符合的便签记录
+                {t("notes.noMatchDesc")}
               </p>
               <button
                 type="button"
                 onClick={() => {
                   setQuery("");
-                  setSelectedTag("全部");
+                  setSelectedTag(ALL_TAG);
                 }}
                 className="mt-4 rounded-full bg-zinc-500/12 px-4 py-2 text-xs font-semibold text-[var(--ios-text)] transition hover:bg-zinc-500/20"
               >
-                清除搜索与筛选
+                {t("common.clearSearchAndFilter")}
               </button>
             </div>
           )
@@ -642,8 +687,16 @@ function NotesContent() {
                       <button
                         type="button"
                         onClick={() => handleTogglePin(note)}
-                        title={note.isPinned ? "取消常用置顶" : "置顶到常用区"}
-                        aria-label={note.isPinned ? "取消常用置顶" : "置顶到常用区"}
+                        title={
+                          note.isPinned
+                            ? t("common.unpin")
+                            : t("common.pinToHome")
+                        }
+                        aria-label={
+                          note.isPinned
+                            ? t("common.unpin")
+                            : t("common.pinToHome")
+                        }
                         className={`shrink-0 rounded-full p-1.5 transition ${
                           note.isPinned
                             ? "bg-[#FF9500]/15 text-[#FF9500]"
@@ -660,7 +713,7 @@ function NotesContent() {
                       </p>
                     ) : attachments.length === 0 ? (
                       <p className="mt-2 text-sm text-[var(--ios-subtext)]">
-                        （空白便签）
+                        {t("notes.blankNote")}
                       </p>
                     ) : null}
 
@@ -669,7 +722,11 @@ function NotesContent() {
                       <div className="mt-3 space-y-1.5 rounded-2xl bg-zinc-500/8 p-2.5">
                         <div className="flex items-center gap-1 px-1 text-[10px] font-semibold text-[var(--ios-subtext)]">
                           <Paperclip className="h-3 w-3" />
-                          <span>加密附件（{attachments.length}）</span>
+                          <span>
+                            {t("notes.encryptedAttachments", {
+                              count: attachments.length,
+                            })}
+                          </span>
                         </div>
                         {attachments.map((att) => {
                           const isImg = isImageMime(
@@ -706,7 +763,7 @@ function NotesContent() {
                                     onClick={() =>
                                       void handlePreviewAttachment(att)
                                     }
-                                    title="解密预览截图"
+                                    title={t("notes.previewTitle")}
                                     className="inline-flex items-center gap-0.5 rounded-lg bg-[#0A84FF]/12 px-2 py-1 text-[10px] font-semibold text-[#0A84FF] transition hover:bg-[#0A84FF]/20 disabled:opacity-50"
                                   >
                                     {isBusy ? (
@@ -714,7 +771,7 @@ function NotesContent() {
                                     ) : (
                                       <Eye className="h-3 w-3" />
                                     )}
-                                    预览
+                                    {t("notes.preview")}
                                   </button>
                                 )}
                                 <button
@@ -723,7 +780,7 @@ function NotesContent() {
                                   onClick={() =>
                                     void handleDownloadAttachment(att)
                                   }
-                                  title="解密下载附件"
+                                  title={t("notes.downloadTitle")}
                                   className="inline-flex items-center gap-0.5 rounded-lg bg-zinc-500/12 px-2 py-1 text-[10px] font-semibold text-[var(--ios-text)] transition hover:bg-zinc-500/20 disabled:opacity-50"
                                 >
                                   {isBusy && !isImg ? (
@@ -731,7 +788,7 @@ function NotesContent() {
                                   ) : (
                                     <Download className="h-3 w-3" />
                                   )}
-                                  下载
+                                  {t("notes.download")}
                                 </button>
                               </div>
                             </div>
@@ -741,12 +798,12 @@ function NotesContent() {
                     )}
 
                     <div className="mt-3 flex flex-wrap items-center gap-1.5">
-                      {note.data.tags.map((t) => (
+                      {note.data.tags.map((tag) => (
                         <span
-                          key={t}
+                          key={tag}
                           className="rounded-full bg-zinc-500/10 px-2 py-0.5 text-[11px] font-medium text-[var(--ios-subtext)]"
                         >
-                          #{t}
+                          #{tag}
                         </span>
                       ))}
                       <TtlBadge expiresAt={note.expiresAt} />
@@ -755,23 +812,28 @@ function NotesContent() {
 
                   <div className="mt-4 flex items-center justify-between border-t border-[var(--ios-border)] pt-3">
                     <span className="text-[11px] text-[var(--ios-subtext)]">
-                      {new Date(note.updatedAt).toLocaleString("zh-CN", {
-                        month: "2-digit",
-                        day: "2-digit",
-                        hour: "2-digit",
-                        minute: "2-digit",
-                      })}
+                      {new Date(note.updatedAt).toLocaleString(
+                        toIntlLocale(locale),
+                        {
+                          month: "2-digit",
+                          day: "2-digit",
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        }
+                      )}
                     </span>
                     <div className="flex items-center gap-1">
                       <button
                         type="button"
                         onClick={async () => {
-                          await navigator.clipboard.writeText(note.data.content);
-                          showToast("已复制便签内容", "success");
+                          await navigator.clipboard.writeText(
+                            note.data.content
+                          );
+                          showToast(t("notes.copiedContentToast"), "success");
                         }}
                         className="rounded-lg p-1.5 text-[var(--ios-subtext)] transition hover:bg-zinc-500/12 hover:text-[var(--ios-text)]"
-                        title="复制内容"
-                        aria-label={`复制便签 ${note.data.title}`}
+                        title={t("notes.copyContentTitle")}
+                        aria-label={t("notes.copyContentTitle")}
                       >
                         <Copy className="h-3.5 w-3.5" />
                       </button>
@@ -779,8 +841,8 @@ function NotesContent() {
                         type="button"
                         onClick={() => openEditModal(note)}
                         className="rounded-lg p-1.5 text-[var(--ios-subtext)] transition hover:bg-zinc-500/12 hover:text-[var(--ios-tint)]"
-                        title="编辑"
-                        aria-label={`编辑便签 ${note.data.title}`}
+                        title={t("common.edit")}
+                        aria-label={t("common.edit")}
                       >
                         <Pencil className="h-3.5 w-3.5" />
                       </button>
@@ -788,8 +850,8 @@ function NotesContent() {
                         type="button"
                         onClick={() => handleDelete(note)}
                         className="rounded-lg p-1.5 text-[var(--ios-subtext)] transition hover:bg-[#FF3B30]/12 hover:text-[#FF3B30]"
-                        title="删除"
-                        aria-label={`删除便签 ${note.data.title}`}
+                        title={t("common.delete")}
+                        aria-label={t("common.delete")}
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
@@ -806,8 +868,8 @@ function NotesContent() {
       <IosModal
         open={modalOpen}
         onClose={closeModal}
-        title={editing ? "编辑便签" : "新建便签"}
-        subtitle="正文用个人密钥本地加密，附件与截图经 AES-256 压缩加密后同步至 GitHub"
+        title={editing ? t("notes.editModalTitle") : t("notes.createModalTitle")}
+        subtitle={t("notes.modalSubtitle")}
       >
         <form onSubmit={handleSave} className="space-y-4">
           <div>
@@ -815,16 +877,17 @@ function NotesContent() {
               htmlFor="note-title"
               className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]"
             >
-              标题
+              {t("notes.titleLabel")}
             </label>
             <input
               id="note-title"
               name="title"
               type="text"
               value={title}
+              onFocus={() => clearFieldError("title")}
               onChange={(e) => setTitle(e.target.value)}
-              placeholder="例如：服务器部署命令 / 本周待办"
-              className="ios-input w-full rounded-2xl px-4 py-3 text-sm"
+              placeholder={t("notes.titlePlaceholder")}
+              className={`ios-input w-full rounded-2xl px-4 py-3 text-sm ${fieldErrorClass("title")}`}
             />
           </div>
 
@@ -834,7 +897,7 @@ function NotesContent() {
                 htmlFor="note-content"
                 className="text-xs font-medium text-[var(--ios-subtext)]"
               >
-                内容（支持直接 Ctrl+V / Cmd+V 粘贴剪贴板截图）
+                {t("notes.contentLabel")}
               </label>
             </div>
             <textarea
@@ -842,10 +905,11 @@ function NotesContent() {
               name="content"
               rows={6}
               value={content}
+              onFocus={() => clearFieldError("content")}
               onChange={(e) => setContent(e.target.value)}
               onPaste={handleContentPaste}
-              placeholder="随时记录工作便签、代码片段或临时信息，亦可直接在此粘贴剪贴板截图..."
-              className="ios-input w-full resize-none rounded-2xl px-4 py-3 text-sm leading-relaxed"
+              placeholder={t("notes.contentPlaceholder")}
+              className={`ios-input w-full resize-none rounded-2xl px-4 py-3 text-sm leading-relaxed ${fieldErrorClass("content")}`}
             />
           </div>
 
@@ -864,12 +928,14 @@ function NotesContent() {
                 <Paperclip className="h-4 w-4 text-[var(--ios-tint)]" />
                 <div>
                   <span className="block text-xs font-semibold">
-                    加密附件与截图（
-                    {existingAttachments.length + pendingAttachments.length}/
-                    {MAX_ATTACHMENTS_PER_NOTE}）
+                    {t("notes.attachmentsHeader", {
+                      used:
+                        existingAttachments.length + pendingAttachments.length,
+                      max: MAX_ATTACHMENTS_PER_NOTE,
+                    })}
                   </span>
                   <span className="block text-[11px] text-[var(--ios-subtext)]">
-                    支持拖拽文件、点击添加或在上方内容框粘贴截图（单文件 ≤25 MB）
+                    {t("notes.attachmentsHint")}
                   </span>
                 </div>
               </div>
@@ -888,7 +954,7 @@ function NotesContent() {
                 className="inline-flex items-center gap-1 rounded-xl bg-[var(--ios-tint)]/14 px-3 py-1.5 text-xs font-semibold text-[var(--ios-tint)] transition hover:bg-[var(--ios-tint)]/22 disabled:opacity-50"
               >
                 <Plus className="h-3.5 w-3.5" />
-                添加附件
+                {t("notes.addAttachmentBtn")}
               </button>
             </div>
 
@@ -915,7 +981,9 @@ function NotesContent() {
                             {att.originalName}
                           </p>
                           <p className="text-[10px] text-[var(--ios-subtext)]">
-                            {formatFileSize(att.originalSize)} · 已加密存至 GitHub
+                            {t("notes.storedOnGithub", {
+                              size: formatFileSize(att.originalSize),
+                            })}
                           </p>
                         </div>
                       </div>
@@ -923,7 +991,7 @@ function NotesContent() {
                         type="button"
                         disabled={saving}
                         onClick={() => handleRemoveExisting(att.fileId)}
-                        title="移除该附件"
+                        title={t("notes.removeAttachment")}
                         className="shrink-0 rounded-lg p-1.5 text-[var(--ios-subtext)] transition hover:bg-[#FF3B30]/12 hover:text-[#FF3B30]"
                       >
                         <X className="h-3.5 w-3.5" />
@@ -953,7 +1021,9 @@ function NotesContent() {
                       <div className="min-w-0">
                         <p className="truncate font-semibold">{p.file.name}</p>
                         <p className="text-[10px] text-[var(--ios-tint)]">
-                          {formatFileSize(p.file.size)} · 保存时 AES-256 加密上传
+                          {t("notes.pendingUploadHint", {
+                            size: formatFileSize(p.file.size),
+                          })}
                         </p>
                       </div>
                     </div>
@@ -961,7 +1031,7 @@ function NotesContent() {
                       type="button"
                       disabled={saving}
                       onClick={() => handleRemovePending(p.localId)}
-                      title="取消该附件"
+                      title={t("notes.cancelAttachment")}
                       className="shrink-0 rounded-lg p-1.5 text-[var(--ios-subtext)] transition hover:bg-[#FF3B30]/12 hover:text-[#FF3B30]"
                     >
                       <X className="h-3.5 w-3.5" />
@@ -984,7 +1054,7 @@ function NotesContent() {
               htmlFor="note-tags"
               className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]"
             >
-              标签（用空格或逗号分隔）
+              {t("notes.tagsLabel")}
             </label>
             <input
               id="note-tags"
@@ -992,7 +1062,7 @@ function NotesContent() {
               type="text"
               value={tagsText}
               onChange={(e) => setTagsText(e.target.value)}
-              placeholder="工作, 备忘, 运维"
+              placeholder={t("notes.tagsPlaceholder")}
               className="ios-input w-full rounded-2xl px-4 py-2.5 text-sm"
             />
           </div>
@@ -1000,30 +1070,33 @@ function NotesContent() {
           <div className="flex items-center justify-between rounded-2xl bg-zinc-500/8 px-4 py-3">
             <div className="flex items-center gap-2">
               <span className="text-xs font-medium text-[var(--ios-subtext)]">
-                色标
+                {t("notes.colorLabel")}
               </span>
               <div className="flex gap-2">
-                {COLOR_DOTS.map((c) => (
-                  <button
-                    key={c.value}
-                    type="button"
-                    onClick={() => setColor(c.value)}
-                    title={c.label}
-                    aria-label={`选择色标：${c.label}`}
-                    className={`h-5 w-5 rounded-full ${c.ring} transition ${
-                      color === c.value
-                        ? "scale-110 ring-2 ring-[var(--ios-text)] ring-offset-2 ring-offset-[var(--ios-surface)]"
-                        : "opacity-55 hover:opacity-90"
-                    }`}
-                  />
-                ))}
+                {COLOR_DOTS.map((c) => {
+                  const colorLabel = t(c.labelKey);
+                  return (
+                    <button
+                      key={c.value}
+                      type="button"
+                      onClick={() => setColor(c.value)}
+                      title={colorLabel}
+                      aria-label={colorLabel}
+                      className={`h-5 w-5 rounded-full ${c.ring} transition ${
+                        color === c.value
+                          ? "scale-110 ring-2 ring-[var(--ios-text)] ring-offset-2 ring-offset-[var(--ios-surface)]"
+                          : "opacity-55 hover:opacity-90"
+                      }`}
+                    />
+                  );
+                })}
               </div>
             </div>
 
             <div className="flex items-center gap-2.5">
-              <span className="text-xs font-medium">常用置顶</span>
+              <span className="text-xs font-medium">{t("notes.pinLabel")}</span>
               <IosSwitch
-                ariaLabel="常用置顶"
+                ariaLabel={t("notes.pinLabel")}
                 checked={isPinned}
                 onChange={setIsPinned}
               />
@@ -1044,14 +1117,14 @@ function NotesContent() {
               onClick={closeModal}
               className="flex-1 rounded-2xl bg-zinc-500/12 py-3 text-sm font-semibold transition hover:bg-zinc-500/20 disabled:opacity-50"
             >
-              取消
+              {t("common.cancel")}
             </button>
             <button
               type="submit"
               disabled={saving}
               className="ios-btn-primary flex-1 rounded-2xl py-3 text-sm font-semibold disabled:opacity-50"
             >
-              {saving ? "加密上传保存中..." : "加密保存"}
+              {saving ? t("notes.uploadingAndSaving") : t("common.encryptAndSave")}
             </button>
           </div>
         </form>
@@ -1087,12 +1160,12 @@ function NotesContent() {
                     className="inline-flex items-center gap-1 rounded-full bg-white/15 px-3 py-1 text-xs font-semibold text-white transition hover:bg-white/25"
                   >
                     <Download className="h-3.5 w-3.5" />
-                    下载原图
+                    {t("notes.downloadOriginalImg")}
                   </button>
                   <button
                     type="button"
                     onClick={closeLightbox}
-                    aria-label="关闭图片预览"
+                    aria-label={t("notes.closePreview")}
                     className="rounded-full bg-white/15 p-1.5 text-white transition hover:bg-white/25"
                   >
                     <X className="h-4 w-4" />

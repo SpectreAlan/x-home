@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { useConfirm } from "@/components/providers/ConfirmProvider";
+import { useI18n } from "@/components/providers/I18nProvider";
 import { useToast } from "@/components/providers/ToastProvider";
 import { useVaultData } from "@/components/providers/VaultDataProvider";
 import { useVault } from "@/components/providers/VaultProvider";
@@ -43,11 +44,14 @@ import type {
   BookmarkTotpConfig,
   DecryptedBookmark,
 } from "@/lib/types";
+import { useFieldErrors } from "@/lib/use-field-errors";
 import {
   createBookmark,
   deleteBookmark,
   updateBookmark,
 } from "@/lib/vault-service";
+
+const ALL_CAT = "__ALL__";
 
 function generateStrongPassword(length = 16): string {
   const charset =
@@ -72,10 +76,11 @@ export default function BookmarksPage() {
     useVaultData();
   const { showToast } = useToast();
   const { confirm } = useConfirm();
+  const { t } = useI18n();
 
   const loading = !bookmarksLoaded;
   const [query, setQuery] = useState("");
-  const [selectedCat, setSelectedCat] = useState("全部");
+  const [selectedCat, setSelectedCat] = useState(ALL_CAT);
   const [revealedIds, setRevealedIds] = useState<Record<string, boolean>>({});
 
   const [modalOpen, setModalOpen] = useState(false);
@@ -85,7 +90,7 @@ export default function BookmarksPage() {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [showFormPwd, setShowFormPwd] = useState(false);
-  const [category, setCategory] = useState("工作");
+  const [category, setCategory] = useState("");
   const [note, setNote] = useState("");
   const [totpEnabled, setTotpEnabled] = useState(false);
   const [totpSecret, setTotpSecret] = useState("");
@@ -97,14 +102,19 @@ export default function BookmarksPage() {
   const [ttlPreset, setTtlPreset] = useState<TtlPreset>("permanent");
   const [customDate, setCustomDate] = useState("");
   const [saving, setSaving] = useState(false);
+  const { markInvalid, clearFieldError, clearAllErrors, fieldErrorClass } =
+    useFieldErrors<"title" | "url" | "totpSecret" | "totpPeriod">();
 
   useEffect(() => {
     if (isUnlocked) {
       refreshBookmarks({ silent: true }).catch((err) => {
-        showToast(err instanceof Error ? err.message : "加载网站失败", "error");
+        showToast(
+          err instanceof Error ? err.message : t("bookmarks.loadFailed"),
+          "error"
+        );
       });
     }
-  }, [isUnlocked, refreshBookmarks, showToast]);
+  }, [isUnlocked, refreshBookmarks, showToast, t]);
 
   const openCreate = () => {
     setEditing(null);
@@ -113,7 +123,7 @@ export default function BookmarksPage() {
     setUsername("");
     setPassword("");
     setShowFormPwd(false);
-    setCategory("工作");
+    setCategory(t("bookmarks.defaultCategory"));
     setNote("");
     setTotpEnabled(false);
     setTotpSecret("");
@@ -134,7 +144,7 @@ export default function BookmarksPage() {
     setUsername(bm.data.username);
     setPassword(bm.data.password);
     setShowFormPwd(false);
-    setCategory(bm.data.category || "工作");
+    setCategory(bm.data.category || t("bookmarks.defaultCategory"));
     setNote(bm.data.note || "");
     if (bm.data.totp?.secret) {
       setTotpEnabled(true);
@@ -185,12 +195,17 @@ export default function BookmarksPage() {
     e.preventDefault();
     if (!dek) return;
     if (!title.trim() || !url.trim()) {
-      showToast("请填写网站名称和网址", "error");
+      const missing: Array<"title" | "url"> = [];
+      if (!title.trim()) missing.push("title");
+      if (!url.trim()) missing.push("url");
+      markInvalid(missing);
+      showToast(t("bookmarks.fillNameAndUrl"), "error");
       return;
     }
 
     const urlCheck = validateAndNormalizeBookmarkUrl(url);
     if (!urlCheck.ok) {
+      markInvalid("url");
       showToast(urlCheck.error, "error");
       return;
     }
@@ -201,8 +216,9 @@ export default function BookmarksPage() {
       try {
         normalizedSecret = normalizeBase32Secret(totpSecret);
       } catch (err) {
+        markInvalid("totpSecret");
         showToast(
-          err instanceof Error ? err.message : "2FA 密钥格式无效",
+          err instanceof Error ? err.message : t("bookmarks.invalidTotpSecret"),
           "error"
         );
         return;
@@ -212,7 +228,8 @@ export default function BookmarksPage() {
         totpPeriod < 10 ||
         totpPeriod > 120
       ) {
-        showToast("2FA 刷新周期须为 10–120 秒之间的整数", "error");
+        markInvalid("totpPeriod");
+        showToast(t("bookmarks.invalidTotpPeriod"), "error");
         return;
       }
       totpConfig = {
@@ -222,6 +239,7 @@ export default function BookmarksPage() {
         period: totpPeriod,
       };
     }
+    clearAllErrors();
 
     const expiresAt = computeExpiresAt(
       ttlPreset,
@@ -231,7 +249,7 @@ export default function BookmarksPage() {
       ttlPreset === "custom" &&
       (!expiresAt || new Date(expiresAt) <= new Date())
     ) {
-      showToast("自定义销毁时间必须晚于当前时间", "error");
+      showToast(t("common.customTtlMustBeFuture"), "error");
       return;
     }
 
@@ -240,7 +258,7 @@ export default function BookmarksPage() {
       url: urlCheck.url,
       username: username.trim(),
       password,
-      category: category.trim() || "默认",
+      category: category.trim() || t("common.default"),
       note: note.trim(),
       totp: totpConfig,
     };
@@ -256,7 +274,7 @@ export default function BookmarksPage() {
         setBookmarks((prev) =>
           prev.map((b) => (b.id === editing.id ? updated : b))
         );
-        showToast("收藏网站已加密更新", "success");
+        showToast(t("bookmarks.updatedToast"), "success");
       } else {
         const created = await createBookmark(dek, payload, {
           isPinned,
@@ -264,11 +282,14 @@ export default function BookmarksPage() {
           ownerUserId: user?.id,
         });
         setBookmarks((prev) => [created, ...prev]);
-        showToast("收藏网站已加密保存", "success");
+        showToast(t("bookmarks.savedToast"), "success");
       }
       setModalOpen(false);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "保存失败", "error");
+      showToast(
+        err instanceof Error ? err.message : t("common.saveFailed"),
+        "error"
+      );
     } finally {
       setSaving(false);
     }
@@ -283,37 +304,46 @@ export default function BookmarksPage() {
         ownerUserId: user?.id,
       });
       setBookmarks((prev) => prev.map((b) => (b.id === bm.id ? updated : b)));
-      showToast(updated.isPinned ? "已置顶到首页常用区" : "已取消置顶", "info");
+      showToast(
+        updated.isPinned ? t("common.pinnedToast") : t("common.unpinnedToast"),
+        "info"
+      );
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "操作失败", "error");
+      showToast(
+        err instanceof Error ? err.message : t("common.operationFailed"),
+        "error"
+      );
     }
   };
 
   const handleDelete = async (bm: DecryptedBookmark) => {
     const ok = await confirm({
-      title: "删除收藏网站",
+      title: t("bookmarks.deleteTitle"),
       itemName: bm.data.title,
       description: bm.data.totp?.secret
-        ? "删除后该网站的账号密码及绑定的 2FA 令牌密钥将一并永久移除，无法恢复。"
-        : "删除后该网站的账号与密码记录将永久移除，无法恢复。",
-      confirmText: "删除",
+        ? t("bookmarks.deleteDescWithTotp")
+        : t("bookmarks.deleteDescPlain"),
+      confirmText: t("common.delete"),
     });
     if (!ok) return;
     try {
       await deleteBookmark(bm.id);
       setBookmarks((prev) => prev.filter((b) => b.id !== bm.id));
-      showToast("已删除", "success");
+      showToast(t("bookmarks.deletedToast"), "success");
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "删除失败", "error");
+      showToast(
+        err instanceof Error ? err.message : t("common.deleteFailed"),
+        "error"
+      );
     }
   };
 
   const copySecret = async (text: string, label: string) => {
     try {
       await navigator.clipboard.writeText(text);
-      showToast(`已复制${label}`, "success");
+      showToast(t("common.copiedItem", { label }), "success");
     } catch {
-      showToast("复制失败", "error");
+      showToast(t("common.copyFailed"), "error");
     }
   };
 
@@ -334,14 +364,14 @@ export default function BookmarksPage() {
     bookmarks.forEach((b) => {
       if (b.data.category) set.add(b.data.category);
     });
-    return ["全部", ...Array.from(set)];
+    return [ALL_CAT, ...Array.from(set)];
   }, [bookmarks]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return bookmarks
       .filter((b) => {
-        if (selectedCat !== "全部" && b.data.category !== selectedCat) {
+        if (selectedCat !== ALL_CAT && b.data.category !== selectedCat) {
           return false;
         }
         if (!q) return true;
@@ -361,7 +391,7 @@ export default function BookmarksPage() {
         <header className="space-y-1">
           <div className="flex items-center justify-between gap-3">
             <h1 className="truncate text-2xl font-bold tracking-tight sm:text-3xl">
-              收藏网站与密码
+              {t("bookmarks.title")}
             </h1>
             <button
               type="button"
@@ -369,11 +399,11 @@ export default function BookmarksPage() {
               className="ios-btn-primary inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-3.5 py-2 text-xs font-semibold sm:gap-1.5 sm:px-4 sm:py-2.5 sm:text-sm"
             >
               <Plus className="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" />
-              收藏网站
+              {t("bookmarks.addBtn")}
             </button>
           </div>
           <p className="text-xs leading-relaxed text-[var(--ios-subtext)]">
-            网址、账号与密码全字段密文入库 · 共 {bookmarks.length} 个站点
+            {t("bookmarks.subtitle", { count: bookmarks.length })}
           </p>
         </header>
 
@@ -382,10 +412,10 @@ export default function BookmarksPage() {
             <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ios-subtext)]" />
             <input
               type="search"
-              aria-label="搜索收藏网站"
+              aria-label={t("bookmarks.searchAria")}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="搜索网站名、域名、账号或备注..."
+              placeholder={t("bookmarks.searchPlaceholder")}
               className="ios-input w-full rounded-2xl py-3 pl-10 pr-4 text-sm"
             />
           </div>
@@ -403,7 +433,7 @@ export default function BookmarksPage() {
                       : "bg-zinc-500/12 text-[var(--ios-text)] hover:bg-zinc-500/20"
                   }`}
                 >
-                  {cat}
+                  {cat === ALL_CAT ? t("common.all") : cat}
                 </button>
               ))}
             </div>
@@ -423,27 +453,31 @@ export default function BookmarksPage() {
           bookmarks.length === 0 ? (
             <div className="ios-card flex flex-col items-center justify-center rounded-[24px] py-14 text-center">
               <Globe className="mb-3 h-10 w-10 text-[#5856D6]/60" />
-              <p className="text-sm font-semibold">还没有收藏任何网站</p>
+              <p className="text-sm font-semibold">
+                {t("bookmarks.emptyTitle")}
+              </p>
               <p className="mt-1 text-xs text-[var(--ios-subtext)]">
-                支持安全保存网址、登录用户名、密码与定时自动销毁
+                {t("bookmarks.emptyDesc")}
               </p>
             </div>
           ) : (
             <div className="ios-card flex flex-col items-center justify-center rounded-[24px] py-14 text-center">
               <Search className="mb-3 h-10 w-10 text-[#5856D6]/60" />
-              <p className="text-sm font-semibold">未找到匹配的收藏网站</p>
+              <p className="text-sm font-semibold">
+                {t("bookmarks.noMatchTitle")}
+              </p>
               <p className="mt-1 text-xs text-[var(--ios-subtext)]">
-                当前搜索或分类筛选条件下没有符合的结果
+                {t("bookmarks.noMatchDesc")}
               </p>
               <button
                 type="button"
                 onClick={() => {
                   setQuery("");
-                  setSelectedCat("全部");
+                  setSelectedCat(ALL_CAT);
                 }}
                 className="mt-4 rounded-full bg-zinc-500/12 px-4 py-2 text-xs font-semibold text-[var(--ios-text)] transition hover:bg-zinc-500/20"
               >
-                清除搜索与筛选
+                {t("common.clearSearchAndFilter")}
               </button>
             </div>
           )
@@ -493,7 +527,8 @@ export default function BookmarksPage() {
                             </a>
                           ) : (
                             <span className="mt-0.5 block truncate text-xs text-[#FF3B30]">
-                              {bm.data.url}（无效链接）
+                              {bm.data.url}
+                              {t("bookmarks.invalidUrl")}
                             </span>
                           )}
                         </div>
@@ -501,11 +536,11 @@ export default function BookmarksPage() {
                       <button
                         type="button"
                         onClick={() => handleTogglePin(bm)}
-                        title={bm.isPinned ? "取消常用置顶" : "置顶到首页常用区"}
+                        title={
+                          bm.isPinned ? t("common.unpin") : t("common.pinToHome")
+                        }
                         aria-label={
-                          bm.isPinned
-                            ? `取消置顶 ${bm.data.title}`
-                            : `置顶 ${bm.data.title}`
+                          bm.isPinned ? t("common.unpin") : t("common.pinToHome")
                         }
                         className={`shrink-0 rounded-full p-1.5 transition ${
                           bm.isPinned
@@ -523,15 +558,17 @@ export default function BookmarksPage() {
                         <div className="flex min-w-0 items-center gap-2">
                           <User className="h-3.5 w-3.5 shrink-0 text-[var(--ios-subtext)]" />
                           <span className="truncate font-mono">
-                            {bm.data.username || "（未填用户名）"}
+                            {bm.data.username || t("bookmarks.noUsername")}
                           </span>
                         </div>
                         {bm.data.username && (
                           <button
                             type="button"
-                            onClick={() => copySecret(bm.data.username, "用户名")}
-                            title="复制用户名"
-                            aria-label={`复制 ${bm.data.title} 用户名`}
+                            onClick={() =>
+                              copySecret(bm.data.username, t("home.copyUsername"))
+                            }
+                            title={t("bookmarks.copyUsernameTitle")}
+                            aria-label={t("bookmarks.copyUsernameTitle")}
                             className="shrink-0 rounded-lg bg-white/80 px-2 py-1 font-medium text-[var(--ios-text)] shadow-xs transition hover:bg-white dark:bg-zinc-800 dark:hover:bg-zinc-700"
                           >
                             <Copy className="h-3 w-3" />
@@ -547,7 +584,7 @@ export default function BookmarksPage() {
                               ? revealed
                                 ? bm.data.password
                                 : "••••••••••••"
-                              : "（未填密码）"}
+                              : t("bookmarks.noPassword")}
                           </span>
                         </div>
                         {bm.data.password && (
@@ -556,11 +593,15 @@ export default function BookmarksPage() {
                               type="button"
                               onClick={() => toggleReveal(bm.id)}
                               className="rounded-lg bg-white/80 px-2 py-1 shadow-xs transition hover:bg-white dark:bg-zinc-800 dark:hover:bg-zinc-700"
-                              title={revealed ? "隐藏密码" : "显示密码 (12秒后自动隐藏)"}
+                              title={
+                                revealed
+                                  ? t("bookmarks.hidePassword")
+                                  : t("bookmarks.showPasswordTimed")
+                              }
                               aria-label={
                                 revealed
-                                  ? `隐藏 ${bm.data.title} 密码`
-                                  : `显示 ${bm.data.title} 密码`
+                                  ? t("bookmarks.hidePassword")
+                                  : t("bookmarks.showPassword")
                               }
                             >
                               {revealed ? (
@@ -571,10 +612,15 @@ export default function BookmarksPage() {
                             </button>
                             <button
                               type="button"
-                              onClick={() => copySecret(bm.data.password, "密码")}
+                              onClick={() =>
+                                copySecret(
+                                  bm.data.password,
+                                  t("home.copyPassword")
+                                )
+                              }
                               className="rounded-lg bg-[#5856D6] px-2 py-1 text-white shadow-xs transition hover:opacity-90"
-                              title="复制密码"
-                              aria-label={`复制 ${bm.data.title} 密码`}
+                              title={t("bookmarks.copyPasswordTitle")}
+                              aria-label={t("bookmarks.copyPasswordTitle")}
                             >
                               <Copy className="h-3 w-3" />
                             </button>
@@ -606,8 +652,8 @@ export default function BookmarksPage() {
                       <button
                         type="button"
                         onClick={() => openEdit(bm)}
-                        title="编辑收藏网站"
-                        aria-label={`编辑 ${bm.data.title}`}
+                        title={t("bookmarks.editTitle")}
+                        aria-label={t("bookmarks.editTitle")}
                         className="rounded-lg p-1.5 text-[var(--ios-subtext)] transition hover:bg-zinc-500/12 hover:text-[var(--ios-tint)]"
                       >
                         <Pencil className="h-3.5 w-3.5" />
@@ -615,8 +661,8 @@ export default function BookmarksPage() {
                       <button
                         type="button"
                         onClick={() => handleDelete(bm)}
-                        title="删除收藏网站"
-                        aria-label={`删除 ${bm.data.title}`}
+                        title={t("bookmarks.deleteTitle")}
+                        aria-label={t("bookmarks.deleteTitle")}
                         className="rounded-lg p-1.5 text-[var(--ios-subtext)] transition hover:bg-[#FF3B30]/12 hover:text-[#FF3B30]"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
@@ -633,8 +679,10 @@ export default function BookmarksPage() {
       <IosModal
         open={modalOpen}
         onClose={() => setModalOpen(false)}
-        title={editing ? "编辑收藏网站" : "新增收藏网站"}
-        subtitle="网址、账号、密码全部加密存储，数据库备份无法还原明文"
+        title={
+          editing ? t("bookmarks.editTitle") : t("bookmarks.addModalTitle")
+        }
+        subtitle={t("bookmarks.modalSubtitle")}
       >
         <form onSubmit={handleSave} className="space-y-3.5">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -643,16 +691,17 @@ export default function BookmarksPage() {
                 htmlFor="bm-title"
                 className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]"
               >
-                网站名称 *
+                {t("bookmarks.siteNameLabel")}
               </label>
               <input
                 id="bm-title"
                 name="title"
                 type="text"
                 value={title}
+                onFocus={() => clearFieldError("title")}
                 onChange={(e) => setTitle(e.target.value)}
-                placeholder="例如：公司内网后台"
-                className="ios-input w-full rounded-2xl px-3.5 py-2.5 text-sm"
+                placeholder={t("bookmarks.siteNamePlaceholder")}
+                className={`ios-input w-full rounded-2xl px-3.5 py-2.5 text-sm ${fieldErrorClass("title")}`}
               />
             </div>
             <div>
@@ -660,7 +709,7 @@ export default function BookmarksPage() {
                 htmlFor="bm-category"
                 className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]"
               >
-                分类
+                {t("common.category")}
               </label>
               <input
                 id="bm-category"
@@ -668,7 +717,7 @@ export default function BookmarksPage() {
                 type="text"
                 value={category}
                 onChange={(e) => setCategory(e.target.value)}
-                placeholder="工作 / 服务器 / 常用"
+                placeholder={t("bookmarks.categoryPlaceholder")}
                 className="ios-input w-full rounded-2xl px-3.5 py-2.5 text-sm"
               />
             </div>
@@ -679,7 +728,7 @@ export default function BookmarksPage() {
               htmlFor="bm-url"
               className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]"
             >
-              网址 (URL) *
+              {t("bookmarks.urlLabel")}
             </label>
             <input
               id="bm-url"
@@ -687,9 +736,10 @@ export default function BookmarksPage() {
               type="text"
               inputMode="url"
               value={url}
+              onFocus={() => clearFieldError("url")}
               onChange={(e) => setUrl(e.target.value)}
-              placeholder="https://example.com 或 192.168.1.1:8080"
-              className="ios-input w-full rounded-2xl px-3.5 py-2.5 text-sm"
+              placeholder={t("bookmarks.urlPlaceholder")}
+              className={`ios-input w-full rounded-2xl px-3.5 py-2.5 text-sm ${fieldErrorClass("url")}`}
             />
           </div>
 
@@ -698,7 +748,7 @@ export default function BookmarksPage() {
               htmlFor="bm-username"
               className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]"
             >
-              登录用户名 / 邮箱
+              {t("bookmarks.usernameLabel")}
             </label>
             <input
               id="bm-username"
@@ -717,7 +767,7 @@ export default function BookmarksPage() {
                 htmlFor="bm-password"
                 className="text-xs font-medium text-[var(--ios-subtext)]"
               >
-                登录密码
+                {t("bookmarks.passwordLabel")}
               </label>
               <button
                 type="button"
@@ -727,7 +777,8 @@ export default function BookmarksPage() {
                 }}
                 className="inline-flex items-center gap-1 text-xs font-medium text-[var(--ios-tint)]"
               >
-                <Dices className="h-3.5 w-3.5" /> 随机生成强密码
+                <Dices className="h-3.5 w-3.5" />{" "}
+                {t("bookmarks.generateStrongPwd")}
               </button>
             </div>
             <div className="relative">
@@ -737,12 +788,16 @@ export default function BookmarksPage() {
                 type={showFormPwd ? "text" : "password"}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="输入登录密码"
+                placeholder={t("bookmarks.passwordPlaceholder")}
                 className="ios-input w-full rounded-2xl py-2.5 pl-3.5 pr-10 font-mono text-sm"
               />
               <button
                 type="button"
-                aria-label={showFormPwd ? "隐藏密码" : "显示密码"}
+                aria-label={
+                  showFormPwd
+                    ? t("bookmarks.hidePassword")
+                    : t("bookmarks.showPassword")
+                }
                 onClick={() => setShowFormPwd((s) => !s)}
                 className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--ios-subtext)]"
               >
@@ -762,15 +817,15 @@ export default function BookmarksPage() {
                 <ShieldCheck className="h-4 w-4 text-[#00B8B0]" />
                 <div>
                   <span className="block text-xs font-semibold">
-                    2FA 令牌（动态验证码）
+                    {t("bookmarks.totpSectionTitle")}
                   </span>
                   <span className="block text-[11px] text-[var(--ios-subtext)]">
-                    开启后可在该网站卡片直接生成并一键复制 2FA 验证码
+                    {t("bookmarks.totpSectionDesc")}
                   </span>
                 </div>
               </div>
               <IosSwitch
-                ariaLabel="启用 2FA 令牌"
+                ariaLabel={t("bookmarks.totpSwitchAria")}
                 checked={totpEnabled}
                 onChange={setTotpEnabled}
               />
@@ -785,20 +840,25 @@ export default function BookmarksPage() {
                     htmlFor="bm-totp-secret"
                     className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]"
                   >
-                    2FA 密钥（Base32 手动输入） *
+                    {t("bookmarks.totpSecretLabel")}
                   </label>
                   <div className="relative">
                     <input
                       id="bm-totp-secret"
                       type={showTotpSecret ? "text" : "password"}
                       value={totpSecret}
+                      onFocus={() => clearFieldError("totpSecret")}
                       onChange={(e) => setTotpSecret(e.target.value)}
-                      placeholder="输入 Base32 密钥或通过上方二维码导入"
-                      className="ios-input w-full rounded-2xl py-2.5 pl-3.5 pr-10 font-mono text-sm"
+                      placeholder={t("bookmarks.totpSecretPlaceholder")}
+                      className={`ios-input w-full rounded-2xl py-2.5 pl-3.5 pr-10 font-mono text-sm ${fieldErrorClass("totpSecret")}`}
                     />
                     <button
                       type="button"
-                      aria-label={showTotpSecret ? "隐藏 2FA 密钥" : "显示 2FA 密钥"}
+                      aria-label={
+                        showTotpSecret
+                          ? t("bookmarks.hideTotpSecret")
+                          : t("bookmarks.showTotpSecret")
+                      }
                       onClick={() => setShowTotpSecret((v) => !v)}
                       className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--ios-subtext)]"
                     >
@@ -814,7 +874,7 @@ export default function BookmarksPage() {
                 <div className="grid grid-cols-3 gap-2">
                   <div>
                     <label className="mb-1 block text-[11px] text-[var(--ios-subtext)]">
-                      算法
+                      {t("bookmarks.algo")}
                     </label>
                     <select
                       value={totpAlgorithm}
@@ -830,7 +890,7 @@ export default function BookmarksPage() {
                   </div>
                   <div>
                     <label className="mb-1 block text-[11px] text-[var(--ios-subtext)]">
-                      位数
+                      {t("bookmarks.digits")}
                     </label>
                     <select
                       value={totpDigits}
@@ -839,23 +899,28 @@ export default function BookmarksPage() {
                       }
                       className="ios-input w-full rounded-xl px-2.5 py-2 text-xs"
                     >
-                      <option value={6}>6 位</option>
-                      <option value={8}>8 位</option>
+                      <option value={6}>
+                        {t("bookmarks.digitsOption", { count: 6 })}
+                      </option>
+                      <option value={8}>
+                        {t("bookmarks.digitsOption", { count: 8 })}
+                      </option>
                     </select>
                   </div>
                   <div>
                     <label className="mb-1 block text-[11px] text-[var(--ios-subtext)]">
-                      周期(秒)
+                      {t("bookmarks.periodSec")}
                     </label>
                     <input
                       type="number"
                       min={10}
                       max={120}
                       value={totpPeriod}
+                      onFocus={() => clearFieldError("totpPeriod")}
                       onChange={(e) =>
                         setTotpPeriod(Number(e.target.value) || 30)
                       }
-                      className="ios-input w-full rounded-xl px-2.5 py-2 text-xs"
+                      className={`ios-input w-full rounded-xl px-2.5 py-2 text-xs ${fieldErrorClass("totpPeriod")}`}
                     />
                   </div>
                 </div>
@@ -868,7 +933,7 @@ export default function BookmarksPage() {
               htmlFor="bm-note"
               className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]"
             >
-              备注
+              {t("common.note")}
             </label>
             <textarea
               id="bm-note"
@@ -876,15 +941,15 @@ export default function BookmarksPage() {
               rows={2}
               value={note}
               onChange={(e) => setNote(e.target.value)}
-              placeholder="可选：二步验证说明、端口或用途备注"
+              placeholder={t("bookmarks.notePlaceholder")}
               className="ios-input w-full resize-none rounded-2xl px-3.5 py-2.5 text-sm"
             />
           </div>
 
           <div className="flex items-center justify-between rounded-2xl bg-zinc-500/8 px-4 py-3">
-            <span className="text-xs font-medium">置顶到首页常用区</span>
+            <span className="text-xs font-medium">{t("common.pinToHome")}</span>
             <IosSwitch
-              ariaLabel="置顶到首页常用区"
+              ariaLabel={t("common.pinToHome")}
               checked={isPinned}
               onChange={setIsPinned}
             />
@@ -903,14 +968,16 @@ export default function BookmarksPage() {
               onClick={() => setModalOpen(false)}
               className="flex-1 rounded-2xl bg-zinc-500/12 py-3 text-sm font-semibold"
             >
-              取消
+              {t("common.cancel")}
             </button>
             <button
               type="submit"
               disabled={saving}
               className="ios-btn-primary flex-1 rounded-2xl py-3 text-sm font-semibold"
             >
-              {saving ? "加密保存中..." : "加密保存"}
+              {saving
+                ? t("common.encryptingAndSaving")
+                : t("common.encryptAndSave")}
             </button>
           </div>
         </form>

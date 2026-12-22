@@ -68,6 +68,7 @@ interface VaultContextValue {
     label?: string;
     isDefault?: boolean;
     config: PushChannelConfigPatch;
+    verifiedToken?: string;
   }) => Promise<PublicPushChannel[]>;
   deletePushChannel: (params: {
     currentPassword: string;
@@ -646,6 +647,7 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
       label?: string;
       isDefault?: boolean;
       config: PushChannelConfigPatch;
+      verifiedToken?: string;
     }): Promise<PublicPushChannel[]> => {
       const dekProof = await computeCurrentDekProof(params.currentVaultKey);
       const res = await securePost<{
@@ -659,6 +661,7 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
         label: params.label,
         isDefault: params.isDefault,
         config: params.config,
+        verifiedToken: params.verifiedToken,
       });
       setUser((prev) =>
         prev

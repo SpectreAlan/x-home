@@ -10,6 +10,7 @@ import {
   encryptWithServerKey,
   hashDekProofForStorage,
   hashPasswordAsync,
+  sha256Hex,
   verifyPasswordAsync,
   verifyStoredDekProof,
 } from "@/lib/crypto/server-crypto";
@@ -19,6 +20,7 @@ import {
   PUSH_PROVIDER_META,
   createStoredPushChannel,
   getDefaultLabelForType,
+  getPushChannelFingerprint,
   mergeEditedChannelConfig,
   normalizeDefaultFlag,
   parseStoredPushChannels,
@@ -32,6 +34,7 @@ import {
   type StoredPushChannel,
 } from "@/lib/push";
 import { consumeRateLimit } from "@/lib/rate-limit";
+import { verifyPushChannelVerifiedToken } from "@/lib/session";
 import { normalizeUuid } from "@/lib/uuid";
 
 export const dynamic = "force-dynamic";
@@ -47,6 +50,8 @@ const schema = z.discriminatedUnion("action", [
     label: pushChannelLabelSchema,
     isDefault: z.boolean().optional(),
     config: pushChannelPatchConfigSchema,
+    /** 新建渠道时必须传入 `/api/auth/push-channel-otp` 校验通过后签发的一次性凭证 */
+    verifiedToken: z.string().min(20).max(2048).optional(),
   }),
   z.object({
     action: z.literal("delete-push-channel"),
@@ -140,6 +145,7 @@ async function commitPushChannelsAtomically(params: {
   nextVersion: number;
   newPushEnc: string;
   nextReminderChannelIds?: string[];
+  consumeNonce?: { key: string; expiresAtIso: string };
 }): Promise<boolean> {
   const {
     uid,
@@ -148,60 +154,118 @@ async function commitPushChannelsAtomically(params: {
     nextVersion,
     newPushEnc,
     nextReminderChannelIds,
+    consumeNonce,
   } = params;
   const reminderIdsJson =
     nextReminderChannelIds !== undefined
       ? JSON.stringify(nextReminderChannelIds)
       : null;
   const neonSql = getNeonSql();
-  const txRes = await neonSql.transaction((tx) => [
-    tx`SELECT pg_advisory_xact_lock(hashtext(${`user-sec:${uid}`}))`,
-    tx`
-      WITH locked_session AS (
-        SELECT id FROM sessions
-        WHERE id = ${sid}::uuid
-          AND user_id = ${uid}::uuid
-          AND revoked_at IS NULL
-          AND is_locked = false
-          AND credential_version = ${expectedVersion}::int
-          AND expires_at > now()
-        FOR UPDATE
-      ),
-      updated_user AS (
-        UPDATE users
-        SET pushdeer_key_enc = ${newPushEnc}::text,
-            reminder_push_channel_ids = COALESCE(${reminderIdsJson}::jsonb, reminder_push_channel_ids),
-            credential_version = ${nextVersion}::int
-        WHERE id = ${uid}::uuid
-          AND is_active = true
-          AND deleting_at IS NULL
-          AND credential_version = ${expectedVersion}::int
-          AND EXISTS (SELECT 1 FROM locked_session)
-        RETURNING id, credential_version
-      ),
-      sync_curr AS (
-        UPDATE sessions
-        SET credential_version = (SELECT credential_version FROM updated_user),
-            last_seen_at = now()
-        WHERE id IN (SELECT id FROM locked_session)
-          AND EXISTS (SELECT 1 FROM updated_user)
-      ),
-      revoke_others AS (
-        UPDATE sessions
-        SET revoked_at = now()
-        WHERE user_id = ${uid}::uuid
-          AND id != ${sid}::uuid
-          AND revoked_at IS NULL
-          AND EXISTS (SELECT 1 FROM updated_user)
-      ),
-      purge_otps AS (
-        DELETE FROM otp_challenges
-        WHERE user_id = ${uid}::uuid
-          AND EXISTS (SELECT 1 FROM updated_user)
-      )
-      SELECT id FROM updated_user
-    `,
-  ]);
+  const txRes = consumeNonce
+    ? await neonSql.transaction((tx) => [
+        tx`SELECT pg_advisory_xact_lock(hashtext(${`user-sec:${uid}`}))`,
+        tx`
+          WITH locked_session AS (
+            SELECT id FROM sessions
+            WHERE id = ${sid}::uuid
+              AND user_id = ${uid}::uuid
+              AND revoked_at IS NULL
+              AND is_locked = false
+              AND credential_version = ${expectedVersion}::int
+              AND expires_at > now()
+            FOR UPDATE
+          ),
+          consumed_nonce AS (
+            INSERT INTO used_nonces (nonce, expires_at)
+            SELECT ${consumeNonce.key}::text, ${consumeNonce.expiresAtIso}::timestamptz
+            WHERE EXISTS (SELECT 1 FROM locked_session)
+            ON CONFLICT (nonce) DO NOTHING
+            RETURNING nonce
+          ),
+          updated_user AS (
+            UPDATE users
+            SET pushdeer_key_enc = ${newPushEnc}::text,
+                reminder_push_channel_ids = COALESCE(${reminderIdsJson}::jsonb, reminder_push_channel_ids),
+                credential_version = ${nextVersion}::int
+            WHERE id = ${uid}::uuid
+              AND is_active = true
+              AND deleting_at IS NULL
+              AND credential_version = ${expectedVersion}::int
+              AND EXISTS (SELECT 1 FROM locked_session)
+              AND EXISTS (SELECT 1 FROM consumed_nonce)
+            RETURNING id, credential_version
+          ),
+          sync_curr AS (
+            UPDATE sessions
+            SET credential_version = (SELECT credential_version FROM updated_user),
+                last_seen_at = now()
+            WHERE id IN (SELECT id FROM locked_session)
+              AND EXISTS (SELECT 1 FROM updated_user)
+          ),
+          revoke_others AS (
+            UPDATE sessions
+            SET revoked_at = now()
+            WHERE user_id = ${uid}::uuid
+              AND id != ${sid}::uuid
+              AND revoked_at IS NULL
+              AND EXISTS (SELECT 1 FROM updated_user)
+          ),
+          purge_otps AS (
+            DELETE FROM otp_challenges
+            WHERE user_id = ${uid}::uuid
+              AND EXISTS (SELECT 1 FROM updated_user)
+          )
+          SELECT id FROM updated_user
+        `,
+      ])
+    : await neonSql.transaction((tx) => [
+        tx`SELECT pg_advisory_xact_lock(hashtext(${`user-sec:${uid}`}))`,
+        tx`
+          WITH locked_session AS (
+            SELECT id FROM sessions
+            WHERE id = ${sid}::uuid
+              AND user_id = ${uid}::uuid
+              AND revoked_at IS NULL
+              AND is_locked = false
+              AND credential_version = ${expectedVersion}::int
+              AND expires_at > now()
+            FOR UPDATE
+          ),
+          updated_user AS (
+            UPDATE users
+            SET pushdeer_key_enc = ${newPushEnc}::text,
+                reminder_push_channel_ids = COALESCE(${reminderIdsJson}::jsonb, reminder_push_channel_ids),
+                credential_version = ${nextVersion}::int
+            WHERE id = ${uid}::uuid
+              AND is_active = true
+              AND deleting_at IS NULL
+              AND credential_version = ${expectedVersion}::int
+              AND EXISTS (SELECT 1 FROM locked_session)
+            RETURNING id, credential_version
+          ),
+          sync_curr AS (
+            UPDATE sessions
+            SET credential_version = (SELECT credential_version FROM updated_user),
+                last_seen_at = now()
+            WHERE id IN (SELECT id FROM locked_session)
+              AND EXISTS (SELECT 1 FROM updated_user)
+          ),
+          revoke_others AS (
+            UPDATE sessions
+            SET revoked_at = now()
+            WHERE user_id = ${uid}::uuid
+              AND id != ${sid}::uuid
+              AND revoked_at IS NULL
+              AND EXISTS (SELECT 1 FROM updated_user)
+          ),
+          purge_otps AS (
+            DELETE FROM otp_challenges
+            WHERE user_id = ${uid}::uuid
+              AND EXISTS (SELECT 1 FROM updated_user)
+          )
+          SELECT id FROM updated_user
+        `,
+      ]);
 
   const updatedUser = txRes[1] as Array<{ id: string }>;
   return updatedUser.length > 0;
@@ -258,6 +322,7 @@ export const POST = withEncryptedApi(
       let targetChannel: StoredPushChannel;
       let shouldVerifyReachability = true;
       let isAddingNew = false;
+      let consumeNonce: { key: string; expiresAtIso: string } | undefined;
 
       if (input.channelId) {
         const idx = existingChannels.findIndex(
@@ -300,6 +365,8 @@ export const POST = withEncryptedApi(
         });
       } else {
         isAddingNew = true;
+        // 新建渠道已通过 `/api/auth/push-channel-otp` 实时推送 6 位验证码并完成核验，无需再发测试推送
+        shouldVerifyReachability = false;
         if (existingChannels.length >= MAX_PUSH_CHANNELS_PER_USER) {
           throw new ApiError(
             `每个账号最多绑定 ${MAX_PUSH_CHANNELS_PER_USER} 个推送渠道`,
@@ -313,6 +380,34 @@ export const POST = withEncryptedApi(
             400
           );
         }
+
+        const verifiedPayload = await verifyPushChannelVerifiedToken(
+          input.verifiedToken
+        );
+        if (!verifiedPayload) {
+          throw new ApiError(
+            "请先通过新推送渠道获取并校验 6 位验证码（校验凭证无效或已过期）",
+            400
+          );
+        }
+        const expectedFp = sha256Hex(getPushChannelFingerprint(fullCheck.data));
+        if (
+          verifiedPayload.uid !== uid ||
+          verifiedPayload.sid !== sid ||
+          verifiedPayload.fp !== expectedFp
+        ) {
+          throw new ApiError(
+            "推送渠道配置已变更或会话不匹配，请重新获取并校验验证码",
+            400
+          );
+        }
+        consumeNonce = {
+          key: `push-ch-verified:${verifiedPayload.jti}`,
+          expiresAtIso: new Date(
+            (verifiedPayload.exp + 60) * 1000
+          ).toISOString(),
+        };
+
         const setAsDefault =
           existingChannels.length === 0 || Boolean(input.isDefault);
         targetChannel = createStoredPushChannel({
@@ -335,16 +430,14 @@ export const POST = withEncryptedApi(
       if (shouldVerifyReachability) {
         const providerName = PUSH_PROVIDER_META[targetChannel.config.type].name;
         const verifyRes = await sendPushViaChannel(targetChannel, {
-          title: isAddingNew
-            ? `xHome 安全通知：已新增 ${providerName} 推送渠道`
-            : `xHome 安全通知：${providerName} 推送渠道已更新`,
-          body: `账号 ${user.username} 已${isAddingNew ? "新增" : "更新"}推送渠道「${targetChannel.label}」，可用于接收登录验证码与安全提醒。`,
-          markdownBody: `账号 **${user.username}** 已${isAddingNew ? "新增" : "更新"}推送渠道 **${targetChannel.label}**（${providerName}），可用于接收登录验证码与安全提醒。`,
+          title: `xHome 安全通知：${providerName} 推送渠道已更新`,
+          body: `账号 ${user.username} 已更新推送渠道「${targetChannel.label}」，可用于接收登录验证码与安全提醒。`,
+          markdownBody: `账号 **${user.username}** 已更新推送渠道 **${targetChannel.label}**（${providerName}），可用于接收登录验证码与安全提醒。`,
           priority: "high",
         });
         if (!verifyRes.ok) {
           throw new ApiError(
-            `新推送渠道验证失败：${verifyRes.error || "请检查配置是否有效"}`,
+            `推送渠道验证失败：${verifyRes.error || "请检查配置是否有效"}`,
             400
           );
         }
@@ -359,10 +452,16 @@ export const POST = withEncryptedApi(
         expectedVersion,
         nextVersion,
         newPushEnc,
+        consumeNonce,
       });
 
       if (!committed) {
-        throw new ApiError("安全状态已并发变更或当前会话已失效，请刷新后重试", 409);
+        throw new ApiError(
+          isAddingNew
+            ? "验证码凭证已被使用或会话状态已并发变更，请重新获取验证码后重试"
+            : "安全状态已并发变更或当前会话已失效，请刷新后重试",
+          409
+        );
       }
 
       // Notify previously existing channels (other than the newly verified one) about the security change

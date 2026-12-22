@@ -41,6 +41,23 @@ export interface RegisterOtpTokenPayload {
   exp: number; // Unix seconds
 }
 
+export interface PushChannelOtpTokenPayload {
+  jti: string; // Single-use OTP challenge UUID (consumed in used_nonces upon verify)
+  uid: string; // Authenticated user UUID
+  sid: string; // Authenticated session UUID
+  fp: string; // SHA-256 hex of target push channel fingerprint
+  ch: string; // Salted/HMAC OTP hash bound to jti
+  exp: number; // Unix seconds
+}
+
+export interface PushChannelVerifiedTokenPayload {
+  jti: string; // Single-use proof UUID (consumed in used_nonces when saving channel)
+  uid: string; // Authenticated user UUID
+  sid: string; // Authenticated session UUID
+  fp: string; // SHA-256 hex of verified push channel fingerprint
+  exp: number; // Unix seconds
+}
+
 const MIN_PROD_SESSION_SECRET_LEN = 32;
 
 function getSessionSecret(): string {
@@ -71,10 +88,13 @@ function fromBase64Url(str: string): Uint8Array {
 }
 
 /**
- * 使用按域隔离的 HMAC-SHA256 密钥签名与校验 Cookie：
+ * 使用按域隔离的 HMAC-SHA256 密钥签名与校验令牌：
  * - "xhome-session-v2"：主会话 Cookie（xhome_session，HttpOnly + SameSite=Lax + 生产强制 Secure）
- * - "xhome-trusted-device-v1"：受信任设备 Cookie（xhome_trusted_device，绑定 uid + credentialVersion，
- *   改密或轮换密钥后自动失效，且与主会话严格域隔离不可互换）
+ * - "xhome-trusted-device-v1"：受信任设备 Cookie（xhome_trusted_device，绑定 uid + credentialVersion）
+ * - "xhome-otp-channel-select-v1"：登录多渠道选择短期令牌
+ * - "xhome-register-otp-v1"：注册阶段推送验证码挑战令牌
+ * - "xhome-push-channel-otp-v1"：新建推送渠道验证码挑战令牌
+ * - "xhome-push-channel-verified-v1"：新建推送渠道验证码校验通过凭证
  */
 async function getHmacKey(domain = "xhome-session-v2"): Promise<CryptoKey> {
   return globalThis.crypto.subtle.importKey(
@@ -333,6 +353,137 @@ export async function verifyRegisterOtpToken(
       payload.fp.length !== 64 ||
       typeof payload.ch !== "string" ||
       !payload.ch ||
+      typeof payload.exp !== "number"
+    ) {
+      return null;
+    }
+    if (payload.exp < Math.floor(Date.now() / 1000)) return null;
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+export const PUSH_CHANNEL_OTP_TOKEN_MAX_AGE_SECONDS = 300; // 5 minutes
+
+export async function signPushChannelOtpToken(
+  payload: Omit<PushChannelOtpTokenPayload, "exp">,
+  maxAgeSeconds = PUSH_CHANNEL_OTP_TOKEN_MAX_AGE_SECONDS
+): Promise<string> {
+  const fullPayload: PushChannelOtpTokenPayload = {
+    jti: payload.jti,
+    uid: payload.uid,
+    sid: payload.sid,
+    fp: payload.fp,
+    ch: payload.ch,
+    exp: Math.floor(Date.now() / 1000) + maxAgeSeconds,
+  };
+  const body = toBase64Url(utf8ToBytes(JSON.stringify(fullPayload)));
+  const key = await getHmacKey("xhome-push-channel-otp-v1");
+  const sig = await globalThis.crypto.subtle.sign(
+    "HMAC",
+    key,
+    toArrayBuffer(utf8ToBytes(body))
+  );
+  return `${body}.${toBase64Url(new Uint8Array(sig))}`;
+}
+
+export async function verifyPushChannelOtpToken(
+  token: string | undefined | null
+): Promise<PushChannelOtpTokenPayload | null> {
+  if (!token) return null;
+  const parts = token.split(".");
+  if (parts.length !== 2) return null;
+  const [body, sigStr] = parts;
+
+  try {
+    const key = await getHmacKey("xhome-push-channel-otp-v1");
+    const valid = await globalThis.crypto.subtle.verify(
+      "HMAC",
+      key,
+      toArrayBuffer(fromBase64Url(sigStr)),
+      toArrayBuffer(utf8ToBytes(body))
+    );
+    if (!valid) return null;
+
+    const payload = JSON.parse(
+      bytesToUtf8(fromBase64Url(body))
+    ) as PushChannelOtpTokenPayload;
+    if (
+      typeof payload.jti !== "string" ||
+      !payload.jti ||
+      typeof payload.uid !== "string" ||
+      !payload.uid ||
+      typeof payload.sid !== "string" ||
+      !payload.sid ||
+      typeof payload.fp !== "string" ||
+      payload.fp.length !== 64 ||
+      typeof payload.ch !== "string" ||
+      !payload.ch ||
+      typeof payload.exp !== "number"
+    ) {
+      return null;
+    }
+    if (payload.exp < Math.floor(Date.now() / 1000)) return null;
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+export const PUSH_CHANNEL_VERIFIED_TOKEN_MAX_AGE_SECONDS = 300; // 5 minutes
+
+export async function signPushChannelVerifiedToken(
+  payload: Omit<PushChannelVerifiedTokenPayload, "exp">,
+  maxAgeSeconds = PUSH_CHANNEL_VERIFIED_TOKEN_MAX_AGE_SECONDS
+): Promise<string> {
+  const fullPayload: PushChannelVerifiedTokenPayload = {
+    jti: payload.jti,
+    uid: payload.uid,
+    sid: payload.sid,
+    fp: payload.fp,
+    exp: Math.floor(Date.now() / 1000) + maxAgeSeconds,
+  };
+  const body = toBase64Url(utf8ToBytes(JSON.stringify(fullPayload)));
+  const key = await getHmacKey("xhome-push-channel-verified-v1");
+  const sig = await globalThis.crypto.subtle.sign(
+    "HMAC",
+    key,
+    toArrayBuffer(utf8ToBytes(body))
+  );
+  return `${body}.${toBase64Url(new Uint8Array(sig))}`;
+}
+
+export async function verifyPushChannelVerifiedToken(
+  token: string | undefined | null
+): Promise<PushChannelVerifiedTokenPayload | null> {
+  if (!token) return null;
+  const parts = token.split(".");
+  if (parts.length !== 2) return null;
+  const [body, sigStr] = parts;
+
+  try {
+    const key = await getHmacKey("xhome-push-channel-verified-v1");
+    const valid = await globalThis.crypto.subtle.verify(
+      "HMAC",
+      key,
+      toArrayBuffer(fromBase64Url(sigStr)),
+      toArrayBuffer(utf8ToBytes(body))
+    );
+    if (!valid) return null;
+
+    const payload = JSON.parse(
+      bytesToUtf8(fromBase64Url(body))
+    ) as PushChannelVerifiedTokenPayload;
+    if (
+      typeof payload.jti !== "string" ||
+      !payload.jti ||
+      typeof payload.uid !== "string" ||
+      !payload.uid ||
+      typeof payload.sid !== "string" ||
+      !payload.sid ||
+      typeof payload.fp !== "string" ||
+      payload.fp.length !== 64 ||
       typeof payload.exp !== "number"
     ) {
       return null;

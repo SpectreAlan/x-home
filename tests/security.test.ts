@@ -123,10 +123,14 @@ import {
 } from "../src/lib/safe-url";
 import {
   signOtpSelectToken,
+  signPushChannelOtpToken,
+  signPushChannelVerifiedToken,
   signRegisterOtpToken,
   signSessionToken,
   signTrustedDeviceToken,
   verifyOtpSelectToken,
+  verifyPushChannelOtpToken,
+  verifyPushChannelVerifiedToken,
   verifyRegisterOtpToken,
   verifySessionToken,
   verifyTrustedDeviceToken,
@@ -2414,6 +2418,80 @@ async function testReminderPushAllVsSelectedChannelBroadcast() {
   );
 }
 
+async function testPushChannelOtpAndVerifiedTokenDomainSeparation() {
+  const jtiOtp = "33333333-4444-4555-8666-777777777777";
+  const jtiVer = "44444444-5555-4666-8777-888888888888";
+  const sid = "55555555-6666-4777-8888-999999999999";
+  const fp = sha256Hex("bark|https://api.day.app|BarkDeviceKeyNewChannel99");
+  const code = "639204";
+  const ch = hashOtpCode(code, jtiOtp);
+
+  const otpTok = await signPushChannelOtpToken({
+    jti: jtiOtp,
+    uid: USER_A,
+    sid,
+    fp,
+    ch,
+  });
+  const verTok = await signPushChannelVerifiedToken({
+    jti: jtiVer,
+    uid: USER_A,
+    sid,
+    fp,
+  });
+
+  // 1. Valid verification & OTP hash matching
+  const parsedOtp = await verifyPushChannelOtpToken(otpTok);
+  assert.ok(parsedOtp);
+  assert.equal(parsedOtp.jti, jtiOtp);
+  assert.equal(parsedOtp.uid, USER_A);
+  assert.equal(parsedOtp.sid, sid);
+  assert.equal(parsedOtp.fp, fp);
+  assert.ok(getCandidateOtpHashes(code, parsedOtp.jti).includes(parsedOtp.ch));
+  assert.ok(!getCandidateOtpHashes("111111", parsedOtp.jti).includes(parsedOtp.ch));
+
+  const parsedVer = await verifyPushChannelVerifiedToken(verTok);
+  assert.ok(parsedVer);
+  assert.equal(parsedVer.jti, jtiVer);
+  assert.equal(parsedVer.uid, USER_A);
+  assert.equal(parsedVer.sid, sid);
+  assert.equal(parsedVer.fp, fp);
+
+  // 2. Strict domain separation across ALL token families and between otpTok <-> verTok
+  assert.equal(await verifyPushChannelVerifiedToken(otpTok), null);
+  assert.equal(await verifyPushChannelOtpToken(verTok), null);
+  assert.equal(await verifySessionToken(otpTok), null);
+  assert.equal(await verifySessionToken(verTok), null);
+  assert.equal(await verifyTrustedDeviceToken(verTok), null);
+  assert.equal(await verifyOtpSelectToken(verTok), null);
+  assert.equal(await verifyRegisterOtpToken(otpTok), null);
+  assert.equal(await verifyRegisterOtpToken(verTok), null);
+
+  // 3. Tamper & expiry rejection
+  assert.equal(
+    await verifyPushChannelOtpToken(`${otpTok.slice(0, -2)}ZZ`),
+    null
+  );
+  assert.equal(
+    await verifyPushChannelVerifiedToken(`${verTok.slice(0, -2)}ZZ`),
+    null
+  );
+  const expiredOtp = await signPushChannelOtpToken(
+    { jti: jtiOtp, uid: USER_A, sid, fp, ch },
+    -5
+  );
+  const expiredVer = await signPushChannelVerifiedToken(
+    { jti: jtiVer, uid: USER_A, sid, fp },
+    -5
+  );
+  assert.equal(await verifyPushChannelOtpToken(expiredOtp), null);
+  assert.equal(await verifyPushChannelVerifiedToken(expiredVer), null);
+
+  console.log(
+    "[PASS] 30. New push channel OTP & verified proof tokens: session/fingerprint binding, domain separation, tamper & expiry checks"
+  );
+}
+
 async function main() {
   await testGitHubStoragePathValidation();
   await testProdAdminCredentialsGuard();
@@ -2444,7 +2522,8 @@ async function main() {
   await testStrictUsernameAndAccountPasswordValidation();
   await testRegisterOtpTokenSecurityAndDomainSeparation();
   await testReminderPushAllVsSelectedChannelBroadcast();
-  console.log("\nALL 29 SECURITY TEST SUITES PASSED!");
+  await testPushChannelOtpAndVerifiedTokenDomainSeparation();
+  console.log("\nALL 30 SECURITY TEST SUITES PASSED!");
 }
 
 main().catch((err) => {

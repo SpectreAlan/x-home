@@ -1,7 +1,6 @@
 "use client";
 
 import React, { useState } from "react";
-import { AnimatePresence, motion } from "framer-motion";
 import { Dices, Eye, EyeOff, KeyRound, ShieldCheck } from "lucide-react";
 import { useI18n } from "@/components/providers/I18nProvider";
 import { useToast } from "@/components/providers/ToastProvider";
@@ -178,37 +177,25 @@ export function CredentialsPanel() {
               role="tab"
               aria-selected={active}
               onClick={() => setSubTab(item.id)}
-              className={`relative flex items-center justify-center gap-1.5 rounded-xl py-2.5 text-xs font-semibold transition ${
+              className={`flex items-center justify-center gap-1.5 rounded-xl py-2.5 text-xs font-semibold transition-all ${
                 active
-                  ? "text-[var(--ios-text)]"
+                  ? "bg-[var(--ios-surface)] text-[var(--ios-text)] shadow-sm"
                   : "text-[var(--ios-subtext)] hover:text-[var(--ios-text)]"
               }`}
             >
-              {active && (
-                <motion.span
-                  layoutId="settings-cred-subtab"
-                  transition={{ type: "spring", stiffness: 450, damping: 34 }}
-                  className="absolute inset-0 rounded-xl bg-[var(--ios-surface)] shadow-sm"
-                />
-              )}
-              <Icon className="relative z-10 h-3.5 w-3.5" />
-              <span className="relative z-10 truncate">{item.label}</span>
+              <Icon className="h-3.5 w-3.5" />
+              <span className="truncate">{item.label}</span>
             </button>
           );
         })}
       </div>
 
-      <AnimatePresence mode="wait" initial={false}>
-        {subTab === "password" ? (
-          <motion.section
-            key="password"
-            role="tabpanel"
-            initial={{ opacity: 0, y: 6 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -6 }}
-            transition={{ duration: 0.15 }}
-            className="ios-card rounded-[22px] p-4 sm:p-5"
-          >
+      {subTab === "password" ? (
+        <section
+          key="password"
+          role="tabpanel"
+          className="ios-card ios-tab-panel-enter rounded-[22px] p-4 sm:p-5"
+        >
             <div className="mb-4 flex items-start gap-3">
               <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[9px] bg-[#5856D6] text-white shadow-xs">
                 <KeyRound className="h-4 w-4" />
@@ -302,17 +289,13 @@ export function CredentialsPanel() {
                 </button>
               </div>
             </form>
-          </motion.section>
-        ) : (
-          <motion.section
-            key="vault-key"
-            role="tabpanel"
-            initial={{ opacity: 0, y: 6 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -6 }}
-            transition={{ duration: 0.15 }}
-            className="ios-card rounded-[22px] p-4 sm:p-5"
-          >
+          </section>
+      ) : (
+        <section
+          key="vault-key"
+          role="tabpanel"
+          className="ios-card ios-tab-panel-enter rounded-[22px] p-4 sm:p-5"
+        >
             <div className="mb-4 flex items-start gap-3">
               <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[9px] bg-[#FF9500] text-white shadow-xs">
                 <ShieldCheck className="h-4 w-4" />
@@ -469,9 +452,8 @@ export function CredentialsPanel() {
                 </button>
               </div>
             </form>
-          </motion.section>
-        )}
-      </AnimatePresence>
+        </section>
+      )}
     </div>
   );
 }

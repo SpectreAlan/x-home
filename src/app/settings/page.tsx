@@ -1,7 +1,6 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { AnimatePresence, motion } from "framer-motion";
 import {
   BellRing,
   ChevronRight,
@@ -173,31 +172,18 @@ export default function SettingsPage() {
                     role="tab"
                     aria-selected={active}
                     onClick={() => selectTab(tab.id)}
-                    className={`relative flex flex-col items-center justify-center gap-1 rounded-[14px] px-1 py-2 text-[11px] font-semibold transition sm:flex-row sm:gap-1.5 sm:py-2.5 sm:text-xs ${
+                    className={`relative flex flex-col items-center justify-center gap-1 rounded-[14px] px-1 py-2 text-[11px] font-semibold transition-all sm:flex-row sm:gap-1.5 sm:py-2.5 sm:text-xs ${
                       active
-                        ? "text-[var(--ios-text)]"
+                        ? "bg-[var(--ios-surface)] text-[var(--ios-text)] shadow-sm"
                         : "text-[var(--ios-subtext)] hover:text-[var(--ios-text)]"
                     }`}
                   >
-                    {active && (
-                      <motion.span
-                        layoutId="settings-mobile-tab"
-                        transition={{
-                          type: "spring",
-                          stiffness: 460,
-                          damping: 34,
-                        }}
-                        className="absolute inset-0 rounded-[14px] bg-[var(--ios-surface)] shadow-sm"
-                      />
-                    )}
                     <Icon
-                      className={`relative z-10 h-3.5 w-3.5 shrink-0 ${
+                      className={`h-3.5 w-3.5 shrink-0 ${
                         active ? "text-[var(--ios-tint)]" : ""
                       }`}
                     />
-                    <span className="relative z-10 truncate">
-                      {tab.shortTitle}
-                    </span>
+                    <span className="truncate">{tab.shortTitle}</span>
                   </button>
                 );
               })}
@@ -299,21 +285,16 @@ export default function SettingsPage() {
 
           {/* Right Detail Panel */}
           <div className="min-w-0 space-y-5">
-            <AnimatePresence mode="wait" initial={false}>
-              <motion.div
-                key={activeTab}
-                role="tabpanel"
-                initial={{ opacity: 0, y: 6 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -6 }}
-                transition={{ duration: 0.16, ease: "easeOut" }}
-              >
-                {activeTab === "general" && <GeneralSettingsPanel />}
-                {activeTab === "security" && <SecurityLockPanel />}
-                {activeTab === "push" && <PushChannelsPanel />}
-                {activeTab === "credentials" && <CredentialsPanel />}
-              </motion.div>
-            </AnimatePresence>
+            <div
+              key={activeTab}
+              role="tabpanel"
+              className="ios-tab-panel-enter"
+            >
+              {activeTab === "general" && <GeneralSettingsPanel />}
+              {activeTab === "security" && <SecurityLockPanel />}
+              {activeTab === "push" && <PushChannelsPanel />}
+              {activeTab === "credentials" && <CredentialsPanel />}
+            </div>
 
             {/* Mobile & Tablet Session Actions Card */}
             <div className="lg:hidden">

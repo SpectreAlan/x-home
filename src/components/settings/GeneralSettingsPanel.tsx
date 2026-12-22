@@ -1,7 +1,6 @@
 "use client";
 
 import React, { useMemo, useState } from "react";
-import { motion } from "framer-motion";
 import {
   BellRing,
   Check,
@@ -232,20 +231,13 @@ export function GeneralSettingsPanel() {
                     type="button"
                     disabled={savingLocale}
                     onClick={() => void handleSelectLocale(opt.code)}
-                    className={`relative flex items-center justify-center gap-1.5 rounded-xl py-2.5 text-xs font-semibold transition disabled:opacity-60 ${
+                    className={`flex items-center justify-center gap-1.5 rounded-xl py-2.5 text-xs font-semibold transition-all disabled:opacity-60 ${
                       active
-                        ? "text-[var(--ios-text)]"
+                        ? "bg-[var(--ios-surface)] text-[var(--ios-text)] shadow-sm"
                         : "text-[var(--ios-subtext)] hover:text-[var(--ios-text)]"
                     }`}
                   >
-                    {active && (
-                      <motion.span
-                        layoutId="settings-lang-pill"
-                        transition={{ type: "spring", stiffness: 460, damping: 34 }}
-                        className="absolute inset-0 rounded-xl bg-[var(--ios-surface)] shadow-sm"
-                      />
-                    )}
-                    <span className="relative z-10">{opt.label}</span>
+                    <span>{opt.label}</span>
                   </button>
                 );
               })}
@@ -283,21 +275,14 @@ export function GeneralSettingsPanel() {
                     key={opt.mode}
                     type="button"
                     onClick={() => setTheme(opt.mode)}
-                    className={`relative flex items-center justify-center gap-1.5 rounded-xl py-2.5 text-xs font-semibold transition ${
+                    className={`flex items-center justify-center gap-1.5 rounded-xl py-2.5 text-xs font-semibold transition-all ${
                       active
-                        ? "text-[var(--ios-text)]"
+                        ? "bg-[var(--ios-surface)] text-[var(--ios-text)] shadow-sm"
                         : "text-[var(--ios-subtext)] hover:text-[var(--ios-text)]"
                     }`}
                   >
-                    {active && (
-                      <motion.span
-                        layoutId="settings-theme-pill"
-                        transition={{ type: "spring", stiffness: 460, damping: 34 }}
-                        className="absolute inset-0 rounded-xl bg-[var(--ios-surface)] shadow-sm"
-                      />
-                    )}
-                    <Icon className="relative z-10 h-3.5 w-3.5" />
-                    <span className="relative z-10">{opt.label}</span>
+                    <Icon className="h-3.5 w-3.5" />
+                    <span>{opt.label}</span>
                   </button>
                 );
               })}
@@ -398,24 +383,13 @@ export function GeneralSettingsPanel() {
                         type="button"
                         disabled={savingReminderPrefs}
                         onClick={() => void handleSelectReminderPushMode(opt.mode)}
-                        className={`relative flex items-center justify-center rounded-xl py-2 text-xs font-semibold transition disabled:opacity-60 ${
+                        className={`flex items-center justify-center rounded-xl py-2 text-xs font-semibold transition-all disabled:opacity-60 ${
                           active
-                            ? "text-[var(--ios-text)]"
+                            ? "bg-[var(--ios-surface)] text-[var(--ios-text)] shadow-sm"
                             : "text-[var(--ios-subtext)] hover:text-[var(--ios-text)]"
                         }`}
                       >
-                        {active && (
-                          <motion.span
-                            layoutId="settings-rem-push-mode"
-                            transition={{
-                              type: "spring",
-                              stiffness: 460,
-                              damping: 34,
-                            }}
-                            className="absolute inset-0 rounded-xl bg-[var(--ios-surface)] shadow-sm"
-                          />
-                        )}
-                        <span className="relative z-10">{opt.label}</span>
+                        <span>{opt.label}</span>
                       </button>
                     );
                   })}

@@ -36,6 +36,8 @@ export const POST = withEncryptedApi(
       user: {
         id: user.id,
         username: user.username,
+        email: user.email ?? null,
+        usernameChangedAt: user.usernameChangedAt?.toISOString() ?? null,
         role: user.role,
         vaultSalt: user.vaultSalt,
         dekWrappedUser: user.dekWrappedUser,

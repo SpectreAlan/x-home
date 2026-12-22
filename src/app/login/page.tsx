@@ -401,6 +401,7 @@ export default function LoginPage() {
                     name="username"
                     type="text"
                     autoComplete="username"
+                    maxLength={120}
                     value={username}
                     onFocus={() => clearFieldError("username")}
                     onChange={(e) => setUsername(e.target.value)}

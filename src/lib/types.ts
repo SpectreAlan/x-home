@@ -164,6 +164,8 @@ export type ReminderPushMode = "all" | "selected";
 export interface UserProfile {
   id: string;
   username: string;
+  email: string | null;
+  usernameChangedAt: string | null;
   role: "admin" | "user";
   vaultSalt: string;
   dekWrappedUser: string;
@@ -185,15 +187,18 @@ export interface UserProfile {
 export interface AdminUserSummary {
   id: string;
   username: string;
+  email: string | null;
   role: "admin" | "user";
   isActive: boolean;
+  isDeleting?: boolean;
   noteCount: number;
   bookmarkCount: number;
   totpCount: number;
   reminderCount: number;
   fileCount: number;
   totalFileSize: number;
-  maxQuotaBytes: number;
+  /** null 表示管理员账号配额无限制 */
+  maxQuotaBytes: number | null;
   createdAt: string;
   lastLoginAt: string | null;
 }

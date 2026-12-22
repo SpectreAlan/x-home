@@ -4,7 +4,7 @@
   <a href="./README.md">简体中文</a> | <strong>English</strong>
 </p>
 
-A serverless, zero-cost, **strict zero-knowledge** end-to-end encrypted personal workspace built with **Next.js 15 (App Router)**, **Neon Postgres (Vercel Free Tier)**, **Cloudflare R2 Object Storage (10 GB Free + Zero Egress)**, **Pluggable Multi-Channel Push 2FA (PushDeer / Bark / ntfy / Telegram Bot)**, and **Vercel BotID**.
+A serverless, zero-cost, **strict zero-knowledge** end-to-end encrypted personal workspace built with **Next.js 15 (App Router)**, **Neon Postgres (Vercel Free Tier)**, **Cloudflare R2 Object Storage (10 GB Free + Zero Egress)**, **Pluggable Multi-Channel Push 2FA (PushDeer / Bark / ntfy / Telegram Bot / Email via Resend)**, and **Vercel BotID**.
 
 ---
 
@@ -16,8 +16,8 @@ A serverless, zero-cost, **strict zero-knowledge** end-to-end encrypted personal
 - **Standalone 2FA Authenticator (`/totp`)**: Pure browser-side RFC 6238 TOTP generator via Web Crypto (SHA1 / SHA256 / SHA512, 6/8 digits, custom periods); supports manual entry, `otpauth://` URI paste, and offline QR code image/screenshot decoding via Canvas + `jsQR` (images never leave your browser).
 - **Reminders (`/reminders`)**: Supports one-time / daily / weekly / monthly / yearly (Gregorian & **Chinese Lunar calendar**) / custom day intervals, custom advance alerts (minutes/hours/days), in-app iOS banners + Web Audio chime + browser notifications + offline Cron multi-channel push delivery (default channel first with automatic fallback, atomic CAS deduplication prevents duplicate pushes across open tabs and Cron).
 - **Encrypted File Backup (`/files`)**: Auto-generates an unbiased 12-character random alphanumeric password in the browser, packages files into WinZip **AES-256 encrypted ZIPs** (internal entry name obfuscated as `payload.dat`), and uploads in 2.2 MB chunks over encrypted API transport to Cloudflare R2; supports one-click in-browser decryption & download and TTL auto-destruction with immediate space reclamation.
-- **Security & Settings (`/settings`)**: **Chinese / English i18n (switchable on Login & Register, persisted per user in PostgreSQL `users.locale`, automatically applied after login across devices)**, server-synchronized inactivity auto-lock (1–1440 min; resets on activity and keeps wall-clock timing in background tabs), floating one-click manual lock, theme switcher, password change, **pluggable multi-channel push management (add/edit/delete/set default for PushDeer, Bark, ntfy, Telegram Bot; free channel selection at login)**, and online personal Vault Key rotation.
-- **Strict Zero-Knowledge Admin Console (`/admin`)**: Retains **only** registration channel toggle, user enable/disable, cascade account deletion (purges DB rows & Cloudflare R2 chunks), and per-user record count & `200 MB` storage quota statistics — **zero admin key escrow or cross-user decryption backdoors**.
+- **Security & Settings (`/settings`)**: **Chinese / English i18n (switchable on Login & Register, persisted per user in PostgreSQL `users.locale`, automatically applied after login across devices)**, server-synchronized inactivity auto-lock (1–1440 min; resets on activity and keeps wall-clock timing in background tabs), floating one-click manual lock, theme switcher, **username change (30-day cooldown)**, password change, **pluggable multi-channel push management (PushDeer, Bark, ntfy, Telegram Bot, and Email via Resend; supports email registration & email sign-in)**, and online personal Vault Key rotation.
+- **Strict Zero-Knowledge Admin Console (`/admin`)**: Retains **only** registration channel toggle, **configurable regular-user storage quota (default `100 MB`; unlimited for admins)**, user enable/disable, cascade account deletion (purges DB rows & Cloudflare R2 chunks), and per-user record count & storage quota statistics — **zero admin key escrow or cross-user decryption backdoors**.
 
 ---
 

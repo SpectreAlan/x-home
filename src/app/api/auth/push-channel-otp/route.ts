@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { eq } from "drizzle-orm";
+import { and, eq, ne } from "drizzle-orm";
 import { z } from "zod";
 import { getDb, getNeonSql } from "@/db";
 import { users } from "@/db/schema";
@@ -124,6 +124,31 @@ export const POST = withEncryptedApi(
           : `每个账号最多绑定 ${MAX_PUSH_CHANNELS_PER_USER} 个推送渠道`,
         400
       );
+    }
+
+    if (parsed.data.config.type === "email") {
+      if (existingChannels.some((c) => c.config.type === "email")) {
+        throw new ApiError(
+          isEn
+            ? "Each account can link at most 1 email push channel. Edit the existing email channel instead."
+            : "每个账号仅支持绑定 1 个邮箱推送渠道，如需更换请直接编辑现有邮箱渠道",
+          400
+        );
+      }
+      const targetEmail = parsed.data.config.email.trim().toLowerCase();
+      const conflict = await db
+        .select({ id: users.id })
+        .from(users)
+        .where(and(eq(users.email, targetEmail), ne(users.id, uid)))
+        .limit(1);
+      if (conflict.length > 0) {
+        throw new ApiError(
+          isEn
+            ? "This email address is already linked to another account"
+            : "该邮箱已被其他账号绑定",
+          409
+        );
+      }
     }
 
     const fp = sha256Hex(getPushChannelFingerprint(parsed.data.config));

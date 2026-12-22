@@ -117,7 +117,8 @@ export function PushChannelsPanel() {
       prev.ntfyClearAccessToken !== next.ntfyClearAccessToken ||
       prev.telegramBotToken !== next.telegramBotToken ||
       prev.telegramChatId !== next.telegramChatId ||
-      prev.telegramApiBaseUrl !== next.telegramApiBaseUrl
+      prev.telegramApiBaseUrl !== next.telegramApiBaseUrl ||
+      prev.emailAddress !== next.emailAddress
     );
   };
 

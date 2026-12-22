@@ -5,6 +5,7 @@ import {
 } from "./ssrf";
 import type {
   BarkConfig,
+  EmailConfig,
   NtfyConfig,
   PushChannelConfig,
   PushChannelType,
@@ -18,12 +19,19 @@ const DEFAULT_PUSHDEER_ENDPOINT = "https://api2.pushdeer.com/message/push";
 const DEFAULT_BARK_SERVER = "https://api.day.app";
 const DEFAULT_NTFY_SERVER = "https://ntfy.sh";
 const DEFAULT_TELEGRAM_API_BASE = "https://api.telegram.org";
+const DEFAULT_RESEND_API_URL = "https://api.resend.com/emails";
 const PUSH_TIMEOUT_MS = 8_000;
 
 export interface PushSendOptions {
   fetchImpl?: typeof fetch;
   /** 仅用于测试或环境变量覆盖默认 PushDeer 端点 */
   endpointOverride?: string;
+  /** 仅用于测试注入 Resend 凭据 */
+  resendConfigOverride?: {
+    apiKey: string;
+    from: string;
+    apiUrl?: string;
+  };
   /** 单测注入 mock fetch 时可跳过真实 DNS 解析，仍执行协议与内网 IP 静态校验 */
   skipDnsLookup?: boolean;
 }
@@ -440,6 +448,132 @@ const telegramAdapter: PushProviderAdapter<TelegramConfig> = {
 };
 
 /**
+ * 5. Email 适配器（Resend HTTP API）
+ * 使用零依赖原生 fetch 调用 `https://api.resend.com/emails`，
+ * 严格校验 HTTP 2xx 且返回 JSON 包含有效邮件 `id`。
+ */
+function buildEmailHtml(message: PushMessage): string {
+  const safeTitle = escapeHtml(message.title);
+  const plainLines = getPlainBody(message)
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+  const otpBlock = message.otpCode
+    ? `<div style="margin:20px 0;padding:18px 20px;border-radius:16px;background:#F2F2F7;text-align:center;">
+         <div style="font-size:11px;font-weight:600;letter-spacing:0.08em;text-transform:uppercase;color:#6E6E73;margin-bottom:6px;">Verification Code</div>
+         <div style="font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:32px;font-weight:700;letter-spacing:0.28em;color:#007AFF;">${escapeHtml(message.otpCode)}</div>
+       </div>`
+    : "";
+
+  const bodyHtml = plainLines
+    .map(
+      (line) =>
+        `<p style="margin:0 0 8px;font-size:14px;line-height:1.65;color:#1C1C1E;">${escapeHtml(line)}</p>`
+    )
+    .join("");
+
+  return `<!doctype html>
+<html>
+<body style="margin:0;padding:24px 12px;background:#F5F5F7;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','Segoe UI',Roboto,sans-serif;">
+  <div style="max-width:520px;margin:0 auto;background:#FFFFFF;border-radius:20px;padding:28px 24px;border:1px solid #E5E5EA;box-shadow:0 6px 24px rgba(0,0,0,0.04);">
+    <div style="font-size:12px;font-weight:700;color:#007AFF;letter-spacing:0.04em;margin-bottom:8px;">xHome Vault</div>
+    <h1 style="margin:0 0 14px;font-size:18px;line-height:1.4;color:#1C1C1E;">${safeTitle}</h1>
+    ${otpBlock}
+    <div>${bodyHtml}</div>
+    <div style="margin-top:20px;padding-top:14px;border-top:1px solid #F2F2F7;font-size:11px;color:#8E8E93;">
+      xHome Zero-Knowledge Encrypted Workspace
+    </div>
+  </div>
+</body>
+</html>`;
+}
+
+const emailAdapter: PushProviderAdapter<EmailConfig> = {
+  type: "email",
+  displayName: "Email",
+  async send(config, message, opts) {
+    const recipient = config.email.trim().toLowerCase();
+    if (!recipient || !recipient.includes("@")) {
+      return { ok: false, error: "收件邮箱地址无效" };
+    }
+
+    const apiKey = (
+      opts?.resendConfigOverride?.apiKey ??
+      process.env.RESEND_API_KEY ??
+      ""
+    ).trim();
+    const from = (
+      opts?.resendConfigOverride?.from ??
+      process.env.RESEND_FROM_EMAIL ??
+      ""
+    ).trim();
+    const apiUrl = (
+      opts?.resendConfigOverride?.apiUrl ??
+      process.env.RESEND_API_URL ??
+      DEFAULT_RESEND_API_URL
+    ).trim();
+
+    if (!apiKey || !from) {
+      return {
+        ok: false,
+        error: "服务端尚未配置 Resend 邮件环境变量（RESEND_API_KEY / RESEND_FROM_EMAIL）",
+      };
+    }
+
+    const fetchImpl = opts?.fetchImpl ?? fetch;
+    try {
+      const response = await fetchImpl(apiUrl, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json; charset=utf-8",
+        },
+        body: JSON.stringify({
+          from,
+          to: [recipient],
+          subject: message.title,
+          text: getPlainBody(message),
+          html: buildEmailHtml(message),
+        }),
+        cache: "no-store",
+        redirect: "error",
+        signal: AbortSignal.timeout(PUSH_TIMEOUT_MS),
+      });
+
+      const data = (await response.json().catch(() => null)) as {
+        id?: unknown;
+        message?: unknown;
+        name?: unknown;
+      } | null;
+
+      const apiMsg =
+        data && typeof data === "object" && typeof data.message === "string"
+          ? data.message.slice(0, 140)
+          : undefined;
+
+      if (!response.ok) {
+        return {
+          ok: false,
+          error: apiMsg || `Resend 邮件发送失败 (HTTP ${response.status})`,
+        };
+      }
+
+      if (!data || typeof data !== "object" || typeof data.id !== "string" || !data.id) {
+        return {
+          ok: false,
+          error: apiMsg || "Resend 响应异常，未能确认邮件已投递",
+        };
+      }
+
+      return { ok: true };
+    } catch (err) {
+      return handleNetworkError("Email (Resend)", err);
+    }
+  },
+};
+
+/**
  * 可插拔推送渠道注册表：新增渠道仅需实现 PushProviderAdapter 并注册到此处
  */
 export const PUSH_ADAPTER_REGISTRY: Record<
@@ -450,4 +584,5 @@ export const PUSH_ADAPTER_REGISTRY: Record<
   bark: barkAdapter,
   ntfy: ntfyAdapter,
   telegram: telegramAdapter,
+  email: emailAdapter,
 };

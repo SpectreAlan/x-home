@@ -8,11 +8,13 @@ import {
   ChevronUp,
   Dices,
   Globe,
+  Mail,
   Radio,
   Send,
   Smartphone,
 } from "lucide-react";
 import { useI18n } from "@/components/providers/I18nProvider";
+import { normalizeEmail, validateEmail } from "@/lib/auth-validation";
 import { copyTextToClipboard } from "@/lib/clipboard";
 import { translate, type Locale, type TranslationKey } from "@/lib/i18n";
 import {
@@ -44,6 +46,8 @@ export interface PushChannelDraft {
   telegramBotToken: string;
   telegramChatId: string;
   telegramApiBaseUrl: string;
+  // Email (Resend)
+  emailAddress: string;
 }
 
 export function createEmptyPushDraft(
@@ -63,6 +67,7 @@ export function createEmptyPushDraft(
     telegramBotToken: "",
     telegramChatId: "",
     telegramApiBaseUrl: "",
+    emailAddress: "",
   };
 }
 
@@ -117,6 +122,13 @@ export function buildPushConfigPatch(
         chatId: draft.telegramChatId.trim() || undefined,
         apiBaseUrl: draft.telegramApiBaseUrl.trim(),
       };
+    case "email":
+      return {
+        type: "email",
+        email: draft.emailAddress.trim()
+          ? normalizeEmail(draft.emailAddress)
+          : undefined,
+      };
   }
 }
 
@@ -129,7 +141,8 @@ export type PushFieldKey =
   | "ntfyServerUrl"
   | "telegramBotToken"
   | "telegramChatId"
-  | "telegramApiBaseUrl";
+  | "telegramApiBaseUrl"
+  | "emailAddress";
 
 /**
  * 构建完整配置（用于注册 / 新增渠道 / 更换类型时强校验）
@@ -262,6 +275,23 @@ export function buildStrictPushConfig(
         },
       };
     }
+    case "email": {
+      const check = validateEmail(draft.emailAddress, locale);
+      if (!check.ok) {
+        return {
+          ok: false,
+          error: check.error,
+          field: "emailAddress",
+        };
+      }
+      return {
+        ok: true,
+        config: {
+          type: "email",
+          email: normalizeEmail(draft.emailAddress),
+        },
+      };
+    }
   }
 }
 
@@ -281,6 +311,8 @@ export function PushProviderIcon({
       return <Radio className={className} />;
     case "telegram":
       return <Send className={className} />;
+    case "email":
+      return <Mail className={className} />;
   }
 }
 
@@ -289,6 +321,7 @@ const BADGE_KEYS: Record<PushChannelType, TranslationKey> = {
   bark: "push.badge.bark",
   ntfy: "push.badge.ntfy",
   telegram: "push.badge.telegram",
+  email: "push.badge.email",
 };
 
 const HINT_KEYS: Record<PushChannelType, TranslationKey> = {
@@ -296,6 +329,7 @@ const HINT_KEYS: Record<PushChannelType, TranslationKey> = {
   bark: "push.hint.bark",
   ntfy: "push.hint.ntfy",
   telegram: "push.hint.telegram",
+  email: "push.hint.email",
 };
 
 interface PushChannelFieldsProps {
@@ -376,15 +410,20 @@ export function PushChannelFields({
           {t("push.selectProviderLabel")}
         </span>
         <div className="grid grid-cols-2 gap-2">
-          {PUSH_CHANNEL_TYPES.map((typeKey) => {
+          {PUSH_CHANNEL_TYPES.map((typeKey, idx) => {
             const p = PUSH_PROVIDER_META[typeKey];
             const active = draft.type === typeKey;
+            const spanFull =
+              PUSH_CHANNEL_TYPES.length % 2 === 1 &&
+              idx === PUSH_CHANNEL_TYPES.length - 1;
             return (
               <button
                 key={typeKey}
                 type="button"
                 onClick={() => update({ type: typeKey })}
                 className={`flex items-center gap-2.5 rounded-2xl border px-3 py-2.5 text-left transition ${
+                  spanFull ? "col-span-2" : ""
+                } ${
                   active
                     ? "border-[var(--ios-tint)] bg-[var(--ios-tint)]/10 shadow-xs"
                     : "border-[var(--ios-border)] bg-zinc-500/[0.04] hover:bg-zinc-500/[0.09]"
@@ -602,7 +641,32 @@ export function PushChannelFields({
         </div>
       )}
 
+      {draft.type === "email" && (
+        <div>
+          <label className="mb-1 block text-xs font-medium text-[var(--ios-subtext)]">
+            {t("push.emailLabel")}{" "}
+            {!isEditingSameType && <span className="text-[#FF3B30]">*</span>}
+          </label>
+          <input
+            type="email"
+            autoComplete="email"
+            value={draft.emailAddress}
+            onFocus={() => onClearInvalidField?.("emailAddress")}
+            onChange={(e) => update({ emailAddress: e.target.value })}
+            placeholder={
+              isEditingSameType
+                ? t("push.emailPlaceholderEdit")
+                : t("push.emailPlaceholderNew")
+            }
+            className={`ios-input w-full rounded-2xl px-3.5 text-sm ${
+              compact ? "py-2.5" : "py-3"
+            } ${errCls("emailAddress")}`}
+          />
+        </div>
+      )}
+
       {/* Collapsible Advanced Options (Custom HTTPS Server / ntfy Access Token) */}
+      {draft.type !== "email" && (
       <div>
         <button
           type="button"
@@ -726,6 +790,7 @@ export function PushChannelFields({
           </div>
         )}
       </div>
+      )}
 
       {/* Optional inline Test Push button */}
       {onTestPush && (

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { EMAIL_MAX_LENGTH, EMAIL_REGEX, normalizeEmail } from "../auth-validation";
 import {
   MAX_PUSH_CHANNELS_PER_USER,
   PUSH_PROVIDER_META,
@@ -78,11 +79,22 @@ export const telegramConfigSchema = z.object({
   apiBaseUrl: optionalHttpsUrlSchema,
 });
 
+export const emailConfigSchema = z.object({
+  type: z.literal("email"),
+  email: z
+    .string()
+    .trim()
+    .max(EMAIL_MAX_LENGTH, "邮箱地址过长")
+    .transform((v) => normalizeEmail(v))
+    .refine((v) => EMAIL_REGEX.test(v), "请输入有效的邮箱地址"),
+});
+
 export const pushChannelConfigSchema = z.discriminatedUnion("type", [
   pushDeerConfigSchema,
   barkConfigSchema,
   ntfyConfigSchema,
   telegramConfigSchema,
+  emailConfigSchema,
 ]);
 
 export const pushChannelPatchConfigSchema = z.discriminatedUnion("type", [
@@ -108,6 +120,10 @@ export const pushChannelPatchConfigSchema = z.discriminatedUnion("type", [
     botToken: z.string().trim().max(120).optional(),
     chatId: z.string().trim().max(32).optional(),
     apiBaseUrl: z.string().trim().max(256).optional(),
+  }),
+  z.object({
+    type: z.literal("email"),
+    email: z.string().trim().max(EMAIL_MAX_LENGTH).optional(),
   }),
 ]);
 
@@ -135,6 +151,18 @@ function extractSafeHost(url?: string, fallbackHost?: string): string {
   }
 }
 
+function maskEmailAddress(raw: string): string {
+  const email = normalizeEmail(raw);
+  const atIdx = email.indexOf("@");
+  if (atIdx <= 0) return "****";
+  const local = email.slice(0, atIdx);
+  const domain = email.slice(atIdx + 1);
+  if (local.length <= 2) {
+    return `${local[0] || "*"}***@${domain}`;
+  }
+  return `${local.slice(0, 2)}***${local.slice(-1)}@${domain}`;
+}
+
 export function maskPushChannelHint(config: PushChannelConfig): string {
   switch (config.type) {
     case "pushdeer": {
@@ -159,6 +187,9 @@ export function maskPushChannelHint(config: PushChannelConfig): string {
       }
       return `Chat ${maskedChat}`;
     }
+    case "email": {
+      return maskEmailAddress(config.email);
+    }
   }
 }
 
@@ -172,7 +203,18 @@ export function getPushChannelFingerprint(config: PushChannelConfig): string {
       return `ntfy:${(config.serverUrl || "https://ntfy.sh").toLowerCase()}:${config.topic.trim()}`;
     case "telegram":
       return `telegram:${(config.apiBaseUrl || "https://api.telegram.org").toLowerCase()}:${config.botToken.trim()}:${config.chatId.trim()}`;
+    case "email":
+      return `email:${normalizeEmail(config.email)}`;
   }
+}
+
+export function extractPrimaryEmailFromChannels(
+  channels: StoredPushChannel[]
+): string | null {
+  const ordered = sortPushChannelsDefaultFirst(channels);
+  const found = ordered.find((c) => c.config.type === "email");
+  if (!found || found.config.type !== "email") return null;
+  return normalizeEmail(found.config.email);
 }
 
 export function getDefaultLabelForType(type: PushChannelType): string {
@@ -422,6 +464,17 @@ export function mergeEditedChannelConfig(
         botToken: nextBotToken,
         chatId: nextChatId,
         apiBaseUrl: nextBase,
+      };
+      break;
+    }
+    case "email": {
+      const p = patch as Extract<PushChannelConfigPatch, { type: "email" }>;
+      const nextEmail = p.email?.trim()
+        ? normalizeEmail(p.email)
+        : existing.email;
+      mergedCandidate = {
+        type: "email",
+        email: nextEmail,
       };
       break;
     }

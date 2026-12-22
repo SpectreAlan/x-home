@@ -24,6 +24,10 @@ let initializedPromise: Promise<void> | null = null;
 let warnedResidualInitSecrets = false;
 
 export const CONFIG_KEY_REG_ENABLED = "registration_enabled";
+export const CONFIG_KEY_USER_QUOTA_MB = "user_storage_quota_mb";
+export const DEFAULT_USER_STORAGE_QUOTA_MB = 100;
+export const MIN_USER_STORAGE_QUOTA_MB = 1;
+export const MAX_USER_STORAGE_QUOTA_MB = 10240; // 10 GB
 const BOOTSTRAP_XACT_LOCK_ID = 784512349;
 
 const FORBIDDEN_PLACEHOLDERS = new Set([
@@ -195,6 +199,11 @@ async function runBootstrap(): Promise<void> {
       ON CONFLICT (key) DO NOTHING
     `,
     tx`
+      INSERT INTO system_config (key, value, updated_at)
+      VALUES (${CONFIG_KEY_USER_QUOTA_MB}, ${String(DEFAULT_USER_STORAGE_QUOTA_MB)}, now())
+      ON CONFLICT (key) DO NOTHING
+    `,
+    tx`
       INSERT INTO users (
         username, role, password_hash, vault_salt,
         dek_wrapped_user,
@@ -222,4 +231,36 @@ export async function getSystemPublicConfig(): Promise<{
   return {
     registrationEnabled: rows[0]?.value !== "false",
   };
+}
+
+export function parseUserStorageQuotaMb(raw: string | null | undefined): number {
+  const trimmed = String(raw ?? "").trim();
+  if (!/^\d+$/.test(trimmed)) {
+    return DEFAULT_USER_STORAGE_QUOTA_MB;
+  }
+  const n = Number.parseInt(trimmed, 10);
+  if (
+    !Number.isSafeInteger(n) ||
+    n < MIN_USER_STORAGE_QUOTA_MB ||
+    n > MAX_USER_STORAGE_QUOTA_MB
+  ) {
+    return DEFAULT_USER_STORAGE_QUOTA_MB;
+  }
+  return n;
+}
+
+export async function getUserStorageQuotaMb(): Promise<number> {
+  await ensureSystemBootstrapped();
+  const db = getDb();
+  const rows = await db
+    .select()
+    .from(systemConfig)
+    .where(eq(systemConfig.key, CONFIG_KEY_USER_QUOTA_MB))
+    .limit(1);
+  return parseUserStorageQuotaMb(rows[0]?.value);
+}
+
+export async function getUserStorageQuotaBytes(): Promise<number> {
+  const mb = await getUserStorageQuotaMb();
+  return mb * 1024 * 1024;
 }

@@ -62,6 +62,8 @@ async function setupIsolatedSchema(sql: SqlClient, schemaName: string) {
     CREATE TABLE "${schemaName}".users (
       id uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
       username text UNIQUE NOT NULL,
+      email text UNIQUE,
+      username_changed_at timestamptz,
       role text DEFAULT 'user' NOT NULL,
       password_hash text NOT NULL,
       vault_salt text NOT NULL,

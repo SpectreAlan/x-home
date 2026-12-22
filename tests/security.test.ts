@@ -1,10 +1,17 @@
 import assert from "node:assert/strict";
 import {
+  generateRandomUsername,
+  normalizeEmail,
   validateAccountPassword,
+  validateEmail,
   validateUsername,
 } from "../src/lib/auth-validation";
 import { PROTECTED_BOTID_ROUTES } from "../src/lib/botid-routes";
-import { validateAdminInitCredentials } from "../src/lib/bootstrap";
+import {
+  DEFAULT_USER_STORAGE_QUOTA_MB,
+  parseUserStorageQuotaMb,
+  validateAdminInitCredentials,
+} from "../src/lib/bootstrap";
 import { bytesToBase64, randomBytes } from "../src/lib/crypto/encoding";
 import {
   ARCHIVE_PASSWORD_LENGTH,
@@ -86,8 +93,10 @@ import {
 } from "../src/lib/i18n";
 import {
   createStoredPushChannel,
+  extractPrimaryEmailFromChannels,
   isPrivateOrReservedIp,
   maskClientIp,
+  maskPushChannelHint,
   mergeEditedChannelConfig,
   parseBarkQuickInput,
   parseStoredPushChannels,
@@ -2561,6 +2570,125 @@ async function testPushChannelOtpAndVerifiedTokenDomainSeparation() {
   );
 }
 
+async function testEmailChannelRandomUsernameAndQuotaConfig() {
+  // 1. Email validation & normalization
+  assert.equal(normalizeEmail("  Alice.Test@Example.COM "), "alice.test@example.com");
+  assert.equal(validateEmail("alice@example.com").ok, true);
+  assert.equal(validateEmail("Alice.Bob+tag@sub.domain.co").ok, true);
+  assert.equal(validateEmail("").ok, false);
+  assert.equal(validateEmail("not-an-email").ok, false);
+  assert.equal(validateEmail("a@localhost").ok, false);
+  assert.equal(validateEmail("a b@example.com").ok, false);
+  assert.equal(validateEmail(`${"a".repeat(115)}@example.com`).ok, false);
+
+  // 2. Auto-assigned random usernames for email signups MUST pass strict validateUsername
+  const seenUsernames = new Set<string>();
+  for (let i = 0; i < 25; i++) {
+    const u = generateRandomUsername();
+    assert.ok(u.startsWith("u_"), `Random username must start with u_: ${u}`);
+    assert.equal(validateUsername(u).ok, true, `Generated username failed validation: ${u}`);
+    seenUsernames.add(u);
+  }
+  assert.ok(seenUsernames.size >= 24, "Random usernames must have high entropy");
+
+  // 3. Email push channel storage, masking, and primary email extraction
+  const emailChannel = createStoredPushChannel({
+    id: "ch-email-1",
+    label: "Work Email",
+    isDefault: true,
+    config: { type: "email", email: "alice.wonder@example.com" },
+  });
+  const masked = maskPushChannelHint(emailChannel.config);
+  assert.ok(masked.includes("@example.com") && masked.includes("***"), `Unexpected email mask: ${masked}`);
+  assert.equal(extractPrimaryEmailFromChannels([emailChannel]), "alice.wonder@example.com");
+  assert.equal(extractPrimaryEmailFromChannels([]), null);
+
+  // 4. Resend HTTP API adapter via mocked fetch
+  let capturedUrl = "";
+  let capturedAuth = "";
+  const captured: { body?: { to?: string[]; from?: string; html?: string } } = {};
+  const mockResendFetch: typeof fetch = async (input, init) => {
+    capturedUrl = String(input);
+    const headers = init?.headers as Record<string, string> | undefined;
+    capturedAuth = headers?.Authorization || "";
+    captured.body = JSON.parse(String(init?.body || "{}"));
+    return new Response(JSON.stringify({ id: "re_test_msg_12345" }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+
+  const okRes = await sendPushViaConfig(
+    { type: "email", email: "alice.wonder@example.com" },
+    {
+      title: "xHome 登录验证码：849201",
+      body: "验证码：849201",
+      otpCode: "849201",
+      priority: "high",
+    },
+    {
+      fetchImpl: mockResendFetch,
+      resendConfigOverride: {
+        apiKey: "re_test_key_999",
+        from: "xHome <noreply@example.com>",
+      },
+    }
+  );
+  assert.equal(okRes.ok, true);
+  assert.equal(capturedUrl, "https://api.resend.com/emails");
+  assert.equal(capturedAuth, "Bearer re_test_key_999");
+  assert.deepEqual(captured.body?.to, ["alice.wonder@example.com"]);
+  assert.equal(captured.body?.from, "xHome <noreply@example.com>");
+  assert.ok(String(captured.body?.html || "").includes("849201"));
+
+  // 5. Resend HTTP error & missing-id responses MUST fail closed
+  const fail422 = await sendPushViaConfig(
+    { type: "email", email: "alice.wonder@example.com" },
+    { title: "Test", body: "Hello" },
+    {
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ message: "Domain not verified" }), {
+          status: 422,
+        }),
+      resendConfigOverride: {
+        apiKey: "re_test_key_999",
+        from: "xHome <noreply@example.com>",
+      },
+    }
+  );
+  assert.equal(fail422.ok, false);
+  assert.ok(fail422.error?.includes("Domain not verified"));
+
+  const failNoId = await sendPushViaConfig(
+    { type: "email", email: "alice.wonder@example.com" },
+    { title: "Test", body: "Hello" },
+    {
+      fetchImpl: async () => new Response(JSON.stringify({ ok: true }), { status: 200 }),
+      resendConfigOverride: {
+        apiKey: "re_test_key_999",
+        from: "xHome <noreply@example.com>",
+      },
+    }
+  );
+  assert.equal(failNoId.ok, false);
+
+  // 6. Configurable user storage quota parser (default 100 MB, bounds 1..10240 MB)
+  assert.equal(DEFAULT_USER_STORAGE_QUOTA_MB, 100);
+  assert.equal(parseUserStorageQuotaMb(null), 100);
+  assert.equal(parseUserStorageQuotaMb(""), 100);
+  assert.equal(parseUserStorageQuotaMb("0"), 100);
+  assert.equal(parseUserStorageQuotaMb("-50"), 100);
+  assert.equal(parseUserStorageQuotaMb("99999"), 100);
+  assert.equal(parseUserStorageQuotaMb("12.5"), 100);
+  assert.equal(parseUserStorageQuotaMb("1"), 1);
+  assert.equal(parseUserStorageQuotaMb("250"), 250);
+  assert.equal(parseUserStorageQuotaMb("10240"), 10240);
+
+  console.log(
+    "[PASS] 31. Email registration & Resend push channel, random username generator, email masking & configurable storage quota"
+  );
+}
+
 async function main() {
   await testR2StoragePathAndEtagValidation();
   await testProdAdminCredentialsGuard();
@@ -2592,7 +2720,8 @@ async function main() {
   await testRegisterOtpTokenSecurityAndDomainSeparation();
   await testReminderPushAllVsSelectedChannelBroadcast();
   await testPushChannelOtpAndVerifiedTokenDomainSeparation();
-  console.log("\nALL 30 SECURITY TEST SUITES PASSED!");
+  await testEmailChannelRandomUsernameAndQuotaConfig();
+  console.log("\nALL 31 SECURITY TEST SUITES PASSED!");
 }
 
 main().catch((err) => {

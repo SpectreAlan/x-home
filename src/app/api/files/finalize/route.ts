@@ -182,11 +182,14 @@ export const POST = withEncryptedApi(
               AND (${expiresIso}::timestamptz IS NULL OR ${expiresIso}::timestamptz > now())
               AND (SELECT count(*) FROM locked_chunks) = ${expectedTotal}::int
               AND (
-                SELECT count(*) FROM files
-                WHERE user_id = ${ownerId}::uuid
-                  AND deleting_at IS NULL
-                  AND (expires_at IS NULL OR expires_at > now())
-              ) < ${MAX_USER_FILE_COUNT}::int
+                EXISTS (SELECT 1 FROM users WHERE id = ${ownerId}::uuid AND role = 'admin')
+                OR (
+                  SELECT count(*) FROM files
+                  WHERE user_id = ${ownerId}::uuid
+                    AND deleting_at IS NULL
+                    AND (expires_at IS NULL OR expires_at > now())
+                ) < ${MAX_USER_FILE_COUNT}::int
+              )
             RETURNING id, is_pinned, file_size, encrypted_payload, iv, expires_at, created_at, updated_at
           ),
           deleted_chunks AS (

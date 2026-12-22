@@ -12,7 +12,14 @@ import {
   users,
 } from "@/db/schema";
 import { ApiError, withEncryptedApi } from "@/lib/api-wrapper";
-import { CONFIG_KEY_REG_ENABLED, getSystemPublicConfig } from "@/lib/bootstrap";
+import {
+  CONFIG_KEY_REG_ENABLED,
+  CONFIG_KEY_USER_QUOTA_MB,
+  MAX_USER_STORAGE_QUOTA_MB,
+  MIN_USER_STORAGE_QUOTA_MB,
+  getSystemPublicConfig,
+  getUserStorageQuotaMb,
+} from "@/lib/bootstrap";
 import {
   RECONCILE_ETAG_SENTINEL,
   drainClaimedOutboxTasks,
@@ -22,13 +29,19 @@ import { normalizeUuid } from "@/lib/uuid";
 
 export const dynamic = "force-dynamic";
 
-const MAX_USER_STORAGE_QUOTA_BYTES = 200 * 1024 * 1024;
-
 const schema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("overview") }),
   z.object({
     action: z.literal("toggle-registration"),
     enabled: z.boolean(),
+  }),
+  z.object({
+    action: z.literal("update-storage-quota"),
+    quotaMb: z
+      .number()
+      .int("存储配额必须为整数 MB")
+      .min(MIN_USER_STORAGE_QUOTA_MB, `存储配额最低 ${MIN_USER_STORAGE_QUOTA_MB} MB`)
+      .max(MAX_USER_STORAGE_QUOTA_MB, `存储配额最高 ${MAX_USER_STORAGE_QUOTA_MB} MB`),
   }),
   z.object({
     action: z.literal("toggle-user-active"),
@@ -53,7 +66,11 @@ export const POST = withEncryptedApi(
     const db = getDb();
 
     if (data.action === "overview") {
-      const cfg = await getSystemPublicConfig();
+      const [cfg, userStorageQuotaMb] = await Promise.all([
+        getSystemPublicConfig(),
+        getUserStorageQuotaMb(),
+      ]);
+      const userQuotaBytes = userStorageQuotaMb * 1024 * 1024;
 
       const [
         allUsers,
@@ -140,9 +157,11 @@ export const POST = withEncryptedApi(
 
       return {
         registrationEnabled: cfg.registrationEnabled,
+        userStorageQuotaMb,
         users: allUsers.map((u) => ({
           id: u.id,
           username: u.username,
+          email: u.email ?? null,
           role: u.role,
           isActive: u.isActive,
           isDeleting: Boolean(u.deletingAt),
@@ -152,10 +171,32 @@ export const POST = withEncryptedApi(
           reminderCount: reminderMap.get(u.id) || 0,
           fileCount: fileMap.get(u.id)?.cnt || 0,
           totalFileSize: fileMap.get(u.id)?.size || 0,
-          maxQuotaBytes: MAX_USER_STORAGE_QUOTA_BYTES,
+          maxQuotaBytes: u.role === "admin" ? null : userQuotaBytes,
           createdAt: u.createdAt.toISOString(),
           lastLoginAt: u.lastLoginAt?.toISOString() ?? null,
         })),
+      };
+    }
+
+    if (data.action === "update-storage-quota") {
+      const nextValue = String(data.quotaMb);
+      await db
+        .insert(systemConfig)
+        .values({
+          key: CONFIG_KEY_USER_QUOTA_MB,
+          value: nextValue,
+          updatedAt: new Date(),
+        })
+        .onConflictDoUpdate({
+          target: systemConfig.key,
+          set: {
+            value: nextValue,
+            updatedAt: new Date(),
+          },
+        });
+      return {
+        userStorageQuotaMb: data.quotaMb,
+        userQuotaBytes: data.quotaMb * 1024 * 1024,
       };
     }
 

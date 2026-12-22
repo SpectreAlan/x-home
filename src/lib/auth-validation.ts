@@ -2,6 +2,13 @@ import type { Locale } from "./i18n/types";
 
 export const USERNAME_MIN_LENGTH = 4;
 export const USERNAME_MAX_LENGTH = 12;
+export const USERNAME_CHANGE_COOLDOWN_DAYS = 30;
+export const USERNAME_CHANGE_COOLDOWN_MS =
+  USERNAME_CHANGE_COOLDOWN_DAYS * 24 * 60 * 60 * 1000;
+
+export const EMAIL_MAX_LENGTH = 120;
+export const EMAIL_REGEX =
+  /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$/;
 
 export const PASSWORD_MIN_LENGTH = 8;
 export const PASSWORD_MAX_LENGTH = 18;
@@ -58,6 +65,52 @@ export function validateUsername(
   }
 
   return { ok: true };
+}
+
+export function normalizeEmail(raw: string): string {
+  return raw.trim().toLowerCase();
+}
+
+export function validateEmail(
+  raw: string,
+  locale: Locale = "zh"
+): ValidationResult {
+  const isEn = locale === "en";
+  const value = normalizeEmail(raw);
+  if (!value) {
+    return {
+      ok: false,
+      error: isEn ? "Please enter an email address" : "请输入邮箱地址",
+    };
+  }
+  if (value.length > EMAIL_MAX_LENGTH || !EMAIL_REGEX.test(value)) {
+    return {
+      ok: false,
+      error: isEn
+        ? "Please enter a valid email address"
+        : "请输入有效的邮箱地址",
+    };
+  }
+  return { ok: true };
+}
+
+/**
+ * 为邮箱注册用户随机生成一个符合 4～12 位字母开头规则的账号（形如 `u_a7k9m2x4`，共 10 位）
+ */
+export function generateRandomUsername(): string {
+  const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789";
+  const maxUnbiased = 256 - (256 % alphabet.length); // 252
+  const bytes = new Uint8Array(16);
+  let suffix = "";
+  while (suffix.length < 8) {
+    globalThis.crypto.getRandomValues(bytes);
+    for (let i = 0; i < bytes.length && suffix.length < 8; i++) {
+      if (bytes[i] < maxUnbiased) {
+        suffix += alphabet[bytes[i] % alphabet.length];
+      }
+    }
+  }
+  return `u_${suffix}`;
 }
 
 export function validateAccountPassword(

@@ -29,6 +29,10 @@ export const systemConfig = pgTable("system_config", {
 export const users = pgTable("users", {
   id: uuid("id").defaultRandom().primaryKey(),
   username: text("username").notNull().unique(),
+  /** 已校验绑定的登录/推送邮箱（小写规范化，全局唯一，允许为空） */
+  email: text("email").unique(),
+  /** 上次修改账号名时间（限制 30 天仅可修改一次；邮箱注册随机分配账号初始为 null，可立即改一次） */
+  usernameChangedAt: timestamp("username_changed_at", { withTimezone: true }),
   role: text("role", { enum: ["admin", "user"] })
     .default("user")
     .notNull(),

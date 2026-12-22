@@ -7,6 +7,7 @@ import {
   KeyRound,
   Lock,
   LogOut,
+  Mail,
   ShieldCheck,
   SlidersHorizontal,
 } from "lucide-react";
@@ -149,6 +150,12 @@ export default function SettingsPage() {
                       : t("common.regularUser")}
                   </span>
                 </div>
+                {user?.email && (
+                  <p className="mt-0.5 flex items-center gap-1 truncate font-mono text-[11px] text-[var(--ios-subtext)]">
+                    <Mail className="h-3 w-3 shrink-0" />
+                    <span className="truncate">{user.email}</span>
+                  </p>
+                )}
                 <p className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-[#248A3D] dark:text-[#30D158]">
                   <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
                   <span className="truncate">{t("settings.e2eeBadge")}</span>

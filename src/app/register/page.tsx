@@ -17,8 +17,10 @@ import {
   EyeOff,
   KeyRound,
   Lock,
+  Mail,
   Send,
   ShieldAlert,
+  Sparkles,
   User,
 } from "lucide-react";
 import { useI18n } from "@/components/providers/I18nProvider";
@@ -37,6 +39,7 @@ import { copyTextToClipboard } from "@/lib/clipboard";
 import { ClientApiError, securePost } from "@/lib/api-client";
 import { useFieldErrors } from "@/lib/use-field-errors";
 import {
+  EMAIL_MAX_LENGTH,
   PASSWORD_ALLOWED_CHARS_REGEX,
   PASSWORD_LOWERCASE_REGEX,
   PASSWORD_MAX_LENGTH,
@@ -46,7 +49,9 @@ import {
   USERNAME_ALLOWED_CHARS_REGEX,
   USERNAME_MAX_LENGTH,
   USERNAME_MIN_LENGTH,
+  normalizeEmail,
   validateAccountPassword,
+  validateEmail,
   validateUsername,
 } from "@/lib/auth-validation";
 import { generateArchivePassword } from "@/lib/crypto/file-crypto";
@@ -59,9 +64,11 @@ import {
   wrapBytesWithKEK,
 } from "@/lib/crypto/vault";
 import { translate } from "@/lib/i18n";
+import type { PushChannelConfig } from "@/lib/push/types";
 import type { UserProfile } from "@/lib/types";
 
 type RegisterStep = 1 | 2 | 3;
+type RegisterMode = "email" | "username";
 
 function RuleChip({
   label,
@@ -104,13 +111,16 @@ export default function RegisterPage() {
   // Stepper state
   const [step, setStep] = useState<RegisterStep>(1);
   const [direction, setDirection] = useState<1 | -1>(1);
+  const [registerMode, setRegisterMode] = useState<RegisterMode>("email");
 
-  // Step 1: Account credentials
+  // Step 1: Account credentials (email or username)
+  const [email, setEmail] = useState("");
+  const [verifiedEmail, setVerifiedEmail] = useState("");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
-  const [checkingUsername, setCheckingUsername] = useState(false);
+  const [checkingIdentity, setCheckingIdentity] = useState(false);
   const [verifiedUsername, setVerifiedUsername] = useState("");
 
   // Step 2: Zero-Knowledge Vault Key
@@ -129,6 +139,7 @@ export default function RegisterPage() {
   const [submitting, setSubmitting] = useState(false);
 
   type RegisterField =
+    | "email"
     | "username"
     | "password"
     | "confirmPassword"
@@ -164,6 +175,7 @@ export default function RegisterPage() {
   }, [otpCooldown]);
 
   // Live micro-validation indicators
+  const normalizedEmail = normalizeEmail(email);
   const trimmedUsername = username.trim();
   const uTouched = trimmedUsername.length > 0;
   const uLenOk =
@@ -189,6 +201,16 @@ export default function RegisterPage() {
   const vkDiffOk = vaultKey.length > 0 && vaultKey !== password;
   const vkMatchOk = vaultKey.length > 0 && vaultKey === confirmVaultKey;
 
+  const switchRegisterMode = (nextMode: RegisterMode) => {
+    if (nextMode === registerMode) return;
+    setRegisterMode(nextMode);
+    clearAllErrors();
+    setInvalidPushField(null);
+    setOtpToken("");
+    setOtpCode("");
+    setOtpCooldown(0);
+  };
+
   const goToStep = (next: RegisterStep) => {
     clearAllErrors();
     setInvalidPushField(null);
@@ -197,11 +219,20 @@ export default function RegisterPage() {
   };
 
   const validateStep1 = (): boolean => {
-    const uCheck = validateUsername(username, locale);
-    if (!uCheck.ok) {
-      markInvalid("username");
-      showToast(uCheck.error, "error");
-      return false;
+    if (registerMode === "email") {
+      const eCheck = validateEmail(email, locale);
+      if (!eCheck.ok) {
+        markInvalid("email");
+        showToast(eCheck.error, "error");
+        return false;
+      }
+    } else {
+      const uCheck = validateUsername(username, locale);
+      if (!uCheck.ok) {
+        markInvalid("username");
+        showToast(uCheck.error, "error");
+        return false;
+      }
     }
     const pCheck = validateAccountPassword(password, locale);
     if (!pCheck.ok) {
@@ -236,11 +267,45 @@ export default function RegisterPage() {
     return true;
   };
 
-  const ensureUsernameAvailable = async (): Promise<boolean> => {
+  const ensureIdentityAvailable = async (): Promise<boolean> => {
+    if (registerMode === "email") {
+      if (verifiedEmail && verifiedEmail === normalizedEmail) {
+        return true;
+      }
+      setCheckingIdentity(true);
+      try {
+        const res = await securePost<{ available: boolean }>(
+          "/api/auth/register",
+          {
+            action: "check-email",
+            email: normalizedEmail,
+            locale,
+          }
+        );
+        if (!res.available) {
+          setVerifiedEmail("");
+          markInvalid("email");
+          showToast(t("register.emailTakenErr"), "error");
+          return false;
+        }
+        setVerifiedEmail(normalizedEmail);
+        return true;
+      } catch (err) {
+        markInvalid("email");
+        showToast(
+          err instanceof Error ? err.message : t("register.checkEmailFailed"),
+          "error"
+        );
+        return false;
+      } finally {
+        setCheckingIdentity(false);
+      }
+    }
+
     if (verifiedUsername && verifiedUsername === trimmedUsername) {
       return true;
     }
-    setCheckingUsername(true);
+    setCheckingIdentity(true);
     try {
       const res = await securePost<{ available: boolean }>(
         "/api/auth/register",
@@ -266,18 +331,18 @@ export default function RegisterPage() {
       );
       return false;
     } finally {
-      setCheckingUsername(false);
+      setCheckingIdentity(false);
     }
   };
 
   const handleStepHeaderClick = async (target: RegisterStep) => {
-    if (target === step || checkingUsername || submitting) return;
+    if (target === step || checkingIdentity || submitting) return;
     if (target < step) {
       goToStep(target);
       return;
     }
     if (!validateStep1()) return;
-    const available = await ensureUsernameAvailable();
+    const available = await ensureIdentityAvailable();
     if (!available) return;
 
     if (target === 2) {
@@ -293,13 +358,24 @@ export default function RegisterPage() {
       goToStep(1);
       return;
     }
-    const built = buildStrictPushConfig(pushDraft, locale);
-    if (!built.ok) {
-      setInvalidPushField(built.field);
-      showToast(built.error, "error");
-      return;
+
+    let pushChannelPayload:
+      | { label?: string; config: PushChannelConfig }
+      | undefined;
+
+    if (registerMode === "username") {
+      const built = buildStrictPushConfig(pushDraft, locale);
+      if (!built.ok) {
+        setInvalidPushField(built.field);
+        showToast(built.error, "error");
+        return;
+      }
+      setInvalidPushField(null);
+      pushChannelPayload = {
+        label: pushDraft.label.trim() || undefined,
+        config: built.config,
+      };
     }
-    setInvalidPushField(null);
 
     setSendingOtp(true);
     try {
@@ -309,25 +385,37 @@ export default function RegisterPage() {
         providerName: string;
       }>("/api/auth/register", {
         action: "send-otp",
-        username: trimmedUsername,
-        pushChannel: {
-          label: pushDraft.label.trim() || undefined,
-          config: built.config,
-        },
+        mode: registerMode,
+        ...(registerMode === "email"
+          ? { email: normalizedEmail }
+          : {
+              username: trimmedUsername,
+              pushChannel: pushChannelPayload,
+            }),
         locale,
       });
       setOtpToken(res.otpToken);
       setOtpCode("");
       setOtpCooldown(45);
       showToast(
-        t("register.otpSentToast", { provider: res.providerName }),
+        registerMode === "email"
+          ? t("register.emailOtpSentToast", { email: normalizedEmail })
+          : t("register.otpSentToast", { provider: res.providerName }),
         "success"
       );
     } catch (err) {
       if (err instanceof ClientApiError && err.status === 409) {
-        setVerifiedUsername("");
-        goToStep(1);
-        markInvalid("username");
+        if (registerMode === "email") {
+          setVerifiedEmail("");
+          goToStep(1);
+          markInvalid("email");
+        } else if (pushDraft.type === "email") {
+          setInvalidPushField("emailAddress");
+        } else {
+          setVerifiedUsername("");
+          goToStep(1);
+          markInvalid("username");
+        }
       } else if (err instanceof ClientApiError && err.status === 401) {
         markInvalid("otpCode");
       }
@@ -343,9 +431,9 @@ export default function RegisterPage() {
   const handleFormSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (step === 1) {
-      if (checkingUsername) return;
+      if (checkingIdentity) return;
       if (!validateStep1()) return;
-      const available = await ensureUsernameAvailable();
+      const available = await ensureIdentityAvailable();
       if (available) goToStep(2);
       return;
     }
@@ -363,21 +451,41 @@ export default function RegisterPage() {
       return;
     }
 
-    const builtPush = buildStrictPushConfig(pushDraft, locale);
-    if (!builtPush.ok) {
-      setInvalidPushField(builtPush.field);
-      showToast(builtPush.error, "error");
-      return;
+    let pushChannelPayload:
+      | { label?: string; config: PushChannelConfig }
+      | undefined;
+
+    if (registerMode === "username") {
+      const builtPush = buildStrictPushConfig(pushDraft, locale);
+      if (!builtPush.ok) {
+        setInvalidPushField(builtPush.field);
+        showToast(builtPush.error, "error");
+        return;
+      }
+      pushChannelPayload = {
+        label: pushDraft.label.trim() || undefined,
+        config: builtPush.config,
+      };
     }
 
     if (!otpToken) {
       markInvalid("otpCode");
-      showToast(t("register.otpRequiredErr"), "error");
+      showToast(
+        registerMode === "email"
+          ? t("register.emailOtpRequiredErr")
+          : t("register.otpRequiredErr"),
+        "error"
+      );
       return;
     }
     if (!/^\d{6}$/.test(otpCode.trim())) {
       markInvalid("otpCode");
-      showToast(t("register.otpInvalidErr"), "error");
+      showToast(
+        registerMode === "email"
+          ? t("register.emailOtpInvalidErr")
+          : t("register.otpInvalidErr"),
+        "error"
+      );
       return;
     }
 
@@ -409,15 +517,17 @@ export default function RegisterPage() {
         "/api/auth/register",
         {
           action: "complete",
-          username: trimmedUsername,
+          mode: registerMode,
+          ...(registerMode === "email"
+            ? { email: normalizedEmail }
+            : {
+                username: trimmedUsername,
+                pushChannel: pushChannelPayload,
+              }),
           password,
           vaultSalt,
           dekWrappedUser,
           dekProofHash,
-          pushChannel: {
-            label: pushDraft.label.trim() || undefined,
-            config: builtPush.config,
-          },
           otpToken,
           otpCode: otpCode.trim(),
           locale,
@@ -431,9 +541,15 @@ export default function RegisterPage() {
         });
         if (unlocked) {
           showToast(
-            translate(res.user.locale, "register.welcomeSignedInToast", {
-              username: res.user.username,
-            }),
+            translate(
+              res.user.locale,
+              registerMode === "email"
+                ? "register.emailWelcomeSignedInToast"
+                : "register.welcomeSignedInToast",
+              {
+                username: res.user.username,
+              }
+            ),
             "success"
           );
           router.replace("/");
@@ -446,9 +562,17 @@ export default function RegisterPage() {
       router.replace("/login");
     } catch (err) {
       if (err instanceof ClientApiError && err.status === 409) {
-        setVerifiedUsername("");
-        goToStep(1);
-        markInvalid("username");
+        if (registerMode === "email") {
+          setVerifiedEmail("");
+          goToStep(1);
+          markInvalid("email");
+        } else if (pushDraft.type === "email") {
+          setInvalidPushField("emailAddress");
+        } else {
+          setVerifiedUsername("");
+          goToStep(1);
+          markInvalid("username");
+        }
       } else if (err instanceof ClientApiError && err.status === 401) {
         markInvalid("otpCode");
       }
@@ -470,8 +594,11 @@ export default function RegisterPage() {
     {
       id: 1,
       title: t("register.step1Title"),
-      subtitle: t("register.step1Subtitle"),
-      icon: User,
+      subtitle:
+        registerMode === "email"
+          ? t("register.step1EmailSubtitle")
+          : t("register.step1Subtitle"),
+      icon: registerMode === "email" ? Mail : User,
     },
     {
       id: 2,
@@ -481,9 +608,15 @@ export default function RegisterPage() {
     },
     {
       id: 3,
-      title: t("register.step3Title"),
-      subtitle: t("register.step3Subtitle"),
-      icon: BellRing,
+      title:
+        registerMode === "email"
+          ? t("register.step3EmailTitle")
+          : t("register.step3Title"),
+      subtitle:
+        registerMode === "email"
+          ? t("register.step3EmailSubtitle")
+          : t("register.step3Subtitle"),
+      icon: registerMode === "email" ? Mail : BellRing,
     },
   ];
 
@@ -596,61 +729,147 @@ export default function RegisterPage() {
                     transition={{ duration: 0.18, ease: "easeOut" }}
                     className="space-y-4"
                   >
-                    {/* Username */}
-                    <div>
-                      <label
-                        htmlFor="reg-username"
-                        className="mb-1.5 block text-xs font-medium text-[var(--ios-subtext)]"
-                      >
-                        {t("register.usernameLabel")}
-                      </label>
-                      <div className="relative">
-                        <User className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ios-subtext)]" />
-                        <input
-                          id="reg-username"
-                          name="username"
-                          type="text"
-                          autoComplete="username"
-                          autoFocus
-                          maxLength={USERNAME_MAX_LENGTH}
-                          value={username}
-                          onFocus={() => clearFieldError("username")}
-                          onChange={(e) => {
-                            const nextVal = e.target.value;
-                            setUsername(nextVal);
-                            if (
-                              verifiedUsername &&
-                              verifiedUsername !== nextVal.trim()
-                            ) {
-                              setVerifiedUsername("");
-                            }
-                            if (otpToken) {
-                              setOtpToken("");
-                              setOtpCode("");
-                            }
-                          }}
-                          placeholder={t("register.usernamePlaceholder")}
-                          className={`ios-input w-full rounded-2xl py-3 pl-10 pr-4 text-sm ${fieldErrorClass("username")}`}
-                        />
-                      </div>
-                      <div className="mt-2 flex flex-wrap gap-1.5 px-0.5">
-                        <RuleChip
-                          label={t("register.rule.uLen")}
-                          passed={uLenOk}
-                          touched={uTouched}
-                        />
-                        <RuleChip
-                          label={t("register.rule.uStart")}
-                          passed={uStartOk}
-                          touched={uTouched}
-                        />
-                        <RuleChip
-                          label={t("register.rule.uChars")}
-                          passed={uCharsOk}
-                          touched={uTouched}
-                        />
-                      </div>
+                    {/* Mode Toggle: Email Registration vs Username Registration */}
+                    <div
+                      role="tablist"
+                      aria-label={t("register.title")}
+                      className="grid grid-cols-2 gap-1 rounded-2xl bg-zinc-500/12 p-1"
+                    >
+                      {(
+                        [
+                          {
+                            id: "email",
+                            label: t("register.modeEmail"),
+                            icon: Mail,
+                          },
+                          {
+                            id: "username",
+                            label: t("register.modeUsername"),
+                            icon: User,
+                          },
+                        ] as const
+                      ).map((tab) => {
+                        const Icon = tab.icon;
+                        const active = registerMode === tab.id;
+                        return (
+                          <button
+                            key={tab.id}
+                            type="button"
+                            role="tab"
+                            aria-selected={active}
+                            onClick={() => switchRegisterMode(tab.id)}
+                            className={`flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-semibold transition-all ${
+                              active
+                                ? "bg-[var(--ios-surface)] text-[var(--ios-text)] shadow-sm"
+                                : "text-[var(--ios-subtext)] hover:text-[var(--ios-text)]"
+                            }`}
+                          >
+                            <Icon className="h-3.5 w-3.5" />
+                            <span>{tab.label}</span>
+                          </button>
+                        );
+                      })}
                     </div>
+
+                    {/* Email OR Username */}
+                    {registerMode === "email" ? (
+                      <div>
+                        <label
+                          htmlFor="reg-email"
+                          className="mb-1.5 block text-xs font-medium text-[var(--ios-subtext)]"
+                        >
+                          {t("register.emailLabel")}
+                        </label>
+                        <div className="relative">
+                          <Mail className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ios-subtext)]" />
+                          <input
+                            id="reg-email"
+                            name="email"
+                            type="email"
+                            autoComplete="email"
+                            autoFocus
+                            maxLength={EMAIL_MAX_LENGTH}
+                            value={email}
+                            onFocus={() => clearFieldError("email")}
+                            onChange={(e) => {
+                              const nextVal = e.target.value;
+                              setEmail(nextVal);
+                              if (
+                                verifiedEmail &&
+                                verifiedEmail !== normalizeEmail(nextVal)
+                              ) {
+                                setVerifiedEmail("");
+                              }
+                              if (otpToken) {
+                                setOtpToken("");
+                                setOtpCode("");
+                              }
+                            }}
+                            placeholder={t("register.emailPlaceholder")}
+                            className={`ios-input w-full rounded-2xl py-3 pl-10 pr-4 text-sm ${fieldErrorClass("email")}`}
+                          />
+                        </div>
+                        <p className="mt-2 flex items-start gap-1.5 rounded-xl bg-[var(--ios-tint)]/[0.07] px-3 py-2 text-[11px] leading-relaxed text-[var(--ios-subtext)]">
+                          <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--ios-tint)]" />
+                          <span>{t("register.emailAutoAssignedHint")}</span>
+                        </p>
+                      </div>
+                    ) : (
+                      <div>
+                        <label
+                          htmlFor="reg-username"
+                          className="mb-1.5 block text-xs font-medium text-[var(--ios-subtext)]"
+                        >
+                          {t("register.usernameLabel")}
+                        </label>
+                        <div className="relative">
+                          <User className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ios-subtext)]" />
+                          <input
+                            id="reg-username"
+                            name="username"
+                            type="text"
+                            autoComplete="username"
+                            autoFocus
+                            maxLength={USERNAME_MAX_LENGTH}
+                            value={username}
+                            onFocus={() => clearFieldError("username")}
+                            onChange={(e) => {
+                              const nextVal = e.target.value;
+                              setUsername(nextVal);
+                              if (
+                                verifiedUsername &&
+                                verifiedUsername !== nextVal.trim()
+                              ) {
+                                setVerifiedUsername("");
+                              }
+                              if (otpToken) {
+                                setOtpToken("");
+                                setOtpCode("");
+                              }
+                            }}
+                            placeholder={t("register.usernamePlaceholder")}
+                            className={`ios-input w-full rounded-2xl py-3 pl-10 pr-4 text-sm ${fieldErrorClass("username")}`}
+                          />
+                        </div>
+                        <div className="mt-2 flex flex-wrap gap-1.5 px-0.5">
+                          <RuleChip
+                            label={t("register.rule.uLen")}
+                            passed={uLenOk}
+                            touched={uTouched}
+                          />
+                          <RuleChip
+                            label={t("register.rule.uStart")}
+                            passed={uStartOk}
+                            touched={uTouched}
+                          />
+                          <RuleChip
+                            label={t("register.rule.uChars")}
+                            passed={uCharsOk}
+                            touched={uTouched}
+                          />
+                        </div>
+                      </div>
+                    )}
 
                     {/* Password + Confirm */}
                     <div className="space-y-3">
@@ -748,13 +967,15 @@ export default function RegisterPage() {
 
                     <button
                       type="submit"
-                      disabled={checkingUsername}
+                      disabled={checkingIdentity}
                       className="ios-btn-primary mt-1 inline-flex w-full items-center justify-center gap-1.5 rounded-2xl py-3.5 text-sm font-semibold disabled:opacity-60"
                     >
-                      {checkingUsername
-                        ? t("register.checkingUsername")
+                      {checkingIdentity
+                        ? registerMode === "email"
+                          ? t("register.checkingEmail")
+                          : t("register.checkingUsername")
                         : t("register.nextToVaultKey")}
-                      {!checkingUsername && <ArrowRight className="h-4 w-4" />}
+                      {!checkingIdentity && <ArrowRight className="h-4 w-4" />}
                     </button>
                   </motion.div>
                 )}
@@ -920,7 +1141,9 @@ export default function RegisterPage() {
                         type="submit"
                         className="ios-btn-primary inline-flex flex-1 items-center justify-center gap-1.5 rounded-2xl py-3.5 text-sm font-semibold"
                       >
-                        {t("register.nextToPush")}
+                        {registerMode === "email"
+                          ? t("register.nextToEmailVerify")
+                          : t("register.nextToPush")}
                         <ArrowRight className="h-4 w-4" />
                       </button>
                     </div>
@@ -940,49 +1163,80 @@ export default function RegisterPage() {
                     <div className="flex items-center gap-2 rounded-2xl bg-[#34C759]/10 px-3.5 py-2.5 text-xs font-medium text-[#248A3D] dark:text-[#30D158]">
                       <CheckCircle2 className="h-4 w-4 shrink-0" />
                       <span className="truncate">
-                        {t("register.readySummary", {
-                          username: trimmedUsername,
-                        })}
+                        {registerMode === "email"
+                          ? t("register.emailReadySummary", {
+                              email: normalizedEmail,
+                            })
+                          : t("register.readySummary", {
+                              username: trimmedUsername,
+                            })}
                       </span>
                     </div>
 
-                    {/* Multi-Channel 2FA Push Config */}
-                    <div className="rounded-2xl border border-[var(--ios-border)] bg-zinc-500/[0.03] p-4">
-                      <PushChannelFields
-                        draft={pushDraft}
-                        onChange={(next) => {
-                          setPushDraft(next);
-                          if (next.type !== pushDraft.type) {
-                            setInvalidPushField(null);
-                          }
-                          if (otpToken) {
-                            setOtpToken("");
-                            setOtpCode("");
-                          }
-                        }}
-                        invalidField={invalidPushField}
-                        onClearInvalidField={(f) => {
-                          if (invalidPushField === f) {
-                            setInvalidPushField(null);
-                          }
-                        }}
-                        showLabelField
-                        compact
-                        onNotify={(msg, kind) => showToast(msg, kind)}
-                      />
-                    </div>
+                    {/* Email mode: read-only default email channel card (NO custom channel selector); Username mode: full multi-channel picker */}
+                    {registerMode === "email" ? (
+                      <div className="space-y-2.5 rounded-2xl border border-[var(--ios-border)] bg-zinc-500/[0.03] p-4">
+                        <div className="flex items-center gap-3">
+                          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[#5856D6]/14 text-[#5856D6]">
+                            <Mail className="h-5 w-5" />
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <p className="text-[11px] font-medium text-[var(--ios-subtext)]">
+                              {t("register.emailChannelCardTitle")}
+                            </p>
+                            <p className="truncate font-mono text-sm font-semibold text-[var(--ios-text)]">
+                              {normalizedEmail}
+                            </p>
+                          </div>
+                        </div>
+                        <p className="text-[11px] leading-relaxed text-[var(--ios-subtext)]">
+                          {t("register.emailChannelCardNote")}
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="rounded-2xl border border-[var(--ios-border)] bg-zinc-500/[0.03] p-4">
+                        <PushChannelFields
+                          draft={pushDraft}
+                          onChange={(next) => {
+                            setPushDraft(next);
+                            if (next.type !== pushDraft.type) {
+                              setInvalidPushField(null);
+                            }
+                            if (otpToken) {
+                              setOtpToken("");
+                              setOtpCode("");
+                            }
+                          }}
+                          invalidField={invalidPushField}
+                          onClearInvalidField={(f) => {
+                            if (invalidPushField === f) {
+                              setInvalidPushField(null);
+                            }
+                          }}
+                          showLabelField
+                          compact
+                          onNotify={(msg, kind) => showToast(msg, kind)}
+                        />
+                      </div>
+                    )}
 
-                    {/* 6-Digit Push OTP Verification (Required before creating account) */}
+                    {/* 6-Digit OTP Verification (Required before creating account) */}
                     <div className="space-y-2 rounded-2xl border border-[var(--ios-border)] bg-zinc-500/[0.03] p-3.5">
                       <label
                         htmlFor="reg-otp-code"
                         className="block text-xs font-semibold text-[var(--ios-text)]"
                       >
-                        {t("register.otpSectionLabel")}
+                        {registerMode === "email"
+                          ? t("register.emailOtpSectionLabel")
+                          : t("register.otpSectionLabel")}
                       </label>
                       <div className="flex items-center gap-2">
                         <div className="relative flex-1">
-                          <BellRing className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ios-subtext)]" />
+                          {registerMode === "email" ? (
+                            <Mail className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ios-subtext)]" />
+                          ) : (
+                            <BellRing className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ios-subtext)]" />
+                          )}
                           <input
                             id="reg-otp-code"
                             name="otpCode"
@@ -1026,7 +1280,9 @@ export default function RegisterPage() {
                         </button>
                       </div>
                       <p className="text-[11px] leading-relaxed text-[var(--ios-subtext)]">
-                        {t("register.otpHint")}
+                        {registerMode === "email"
+                          ? t("register.emailOtpHint")
+                          : t("register.otpHint")}
                       </p>
                     </div>
 

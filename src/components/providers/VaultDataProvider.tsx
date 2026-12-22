@@ -46,6 +46,7 @@ export interface RefreshOptions {
 
 export interface AdminOverviewData {
   registrationEnabled: boolean;
+  userStorageQuotaMb: number;
   users: AdminUserSummary[];
 }
 
@@ -96,6 +97,7 @@ interface VaultDataContextValue {
 
 const EMPTY_ADMIN: AdminOverviewData = {
   registrationEnabled: true,
+  userStorageQuotaMb: 100,
   users: [],
 };
 

@@ -7,6 +7,7 @@ export const PUSH_CHANNEL_TYPES = [
   "bark",
   "ntfy",
   "telegram",
+  "email",
 ] as const;
 
 export type PushChannelType = (typeof PUSH_CHANNEL_TYPES)[number];
@@ -44,11 +45,18 @@ export interface TelegramConfig {
   apiBaseUrl?: string;
 }
 
+export interface EmailConfig {
+  type: "email";
+  /** 收件邮箱（规范化为小写） */
+  email: string;
+}
+
 export type PushChannelConfig =
   | PushDeerConfig
   | BarkConfig
   | NtfyConfig
-  | TelegramConfig;
+  | TelegramConfig
+  | EmailConfig;
 
 /** 编辑已有同类型渠道时的局部更新配置（留空密钥字段将保留原值） */
 export type PushChannelConfigPatch =
@@ -74,6 +82,10 @@ export type PushChannelConfigPatch =
       botToken?: string;
       chatId?: string;
       apiBaseUrl?: string;
+    }
+  | {
+      type: "email";
+      email?: string;
     };
 
 export interface StoredPushChannel {
@@ -184,6 +196,19 @@ export const PUSH_PROVIDER_META: Record<PushChannelType, PushProviderMeta> = {
     accentText: "text-[#0088CC] dark:text-[#32ADE6]",
     setupHint:
       "通过 @BotFather 获取 Bot Token，向机器人发一条消息后获取你的 Chat ID（支持自定义反代地址）。",
+  },
+  email: {
+    type: "email",
+    name: "Email",
+    shortName: "Email",
+    badgeText: "邮箱直达",
+    tagline: "收验证码 · 支持邮箱登录",
+    defaultLabel: "电子邮箱",
+    defaultServerUrl: "https://api.resend.com/emails",
+    accentBg: "bg-[#5856D6]/12",
+    accentText: "text-[#5856D6] dark:text-[#7D7AFF]",
+    setupHint:
+      "输入你的收件邮箱地址，通过 Resend 发送 6 位验证码与事件提醒；绑定后可直接使用该邮箱登录。",
   },
 };
 

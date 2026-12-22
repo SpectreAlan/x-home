@@ -85,6 +85,10 @@ interface VaultContextValue {
     currentVaultKey: string;
     newVaultKey: string;
   }) => Promise<void>;
+  updateUsername: (params: {
+    currentPassword: string;
+    newUsername: string;
+  }) => Promise<{ username: string; usernameChangedAt: string }>;
   logout: () => Promise<void>;
   refreshProfile: () => Promise<UserProfile | null>;
 }
@@ -652,6 +656,7 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
       const dekProof = await computeCurrentDekProof(params.currentVaultKey);
       const res = await securePost<{
         updated: boolean;
+        email?: string | null;
         pushChannels: PublicPushChannel[];
       }>("/api/auth/update-settings", {
         action: "upsert-push-channel",
@@ -667,6 +672,7 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
         prev
           ? {
               ...prev,
+              email: res.email !== undefined ? res.email : prev.email,
               hasPushKey: res.pushChannels.length > 0,
               pushChannels: res.pushChannels,
             }
@@ -686,6 +692,7 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
       const dekProof = await computeCurrentDekProof(params.currentVaultKey);
       const res = await securePost<{
         updated: boolean;
+        email?: string | null;
         pushChannels: PublicPushChannel[];
         reminderPushChannelIds?: string[];
       }>("/api/auth/update-settings", {
@@ -698,6 +705,7 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
         prev
           ? {
               ...prev,
+              email: res.email !== undefined ? res.email : prev.email,
               hasPushKey: res.pushChannels.length > 0,
               pushChannels: res.pushChannels,
               reminderPushChannelIds: Array.isArray(res.reminderPushChannelIds)
@@ -821,6 +829,34 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
     [user, t]
   );
 
+  const updateUsername = useCallback(
+    async (params: { currentPassword: string; newUsername: string }) => {
+      const res = await securePost<{
+        updated: boolean;
+        username: string;
+        usernameChangedAt: string;
+      }>("/api/auth/update-settings", {
+        action: "update-username",
+        currentPassword: params.currentPassword,
+        newUsername: params.newUsername,
+      });
+      setUser((prev) =>
+        prev
+          ? {
+              ...prev,
+              username: res.username,
+              usernameChangedAt: res.usernameChangedAt,
+            }
+          : prev
+      );
+      return {
+        username: res.username,
+        usernameChangedAt: res.usernameChangedAt,
+      };
+    },
+    []
+  );
+
   return (
     <VaultContext.Provider
       value={{
@@ -841,6 +877,7 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
         deletePushChannel,
         setDefaultPushChannel,
         changeVaultKey,
+        updateUsername,
         logout,
         refreshProfile,
       }}

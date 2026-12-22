@@ -1,10 +1,14 @@
 import crypto from "node:crypto";
-import { eq } from "drizzle-orm";
+import { and, eq, ne } from "drizzle-orm";
 import { z } from "zod";
 import { getDb, getNeonSql } from "@/db";
 import { users } from "@/db/schema";
 import { ApiError, withEncryptedApi } from "@/lib/api-wrapper";
-import { validateAccountPassword } from "@/lib/auth-validation";
+import {
+  USERNAME_CHANGE_COOLDOWN_MS,
+  validateAccountPassword,
+  validateUsername,
+} from "@/lib/auth-validation";
 import {
   decryptWithServerKey,
   encryptWithServerKey,
@@ -19,6 +23,7 @@ import {
   MAX_PUSH_CHANNELS_PER_USER,
   PUSH_PROVIDER_META,
   createStoredPushChannel,
+  extractPrimaryEmailFromChannels,
   getDefaultLabelForType,
   getPushChannelFingerprint,
   mergeEditedChannelConfig,
@@ -34,7 +39,13 @@ import {
   type StoredPushChannel,
 } from "@/lib/push";
 import { consumeRateLimit } from "@/lib/rate-limit";
-import { verifyPushChannelVerifiedToken } from "@/lib/session";
+import {
+  SESSION_COOKIE_NAME,
+  SESSION_MAX_AGE_SECONDS,
+  getSessionCookieOptions,
+  signSessionToken,
+  verifyPushChannelVerifiedToken,
+} from "@/lib/session";
 import { normalizeUuid } from "@/lib/uuid";
 
 export const dynamic = "force-dynamic";
@@ -78,6 +89,22 @@ const schema = z.discriminatedUnion("action", [
       .array(z.string().trim().min(1).max(64))
       .max(20)
       .optional(),
+  }),
+  z.object({
+    action: z.literal("update-username"),
+    currentPassword: z.string().min(1, "请输入当前登录密码").max(128),
+    newUsername: z
+      .string()
+      .trim()
+      .superRefine((val, ctx) => {
+        const check = validateUsername(val, "zh");
+        if (!check.ok) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: check.error,
+          });
+        }
+      }),
   }),
   z.object({
     action: z.literal("update-password"),
@@ -145,6 +172,7 @@ async function commitPushChannelsAtomically(params: {
   nextVersion: number;
   newPushEnc: string;
   nextReminderChannelIds?: string[];
+  syncEmail?: { value: string | null };
   consumeNonce?: { key: string; expiresAtIso: string };
 }): Promise<boolean> {
   const {
@@ -154,12 +182,15 @@ async function commitPushChannelsAtomically(params: {
     nextVersion,
     newPushEnc,
     nextReminderChannelIds,
+    syncEmail,
     consumeNonce,
   } = params;
   const reminderIdsJson =
     nextReminderChannelIds !== undefined
       ? JSON.stringify(nextReminderChannelIds)
       : null;
+  const shouldSyncEmail = syncEmail !== undefined;
+  const nextEmailVal = syncEmail?.value ?? null;
   const neonSql = getNeonSql();
   const txRes = consumeNonce
     ? await neonSql.transaction((tx) => [
@@ -185,6 +216,7 @@ async function commitPushChannelsAtomically(params: {
           updated_user AS (
             UPDATE users
             SET pushdeer_key_enc = ${newPushEnc}::text,
+                email = CASE WHEN ${shouldSyncEmail}::boolean THEN ${nextEmailVal}::text ELSE email END,
                 reminder_push_channel_ids = COALESCE(${reminderIdsJson}::jsonb, reminder_push_channel_ids),
                 credential_version = ${nextVersion}::int
             WHERE id = ${uid}::uuid
@@ -193,6 +225,14 @@ async function commitPushChannelsAtomically(params: {
               AND credential_version = ${expectedVersion}::int
               AND EXISTS (SELECT 1 FROM locked_session)
               AND EXISTS (SELECT 1 FROM consumed_nonce)
+              AND (
+                NOT ${shouldSyncEmail}::boolean
+                OR ${nextEmailVal}::text IS NULL
+                OR NOT EXISTS (
+                  SELECT 1 FROM users u2
+                  WHERE u2.email = ${nextEmailVal}::text AND u2.id != ${uid}::uuid
+                )
+              )
             RETURNING id, credential_version
           ),
           sync_curr AS (
@@ -234,6 +274,7 @@ async function commitPushChannelsAtomically(params: {
           updated_user AS (
             UPDATE users
             SET pushdeer_key_enc = ${newPushEnc}::text,
+                email = CASE WHEN ${shouldSyncEmail}::boolean THEN ${nextEmailVal}::text ELSE email END,
                 reminder_push_channel_ids = COALESCE(${reminderIdsJson}::jsonb, reminder_push_channel_ids),
                 credential_version = ${nextVersion}::int
             WHERE id = ${uid}::uuid
@@ -241,6 +282,14 @@ async function commitPushChannelsAtomically(params: {
               AND deleting_at IS NULL
               AND credential_version = ${expectedVersion}::int
               AND EXISTS (SELECT 1 FROM locked_session)
+              AND (
+                NOT ${shouldSyncEmail}::boolean
+                OR ${nextEmailVal}::text IS NULL
+                OR NOT EXISTS (
+                  SELECT 1 FROM users u2
+                  WHERE u2.email = ${nextEmailVal}::text AND u2.id != ${uid}::uuid
+                )
+              )
             RETURNING id, credential_version
           ),
           sync_curr AS (
@@ -273,7 +322,7 @@ async function commitPushChannelsAtomically(params: {
 
 export const POST = withEncryptedApi(
   { requireAuth: true },
-  async ({ body, session }) => {
+  async ({ req, body, session, applyResponse }) => {
     const parsed = schema.safeParse(body);
     if (!parsed.success) {
       throw new ApiError(parsed.error.issues[0]?.message || "参数错误", 400);
@@ -427,6 +476,28 @@ export const POST = withEncryptedApi(
 
       nextChannels = normalizeDefaultFlag(nextChannels);
 
+      // 每个账号最多绑定 1 个邮箱推送渠道（确保邮箱登录 1:1 无歧义）
+      const emailChannels = nextChannels.filter(
+        (c) => c.config.type === "email"
+      );
+      if (emailChannels.length > 1) {
+        throw new ApiError(
+          "每个账号仅支持绑定 1 个邮箱推送渠道，如需更换请直接编辑现有邮箱渠道",
+          400
+        );
+      }
+      const nextBoundEmail = extractPrimaryEmailFromChannels(nextChannels);
+      if (nextBoundEmail) {
+        const emailConflict = await db
+          .select({ id: users.id })
+          .from(users)
+          .where(and(eq(users.email, nextBoundEmail), ne(users.id, uid)))
+          .limit(1);
+        if (emailConflict.length > 0) {
+          throw new ApiError("该邮箱已被其他账号绑定", 409);
+        }
+      }
+
       if (shouldVerifyReachability) {
         const providerName = PUSH_PROVIDER_META[targetChannel.config.type].name;
         const verifyRes = await sendPushViaChannel(targetChannel, {
@@ -452,14 +523,15 @@ export const POST = withEncryptedApi(
         expectedVersion,
         nextVersion,
         newPushEnc,
+        syncEmail: { value: nextBoundEmail },
         consumeNonce,
       });
 
       if (!committed) {
         throw new ApiError(
           isAddingNew
-            ? "验证码凭证已被使用或会话状态已并发变更，请重新获取验证码后重试"
-            : "安全状态已并发变更或当前会话已失效，请刷新后重试",
+            ? "验证码凭证已被使用、邮箱已被占用或会话状态已变更，请重试"
+            : "安全状态已并发变更、邮箱已被占用或当前会话已失效，请刷新后重试",
           409
         );
       }
@@ -480,6 +552,7 @@ export const POST = withEncryptedApi(
 
       return {
         updated: true,
+        email: nextBoundEmail,
         pushChannels: toPublicPushChannels(nextChannels, {
           includeServerUrl: true,
         }),
@@ -539,6 +612,7 @@ export const POST = withEncryptedApi(
         nextReminderChannelIds = [fallbackDefault.id];
       }
 
+      const nextBoundEmail = extractPrimaryEmailFromChannels(nextChannels);
       const committed = await commitPushChannelsAtomically({
         uid,
         sid,
@@ -546,6 +620,7 @@ export const POST = withEncryptedApi(
         nextVersion,
         newPushEnc,
         nextReminderChannelIds,
+        syncEmail: { value: nextBoundEmail },
       });
 
       if (!committed) {
@@ -562,6 +637,7 @@ export const POST = withEncryptedApi(
 
       return {
         updated: true,
+        email: nextBoundEmail,
         pushChannels: toPublicPushChannels(nextChannels, {
           includeServerUrl: true,
         }),
@@ -918,6 +994,123 @@ export const POST = withEncryptedApi(
         updated: true,
         vaultSalt,
         dekWrappedUser,
+      };
+    }
+
+    // 修改账号（用户名）：需校验当前登录密码，且每 30 天仅可修改一次
+    if (parsed.data.action === "update-username") {
+      await enforceReauthRateLimit(uid, sid);
+      const pwdOk = await verifyPasswordAsync(
+        parsed.data.currentPassword,
+        user.passwordHash
+      );
+      if (!pwdOk) {
+        throw new ApiError("当前登录密码不正确", 400);
+      }
+
+      const newUsername = parsed.data.newUsername.trim();
+      if (newUsername === user.username) {
+        throw new ApiError("新账号与当前账号相同，无需修改", 400);
+      }
+
+      if (user.usernameChangedAt) {
+        const elapsedMs = Date.now() - user.usernameChangedAt.getTime();
+        if (elapsedMs < USERNAME_CHANGE_COOLDOWN_MS) {
+          const remainingDays = Math.max(
+            1,
+            Math.ceil((USERNAME_CHANGE_COOLDOWN_MS - elapsedMs) / 86_400_000)
+          );
+          throw new ApiError(
+            `账号每 30 天仅可修改一次，请 ${remainingDays} 天后再试`,
+            429
+          );
+        }
+      }
+
+      const dupCheck = await db
+        .select({ id: users.id })
+        .from(users)
+        .where(eq(users.username, newUsername))
+        .limit(1);
+      if (dupCheck.length > 0) {
+        throw new ApiError("该账号已被占用，请更换其他账号名", 409);
+      }
+
+      const txRes = await neonSql.transaction((tx) => [
+        tx`SELECT pg_advisory_xact_lock(hashtext(${`user-sec:${uid}`}))`,
+        tx`SELECT pg_advisory_xact_lock(hashtext(${`register-user:${newUsername.toLowerCase()}`}))`,
+        tx`
+          WITH locked_session AS (
+            SELECT id FROM sessions
+            WHERE id = ${sid}::uuid
+              AND user_id = ${uid}::uuid
+              AND revoked_at IS NULL
+              AND is_locked = false
+              AND credential_version = ${expectedVersion}::int
+              AND expires_at > now()
+            FOR UPDATE
+          ),
+          updated_user AS (
+            UPDATE users
+            SET username = ${newUsername}::text,
+                username_changed_at = now()
+            WHERE id = ${uid}::uuid
+              AND is_active = true
+              AND deleting_at IS NULL
+              AND credential_version = ${expectedVersion}::int
+              AND EXISTS (SELECT 1 FROM locked_session)
+              AND (
+                username_changed_at IS NULL
+                OR username_changed_at <= now() - interval '30 days'
+              )
+              AND NOT EXISTS (
+                SELECT 1 FROM users u2
+                WHERE u2.username = ${newUsername}::text AND u2.id != ${uid}::uuid
+              )
+            RETURNING id, username, username_changed_at
+          ),
+          touch_session AS (
+            UPDATE sessions
+            SET last_seen_at = now()
+            WHERE id IN (SELECT id FROM locked_session)
+              AND EXISTS (SELECT 1 FROM updated_user)
+          )
+          SELECT id, username, username_changed_at FROM updated_user
+        `,
+      ]);
+
+      const updatedRows = txRes[2] as Array<{
+        id: string;
+        username: string;
+        username_changed_at: string | Date;
+      }>;
+      if (updatedRows.length === 0) {
+        throw new ApiError(
+          "账号已被占用、尚未满 30 天冷却期或当前会话已变更，请刷新后重试",
+          409
+        );
+      }
+
+      const nextToken = await signSessionToken({
+        sid,
+        uid,
+        username: updatedRows[0].username,
+        role: user.role,
+      });
+      applyResponse((res) => {
+        res.cookies.set(
+          SESSION_COOKIE_NAME,
+          nextToken,
+          getSessionCookieOptions(req, SESSION_MAX_AGE_SECONDS)
+        );
+      });
+
+      return {
+        updated: true,
+        username: updatedRows[0].username,
+        usernameChangedAt: new Date(
+          updatedRows[0].username_changed_at
+        ).toISOString(),
       };
     }
 

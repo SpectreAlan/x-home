@@ -3,9 +3,12 @@
 import React, { useCallback, useEffect, useState } from "react";
 import {
   HardDrive,
+  Infinity as InfinityIcon,
   Lock,
+  Mail,
   RefreshCw,
   Shield,
+  Sliders,
   Trash2,
   UserCheck,
   UserX,
@@ -24,7 +27,9 @@ import type { AdminUserSummary } from "@/lib/types";
 import { useFieldErrors } from "@/lib/use-field-errors";
 import { formatFileSize } from "@/lib/vault-service";
 
-const DEFAULT_QUOTA_BYTES = 200 * 1024 * 1024;
+const QUOTA_PRESETS_MB = [50, 100, 200, 500, 1024] as const;
+const MIN_QUOTA_MB = 1;
+const MAX_QUOTA_MB = 10240;
 
 export default function AdminPage() {
   const { user, isUnlocked } = useVault();
@@ -40,8 +45,17 @@ export default function AdminPage() {
 
   const loading = !adminLoaded;
   const registrationEnabled = adminOverview.registrationEnabled;
+  const currentQuotaMb = adminOverview.userStorageQuotaMb || 100;
   const usersList = adminOverview.users;
   const [togglingReg, setTogglingReg] = useState(false);
+
+  // Global regular-user storage quota config state
+  const [quotaMbInput, setQuotaMbInput] = useState(String(currentQuotaMb));
+  const [savingQuota, setSavingQuota] = useState(false);
+
+  useEffect(() => {
+    setQuotaMbInput(String(currentQuotaMb));
+  }, [currentQuotaMb]);
 
   // Delete confirmation modal
   const [deleteTarget, setDeleteTarget] = useState<AdminUserSummary | null>(
@@ -50,7 +64,7 @@ export default function AdminPage() {
   const [confirmUsername, setConfirmUsername] = useState("");
   const [deletingUser, setDeletingUser] = useState(false);
   const { markInvalid, clearFieldError, fieldErrorClass } =
-    useFieldErrors<"confirmUsername">();
+    useFieldErrors<"confirmUsername" | "quotaMb">();
 
   const handleManualRefresh = useCallback(async () => {
     try {
@@ -93,6 +107,53 @@ export default function AdminPage() {
       );
     } finally {
       setTogglingReg(false);
+    }
+  };
+
+  const handleSaveStorageQuota = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const parsed = Number.parseInt(quotaMbInput.trim(), 10);
+    if (
+      !Number.isFinite(parsed) ||
+      String(parsed) !== quotaMbInput.trim() ||
+      parsed < MIN_QUOTA_MB ||
+      parsed > MAX_QUOTA_MB
+    ) {
+      markInvalid("quotaMb");
+      showToast(t("admin.quotaInvalidErr"), "error");
+      return;
+    }
+    clearFieldError("quotaMb");
+    setSavingQuota(true);
+    try {
+      const res = await securePost<{
+        userStorageQuotaMb: number;
+        userStorageQuotaBytes: number;
+      }>("/api/admin", {
+        action: "update-storage-quota",
+        quotaMb: parsed,
+      });
+      setAdminOverview((prev) => ({
+        ...prev,
+        userStorageQuotaMb: res.userStorageQuotaMb,
+        users: prev.users.map((u) =>
+          u.role === "admin"
+            ? { ...u, maxQuotaBytes: null }
+            : { ...u, maxQuotaBytes: res.userStorageQuotaBytes }
+        ),
+      }));
+      setQuotaMbInput(String(res.userStorageQuotaMb));
+      showToast(
+        t("admin.quotaSavedToast", { mb: res.userStorageQuotaMb }),
+        "success"
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : t("common.operationFailed"),
+        "error"
+      );
+    } finally {
+      setSavingQuota(false);
     }
   };
 
@@ -270,6 +331,89 @@ export default function AdminPage() {
           </div>
         </section>
 
+        {/* Global Regular User Storage Quota Configuration */}
+        <section className="ios-card rounded-[24px] p-5">
+          <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[#5856D6]/14 text-[#5856D6]">
+                <Sliders className="h-5 w-5" />
+              </div>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-base font-bold">
+                    {t("admin.quotaConfigTitle")}
+                  </h2>
+                  <span className="rounded-full bg-[#5856D6]/12 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[#5856D6]">
+                    {currentQuotaMb} MB
+                  </span>
+                </div>
+                <p className="mt-0.5 text-xs leading-relaxed text-[var(--ios-subtext)]">
+                  {t("admin.quotaConfigDesc")}
+                </p>
+              </div>
+            </div>
+
+            <form
+              onSubmit={handleSaveStorageQuota}
+              className="flex flex-col gap-2.5 sm:flex-row sm:items-center"
+            >
+              <div className="flex flex-wrap items-center gap-1.5">
+                {QUOTA_PRESETS_MB.map((preset) => {
+                  const selected = quotaMbInput.trim() === String(preset);
+                  return (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => {
+                        clearFieldError("quotaMb");
+                        setQuotaMbInput(String(preset));
+                      }}
+                      className={`rounded-xl px-2.5 py-1.5 font-mono text-xs font-semibold transition ${
+                        selected
+                          ? "bg-[var(--ios-tint)] text-white shadow-xs"
+                          : "bg-zinc-500/10 text-[var(--ios-subtext)] hover:bg-zinc-500/18 hover:text-[var(--ios-text)]"
+                      }`}
+                    >
+                      {preset >= 1024 ? `${preset / 1024}G` : `${preset}M`}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center gap-2">
+                <div className="relative flex items-center">
+                  <input
+                    type="number"
+                    min={MIN_QUOTA_MB}
+                    max={MAX_QUOTA_MB}
+                    step={1}
+                    value={quotaMbInput}
+                    onFocus={() => clearFieldError("quotaMb")}
+                    onChange={(e) => setQuotaMbInput(e.target.value)}
+                    aria-label={t("admin.quotaConfigTitle")}
+                    className={`ios-input w-28 rounded-xl py-2 pl-3 pr-10 font-mono text-sm ${fieldErrorClass("quotaMb")}`}
+                  />
+                  <span className="pointer-events-none absolute right-3 text-[11px] font-semibold text-[var(--ios-subtext)]">
+                    MB
+                  </span>
+                </div>
+                <button
+                  type="submit"
+                  disabled={
+                    savingQuota ||
+                    quotaMbInput.trim() === String(currentQuotaMb)
+                  }
+                  className="ios-btn-primary shrink-0 rounded-xl px-4 py-2 text-xs font-semibold disabled:opacity-45"
+                >
+                  {savingQuota
+                    ? t("admin.quotaSavingBtn")
+                    : t("admin.quotaSaveBtn")}
+                </button>
+              </div>
+            </form>
+          </div>
+        </section>
+
         {/* Users Quota & Lifecycle Management List */}
         <section className="space-y-3">
           <div className="flex items-center justify-between">
@@ -291,11 +435,16 @@ export default function AdminPage() {
           ) : (
             <div className="space-y-3">
               {usersList.map((u) => {
-                const quotaMax = u.maxQuotaBytes || DEFAULT_QUOTA_BYTES;
-                const quotaPct = Math.min(
-                  100,
-                  Math.round(((u.totalFileSize || 0) / quotaMax) * 100)
-                );
+                const isUnlimited =
+                  u.role === "admin" || u.maxQuotaBytes === null;
+                const quotaMax =
+                  u.maxQuotaBytes ?? currentQuotaMb * 1024 * 1024;
+                const quotaPct = isUnlimited
+                  ? 0
+                  : Math.min(
+                      100,
+                      Math.round(((u.totalFileSize || 0) / Math.max(1, quotaMax)) * 100)
+                    );
                 return (
                   <div
                     key={u.id}
@@ -309,6 +458,14 @@ export default function AdminPage() {
                         {u.role === "admin" && (
                           <span className="rounded-full bg-[#FF3B30]/12 px-2 py-0.5 text-[10px] font-semibold text-[#FF3B30]">
                             {t("common.admin")}
+                          </span>
+                        )}
+                        {u.email && (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-zinc-500/10 px-2 py-0.5 font-mono text-[10px] font-medium text-[var(--ios-subtext)]">
+                            <Mail className="h-2.5 w-2.5 shrink-0" />
+                            <span className="max-w-[200px] truncate">
+                              {u.email}
+                            </span>
                           </span>
                         )}
                         {!u.isActive && (
@@ -350,29 +507,45 @@ export default function AdminPage() {
                         )}
                       </div>
 
-                      {/* Storage Quota Progress Bar */}
+                      {/* Storage Quota Progress Bar or Admin Unlimited Badge */}
                       <div className="max-w-sm space-y-1 pt-0.5">
-                        <div className="flex items-center justify-between text-[11px] text-[var(--ios-subtext)]">
+                        <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--ios-subtext)]">
                           <span>{t("admin.storageQuota")}</span>
-                          <span className="font-mono">
-                            {formatFileSize(u.totalFileSize)} /{" "}
-                            {formatFileSize(quotaMax)} ({quotaPct}%)
-                          </span>
+                          {isUnlimited ? (
+                            <span className="inline-flex items-center gap-1.5 font-mono">
+                              <span>{formatFileSize(u.totalFileSize)} /</span>
+                              <span className="inline-flex items-center gap-0.5 rounded-full bg-[#34C759]/14 px-2 py-0.5 font-sans text-[10px] font-semibold text-[#248A3D] dark:text-[#30D158]">
+                                <InfinityIcon className="h-3 w-3" />
+                                {t("admin.quotaUnlimitedBadge")}
+                              </span>
+                            </span>
+                          ) : (
+                            <span className="font-mono">
+                              {formatFileSize(u.totalFileSize)} /{" "}
+                              {formatFileSize(quotaMax)} ({quotaPct}%)
+                            </span>
+                          )}
                         </div>
-                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-500/15">
-                          <div
-                            className={`h-full rounded-full transition-all ${
-                              quotaPct >= 85
-                                ? "bg-[#FF3B30]"
-                                : quotaPct >= 60
-                                  ? "bg-[#FF9500]"
-                                  : "bg-[var(--ios-tint)]"
-                            }`}
-                            style={{
-                              width: `${Math.max(quotaPct, u.totalFileSize > 0 ? 2 : 0)}%`,
-                            }}
-                          />
-                        </div>
+                        {isUnlimited ? (
+                          <p className="text-[10px] text-[var(--ios-subtext)]/80">
+                            {t("admin.quotaAdminUnlimited")}
+                          </p>
+                        ) : (
+                          <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-500/15">
+                            <div
+                              className={`h-full rounded-full transition-all ${
+                                quotaPct >= 85
+                                  ? "bg-[#FF3B30]"
+                                  : quotaPct >= 60
+                                    ? "bg-[#FF9500]"
+                                    : "bg-[var(--ios-tint)]"
+                              }`}
+                              style={{
+                                width: `${Math.max(quotaPct, u.totalFileSize > 0 ? 2 : 0)}%`,
+                              }}
+                            />
+                          </div>
+                        )}
                       </div>
                     </div>
 

@@ -49,7 +49,7 @@ const OTP_COOLDOWN_SECONDS = 45;
 
 const authenticateSchema = z.object({
   action: z.literal("authenticate").optional(),
-  username: z.string().trim().min(1, "请输入用户名").max(64),
+  username: z.string().trim().min(1, "请输入账号或绑定邮箱").max(120),
   password: z.string().min(1, "请输入登录密码").max(128),
 });
 
@@ -262,10 +262,16 @@ export const POST = withEncryptedApi(
     }
 
     const db = getDb();
+    const identifier = parsed.data.username.trim();
+    const isEmailLogin = identifier.includes("@");
     const [user] = await db
       .select()
       .from(users)
-      .where(eq(users.username, parsed.data.username))
+      .where(
+        isEmailLogin
+          ? eq(users.email, identifier.toLowerCase())
+          : eq(users.username, identifier)
+      )
       .limit(1);
 
     const isTrustedDeviceForUser = Boolean(

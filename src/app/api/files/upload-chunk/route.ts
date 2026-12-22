@@ -4,6 +4,7 @@ import { z } from "zod";
 import { getDb, getNeonSql } from "@/db";
 import { files, uploadChunks } from "@/db/schema";
 import { ApiError, withEncryptedApi } from "@/lib/api-wrapper";
+import { getUserStorageQuotaMb } from "@/lib/bootstrap";
 import {
   R2UploadError,
   buildStoragePath,
@@ -16,7 +17,6 @@ export const dynamic = "force-dynamic";
 const MAX_TOTAL_CHUNKS = 12;
 const MAX_SINGLE_CHUNK_BYTES = Math.ceil(2.6 * 1024 * 1024); // 2.6 MB raw
 const MAX_SINGLE_FILE_BYTES = 25 * 1024 * 1024; // 25 MB
-const MAX_USER_QUOTA_BYTES = 200 * 1024 * 1024; // 200 MB per user
 const MAX_USER_FILE_COUNT = 500;
 const UPLOAD_SESSION_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours
 const BASE64_REGEX = /^[A-Za-z0-9+/]+={0,2}$/;
@@ -61,13 +61,17 @@ export const POST = withEncryptedApi(
     );
     const expiresAt = new Date(Date.now() + UPLOAD_SESSION_TTL_MS).toISOString();
 
+    // 动态读取管理员配置的普通用户全局存储配额（默认 100 MB）；管理员账号配额无限制
+    const userQuotaMb = await getUserStorageQuotaMb();
+    const userQuotaBytes = userQuotaMb * 1024 * 1024;
+
     // Step 1: Atomic reservation holding strict global lock order (`user-sec` -> `upload-quota`),
     // verifying target user is STILL active & NOT deleting, and counting BOTH active files AND staged file_ids
     const neonSql = getNeonSql();
     const txResults = await neonSql.transaction((tx) => [
       tx`SELECT pg_advisory_xact_lock(hashtext(${`user-sec:${ownerId}`}))`,
       tx`SELECT pg_advisory_xact_lock(hashtext(${`upload-quota:${ownerId}`}))`,
-      tx`SELECT is_active, deleting_at FROM users WHERE id = ${ownerId}::uuid LIMIT 1`,
+      tx`SELECT role, is_active, deleting_at FROM users WHERE id = ${ownerId}::uuid LIMIT 1`,
       tx`SELECT id FROM files WHERE id = ${fileId}::uuid LIMIT 1`,
       tx`
         SELECT
@@ -116,29 +120,35 @@ export const POST = withEncryptedApi(
               AND (chunk_index = ${data.chunkIndex}::int OR total_chunks != ${data.totalChunks}::int)
           )
           AND (
-            (SELECT count(*) FROM files WHERE user_id = ${ownerId}::uuid AND deleting_at IS NULL AND (expires_at IS NULL OR expires_at > now()))
-            + (
-              SELECT count(DISTINCT file_id) FROM upload_chunks
-              WHERE user_id = ${ownerId}::uuid
-                AND file_id != ${fileId}::uuid
-                AND status IN ('uploading', 'finalizing', 'pending_reconcile')
-                AND expires_at > now()
-            )
-          ) < ${MAX_USER_FILE_COUNT}::int
-          AND (
             (SELECT coalesce(sum(chunk_size), 0)::bigint FROM upload_chunks WHERE user_id = ${ownerId}::uuid AND file_id = ${fileId}::uuid)
             + ${actualSize}::bigint
           ) <= ${MAX_SINGLE_FILE_BYTES}::bigint
           AND (
-            (SELECT coalesce(sum(file_size), 0)::bigint FROM files WHERE user_id = ${ownerId}::uuid AND deleting_at IS NULL AND (expires_at IS NULL OR expires_at > now()))
-            + (SELECT coalesce(sum(chunk_size), 0)::bigint FROM upload_chunks WHERE user_id = ${ownerId}::uuid AND status IN ('uploading', 'finalizing', 'pending_reconcile') AND expires_at > now())
-            + ${actualSize}::bigint
-          ) <= ${MAX_USER_QUOTA_BYTES}::bigint
+            EXISTS (SELECT 1 FROM users WHERE id = ${ownerId}::uuid AND role = 'admin')
+            OR (
+              (
+                (SELECT count(*) FROM files WHERE user_id = ${ownerId}::uuid AND deleting_at IS NULL AND (expires_at IS NULL OR expires_at > now()))
+                + (
+                  SELECT count(DISTINCT file_id) FROM upload_chunks
+                  WHERE user_id = ${ownerId}::uuid
+                    AND file_id != ${fileId}::uuid
+                    AND status IN ('uploading', 'finalizing', 'pending_reconcile')
+                    AND expires_at > now()
+                )
+              ) < ${MAX_USER_FILE_COUNT}::int
+              AND (
+                (SELECT coalesce(sum(file_size), 0)::bigint FROM files WHERE user_id = ${ownerId}::uuid AND deleting_at IS NULL AND (expires_at IS NULL OR expires_at > now()))
+                + (SELECT coalesce(sum(chunk_size), 0)::bigint FROM upload_chunks WHERE user_id = ${ownerId}::uuid AND status IN ('uploading', 'finalizing', 'pending_reconcile') AND expires_at > now())
+                + ${actualSize}::bigint
+              ) <= ${userQuotaBytes}::bigint
+            )
+          )
         RETURNING id
       `,
     ]);
 
     const targetUserState = (txResults[2] as Array<{
+      role: string;
       is_active: boolean;
       deleting_at: string | Date | null;
     }>)[0];
@@ -173,22 +183,24 @@ export const POST = withEncryptedApi(
         throw new ApiError("分片总数与已上传分片不一致", 400);
       }
       if (
-        (fileStats?.file_cnt || 0) + (pendingStats?.other_staged_files || 0) >=
-        MAX_USER_FILE_COUNT
-      ) {
-        throw new ApiError("已达到单用户最大文件数量上限（500 个）", 403);
-      }
-      if (
         Number(sameFileStats?.same_file_bytes || 0) + actualSize >
         MAX_SINGLE_FILE_BYTES
       ) {
         throw new ApiError("单文件总大小超出 25 MB 上限", 413);
       }
-      const used =
-        Number(fileStats?.active_bytes || 0) +
-        Number(pendingStats?.pending_bytes || 0);
-      if (used + actualSize > MAX_USER_QUOTA_BYTES) {
-        throw new ApiError("已超出个人存储空间配额（200 MB）", 413);
+      if (targetUserState.role !== "admin") {
+        if (
+          (fileStats?.file_cnt || 0) + (pendingStats?.other_staged_files || 0) >=
+          MAX_USER_FILE_COUNT
+        ) {
+          throw new ApiError("已达到单用户最大文件数量上限（500 个）", 403);
+        }
+        const used =
+          Number(fileStats?.active_bytes || 0) +
+          Number(pendingStats?.pending_bytes || 0);
+        if (used + actualSize > userQuotaBytes) {
+          throw new ApiError(`已超出个人存储空间配额（${userQuotaMb} MB）`, 413);
+        }
       }
       throw new ApiError("上传配额预留失败，请重试", 409);
     }

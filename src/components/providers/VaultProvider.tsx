@@ -208,18 +208,11 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
         setUser(null);
       }
     };
-    const onAntiDebugLock = () => {
-      clearMemoryVault();
-      setUser((prev) => (prev ? { ...prev, isLocked: true } : prev));
-      securePost("/api/auth/lock-state", { action: "lock" }).catch(() => {});
-    };
     window.addEventListener("xhome:server-locked", onServerLocked);
     window.addEventListener("xhome:session-revoked", onSessionRevoked);
-    window.addEventListener("xhome:anti-debug-lock", onAntiDebugLock);
     return () => {
       window.removeEventListener("xhome:server-locked", onServerLocked);
       window.removeEventListener("xhome:session-revoked", onSessionRevoked);
-      window.removeEventListener("xhome:anti-debug-lock", onAntiDebugLock);
     };
   }, [clearMemoryVault, refreshProfile, showToast, t]);
 

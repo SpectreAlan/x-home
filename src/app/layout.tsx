@@ -6,7 +6,6 @@ import { ThemeProvider } from "@/components/providers/ThemeProvider";
 import { ToastProvider } from "@/components/providers/ToastProvider";
 import { VaultDataProvider } from "@/components/providers/VaultDataProvider";
 import { VaultProvider } from "@/components/providers/VaultProvider";
-import { AntiDebugGuard } from "@/components/security/AntiDebugGuard";
 
 export const metadata: Metadata = {
   title: "xHome — 个人加密工作空间",
@@ -42,7 +41,6 @@ export default function RootLayout({
   return (
     <html lang="zh-CN" suppressHydrationWarning>
       <body className="antialiased selection:bg-[#007AFF]/20">
-        <AntiDebugGuard />
         <ThemeProvider>
           <I18nProvider>
             <ToastProvider>

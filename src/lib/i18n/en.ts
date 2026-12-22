@@ -988,6 +988,4 @@ export const enMessages: Record<TranslationKey, string> = {
   "vaultService.extractFailed": "Extraction failed: wrong archive password or corrupted file",
   "vaultService.fileTooLarge": "File size limit is 25 MB",
   "vaultService.decryptFailedTitle": "[Decryption failed]",
-  "antiDebug.title": "xHome Security Protection Triggered",
-  "antiDebug.desc": "Developer tools detected. Your session has been locked. Please close DevTools and refresh.",
 };

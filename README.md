@@ -68,7 +68,7 @@ flowchart TB
 ```text
 src/
 ├── app/
-│   ├── layout.tsx                    # 根布局：AntiDebugGuard → Theme → Toast → Confirm → Vault → VaultData
+│   ├── layout.tsx                    # 根布局：Theme → I18n → Toast → Confirm → Vault → VaultData
 │   ├── page.tsx                      # 首页工作台（全局内存搜索、日历/今日待办、置顶常用区）
 │   ├── login/ & register/            # 登录（账号密码 + 多渠道自由选择 OTP + Vault Key）与注册页
 │   ├── notes/ bookmarks/ totp/       # 加密便签（含附件）、收藏网站密码库、2FA 令牌
@@ -87,8 +87,7 @@ src/
 │   │   ├── VaultProvider.tsx         # 身份会话、非导出 CryptoKey 内存管理、自动锁屏倒计时与心跳
 │   │   ├── VaultDataProvider.tsx     # 全局纯内存 SWR 状态缓存（首次骨架屏，切页秒开 + 无感刷新）
 │   │   └── ConfirmProvider.tsx       # 全局 iOS 毛玻璃删除确认弹窗
-│   ├── ui/                           # VaultLockOverlay / ReminderWatcher / TotpCodeDisplay / IosModal 等
-│   └── security/AntiDebugGuard.tsx   # 生产环境反控制台调试与自动锁屏触发
+│   └── ui/                           # VaultLockOverlay / ReminderWatcher / TotpCodeDisplay / IosModal 等
 ├── db/
 │   ├── schema.ts & sync.ts           # Drizzle PostgreSQL 表结构与幂等建表 DDL
 │   ├── push.ts & seed.ts             # 建表脚本与管理员初始化脚本
@@ -185,8 +184,8 @@ flowchart LR
 | `ADMIN_USERNAME` | 是 | 管理员用户名（默认 `xHome`） |
 | `ADMIN_INIT_PASSWORD` / `ADMIN_INIT_VAULT_KEY` / `ADMIN_INIT_PUSHKEY` | 仅首次 | 管理员初始化凭证（密码与 Vault Key 均 ≥12 位且互不相同）。**初始化完成后请离线备份并从线上环境变量删除！** |
 | `R2_ACCOUNT_ID` / `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY` / `R2_BUCKET_NAME` / `R2_KEY_PREFIX` | 是 | Cloudflare R2 对象存储配置（S3 兼容 API 令牌，需目标桶 `Object Read & Write` 权限；可选 `R2_ENDPOINT` 指定自定义/EU 端点） |
+| `RESEND_API_KEY` / `RESEND_FROM_EMAIL` | 推荐 | Resend 邮件 API 密钥与已验证发件地址（用于邮箱注册、邮箱登录验证码、事件提醒与告警） |
 | `PUSHDEER_ENDPOINT` | 否 | 默认 `https://api2.pushdeer.com/message/push` |
-| `ENABLE_OBFUSCATION` / `NEXT_PUBLIC_DISABLE_ANTIDEBUG` | 否 | 生产默认开启前端混淆与反调试保护 |
 
 > **Vercel BotID**：部署至 Vercel（`VERCEL=1`）时自动启用，请在 Vercel Dashboard → **Firewall → BotID** 中开启项目级 BotID 开关。
 
@@ -213,10 +212,9 @@ pnpm db:seed   # 按环境变量初始化管理员账号与系统配置
 ## 常用开发与运维命令
 
 ```bash
-pnpm dev                  # 启动本地开发服务器（不启用混淆与反调试）
-pnpm build                # 生产构建（关闭 SourceMap，默认启用客户端代码混淆）
-pnpm build:plain          # 无混淆生产构建（用于排查构建问题）
-pnpm test:security        # 运行全部 24 组安全与密码学单元测试
+pnpm dev                  # 启动本地开发服务器
+pnpm build                # 生产构建（Next.js SWC 原生压缩，关闭 SourceMap，高性能零混淆开销）
+pnpm test:security        # 运行全部 32 组安全与密码学单元测试
 pnpm test:concurrency     # 针对独立测试 PostgreSQL 运行并发与故障注入测试
 pnpm db:push              # 幂等创建 PostgreSQL 表结构
 pnpm db:seed              # 初始化管理员账号与系统配置

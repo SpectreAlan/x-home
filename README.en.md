@@ -68,7 +68,7 @@ flowchart TB
 ```text
 src/
 ├── app/
-│   ├── layout.tsx                    # Root layout: AntiDebugGuard → Theme → Toast → Confirm → Vault → VaultData
+│   ├── layout.tsx                    # Root layout: Theme → I18n → Toast → Confirm → Vault → VaultData
 │   ├── page.tsx                      # Home dashboard (global in-memory search, calendar/today widgets, pinned items)
 │   ├── login/ & register/            # 3-factor login (Password + Multi-Channel OTP Selection + Vault Key) & registration
 │   ├── notes/ bookmarks/ totp/       # Encrypted notes (with attachments), bookmark vault, 2FA authenticator
@@ -87,8 +87,7 @@ src/
 │   │   ├── VaultProvider.tsx         # Session state, non-extractable CryptoKey in RAM, auto-lock timer & heartbeat
 │   │   ├── VaultDataProvider.tsx     # In-memory SWR store (skeleton on first load, instant switch + silent revalidate)
 │   │   └── ConfirmProvider.tsx       # Global iOS frosted-glass delete confirmation modal
-│   ├── ui/                           # VaultLockOverlay / ReminderWatcher / TotpCodeDisplay / IosModal, etc.
-│   └── security/AntiDebugGuard.tsx   # Production anti-DevTools & auto-lock guard
+│   └── ui/                           # VaultLockOverlay / ReminderWatcher / TotpCodeDisplay / IosModal, etc.
 ├── db/
 │   ├── schema.ts & sync.ts           # Drizzle PostgreSQL schema & idempotent DDL
 │   ├── push.ts & seed.ts             # Schema sync & initial admin bootstrap scripts
@@ -185,8 +184,8 @@ Copy [.env.example](./.env.example) to `.env.local` (and configure in Vercel Pro
 | `ADMIN_USERNAME` | Yes | Admin username (default `xHome`) |
 | `ADMIN_INIT_PASSWORD` / `ADMIN_INIT_VAULT_KEY` / `ADMIN_INIT_PUSHKEY` | Initial only | Initial admin credentials (password & Vault Key ≥12 chars and distinct). **Back up offline and remove from runtime env vars after bootstrap!** |
 | `R2_ACCOUNT_ID` / `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY` / `R2_BUCKET_NAME` / `R2_KEY_PREFIX` | Yes | Cloudflare R2 S3-compatible bucket settings (API token with `Object Read & Write` on target bucket; optional `R2_ENDPOINT` for custom/EU endpoints) |
+| `RESEND_API_KEY` / `RESEND_FROM_EMAIL` | Recommended | Resend API key & verified sender address (for email registration, OTP, reminders & alerts) |
 | `PUSHDEER_ENDPOINT` | No | Defaults to `https://api2.pushdeer.com/message/push` |
-| `ENABLE_OBFUSCATION` / `NEXT_PUBLIC_DISABLE_ANTIDEBUG` | No | Production enables client obfuscation & anti-DevTools by default |
 
 > **Vercel BotID**: Automatically activated on Vercel (`VERCEL=1`). Enable BotID in **Vercel Dashboard → Firewall → BotID**.
 
@@ -213,10 +212,9 @@ Add two secrets under your GitHub repository's **Settings → Secrets and variab
 ## Development & Operations Commands
 
 ```bash
-pnpm dev                  # Start local dev server (obfuscation & anti-debug disabled)
-pnpm build                # Production build (SourceMaps off, client obfuscation enabled)
-pnpm build:plain          # Production build without obfuscation (for build diagnostics)
-pnpm test:security        # Run all 24 security & cryptography unit test suites
+pnpm dev                  # Start local dev server
+pnpm build                # Production build (native Next.js SWC minify, SourceMaps off, zero obfuscation overhead)
+pnpm test:security        # Run all 32 security & cryptography unit test suites
 pnpm test:concurrency     # Run concurrency & fault-injection tests against an isolated test DB
 pnpm db:push              # Idempotently create PostgreSQL schema
 pnpm db:seed              # Bootstrap initial admin account & config

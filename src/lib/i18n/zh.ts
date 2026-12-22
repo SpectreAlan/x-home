@@ -986,8 +986,6 @@ export const zhMessages = {
   "vaultService.extractFailed": "解压失败：压缩包密码错误或文件已损坏",
   "vaultService.fileTooLarge": "单个文件上限为 25 MB",
   "vaultService.decryptFailedTitle": "[解密失败]",
-  "antiDebug.title": "xHome 安全保护已触发",
-  "antiDebug.desc": "检测到开发者调试环境，会话已锁定。请关闭调试工具后刷新页面。",
 } as const;
 
 export type TranslationKey = keyof typeof zhMessages;

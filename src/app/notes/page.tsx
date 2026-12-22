@@ -981,7 +981,7 @@ function NotesContent() {
                             {att.originalName}
                           </p>
                           <p className="text-[10px] text-[var(--ios-subtext)]">
-                            {t("notes.storedOnGithub", {
+                            {t("notes.storedOnR2", {
                               size: formatFileSize(att.originalSize),
                             })}
                           </p>

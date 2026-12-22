@@ -9,7 +9,7 @@ import { cleanupExpiredRecords } from "@/lib/cleanup";
 import {
   drainClaimedOutboxTasks,
   type ClaimedOutboxTask,
-} from "@/lib/github-storage";
+} from "@/lib/r2-storage";
 import { normalizeUuid } from "@/lib/uuid";
 
 export const dynamic = "force-dynamic";
@@ -250,7 +250,7 @@ export const POST = withEncryptedApi(
     }
 
     // action === "delete": atomically delete the note, delete any attached files,
-    // and enqueue all attached GitHub chunks into `pending_storage_deletions` in ONE transaction!
+    // and enqueue all attached R2 chunks into `pending_storage_deletions` in ONE transaction!
     const noteId = normalizeUuid(data.id);
     const claimToken = crypto.randomUUID();
     const neonSql = getNeonSql();
@@ -272,13 +272,13 @@ export const POST = withEncryptedApi(
         ),
         enqueued AS (
           INSERT INTO pending_storage_deletions (
-            owner_user_id, storage_path, storage_sha, attempts,
+            owner_user_id, storage_path, storage_etag, attempts,
             claim_token, lease_expires_at, next_retry_at
           )
           SELECT
             ${ownerId}::uuid,
             elem->>'path',
-            elem->>'sha',
+            elem->>'etag',
             0,
             ${claimToken}::text,
             now() + interval '2 minutes',
@@ -286,17 +286,17 @@ export const POST = withEncryptedApi(
           FROM deleted_attachments f,
                jsonb_array_elements(f.storage_chunks) AS elem
           WHERE elem->>'path' IS NOT NULL
-            AND elem->>'sha' IS NOT NULL
+            AND elem->>'etag' IS NOT NULL
             AND NOT EXISTS (
               SELECT 1 FROM pending_storage_deletions p
               WHERE p.storage_path = elem->>'path'
             )
-          RETURNING id, storage_path, storage_sha
+          RETURNING id, storage_path, storage_etag
         )
         SELECT
           (SELECT id FROM deleted_note LIMIT 1) AS deleted_id,
           COALESCE(
-            (SELECT jsonb_agg(jsonb_build_object('id', id, 'storagePath', storage_path, 'storageSha', storage_sha)) FROM enqueued),
+            (SELECT jsonb_agg(jsonb_build_object('id', id, 'storagePath', storage_path, 'storageEtag', storage_etag)) FROM enqueued),
             '[]'::jsonb
           ) AS tasks
       `,

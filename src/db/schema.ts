@@ -13,7 +13,7 @@ import {
 
 export interface StorageChunkRef {
   path: string;
-  sha: string;
+  etag: string;
   size: number;
   index: number;
 }
@@ -248,7 +248,7 @@ export const files = pgTable(
     userId: uuid("user_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
-    /** Non-null when this encrypted GitHub file belongs to a Note as an attachment */
+    /** Non-null when this encrypted R2 file belongs to a Note as an attachment */
     noteId: uuid("note_id"),
     isPinned: boolean("is_pinned").default(false).notNull(),
     storageChunks: jsonb("storage_chunks")
@@ -288,7 +288,7 @@ export const uploadChunks = pgTable(
     chunkIndex: integer("chunk_index").notNull(),
     totalChunks: integer("total_chunks").notNull(),
     storagePath: text("storage_path").notNull(),
-    storageSha: text("storage_sha").notNull(),
+    storageEtag: text("storage_etag").notNull(),
     chunkSize: integer("chunk_size").notNull(),
     status: text("status", {
       enum: ["uploading", "pending_reconcile", "finalizing", "cleaning"],
@@ -320,7 +320,7 @@ export const pendingStorageDeletions = pgTable(
     /** Optional owning user ID (intentionally NO FK cascade so account deletion never drops outbox tasks) */
     ownerUserId: uuid("owner_user_id"),
     storagePath: text("storage_path").notNull(),
-    storageSha: text("storage_sha").notNull(),
+    storageEtag: text("storage_etag").notNull(),
     attempts: integer("attempts").default(0).notNull(),
     notFoundChecks: integer("not_found_checks").default(0).notNull(),
     claimToken: text("claim_token"),

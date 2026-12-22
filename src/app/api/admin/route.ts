@@ -14,10 +14,10 @@ import {
 import { ApiError, withEncryptedApi } from "@/lib/api-wrapper";
 import { CONFIG_KEY_REG_ENABLED, getSystemPublicConfig } from "@/lib/bootstrap";
 import {
-  RECONCILE_SHA_SENTINEL,
+  RECONCILE_ETAG_SENTINEL,
   drainClaimedOutboxTasks,
   type ClaimedOutboxTask,
-} from "@/lib/github-storage";
+} from "@/lib/r2-storage";
 import { normalizeUuid } from "@/lib/uuid";
 
 export const dynamic = "force-dynamic";
@@ -282,13 +282,13 @@ export const POST = withEncryptedApi(
         `,
         tx`
           INSERT INTO pending_storage_deletions (
-            owner_user_id, storage_path, storage_sha, attempts,
+            owner_user_id, storage_path, storage_etag, attempts,
             claim_token, lease_expires_at, next_retry_at
           )
           SELECT
             ${targetId}::uuid,
             elem->>'path',
-            elem->>'sha',
+            elem->>'etag',
             0,
             ${claimToken},
             now() + interval '2 minutes',
@@ -297,34 +297,34 @@ export const POST = withEncryptedApi(
                jsonb_array_elements(f.storage_chunks) AS elem
           WHERE f.user_id = ${targetId}::uuid
             AND elem->>'path' IS NOT NULL
-            AND elem->>'sha' IS NOT NULL
+            AND elem->>'etag' IS NOT NULL
             AND NOT EXISTS (
               SELECT 1 FROM pending_storage_deletions p
               WHERE p.storage_path = elem->>'path'
             )
-          RETURNING id, storage_path, storage_sha
+          RETURNING id, storage_path, storage_etag
         `,
         tx`
           INSERT INTO pending_storage_deletions (
-            owner_user_id, storage_path, storage_sha, attempts,
+            owner_user_id, storage_path, storage_etag, attempts,
             claim_token, lease_expires_at, last_error, next_retry_at
           )
           SELECT
             ${targetId}::uuid,
             c.storage_path,
-            CASE WHEN c.storage_sha = 'pending' THEN ${RECONCILE_SHA_SENTINEL}::text ELSE c.storage_sha END,
+            CASE WHEN c.storage_etag = 'pending' THEN ${RECONCILE_ETAG_SENTINEL}::text ELSE c.storage_etag END,
             0,
-            CASE WHEN c.storage_sha = 'pending' THEN NULL::text ELSE ${claimToken}::text END,
-            CASE WHEN c.storage_sha = 'pending' THEN NULL::timestamptz ELSE now() + interval '2 minutes' END,
-            CASE WHEN c.storage_sha = 'pending' THEN 'Pending remote reconciliation during account deletion'::text ELSE NULL::text END,
-            CASE WHEN c.storage_sha = 'pending' THEN now() + interval '2 minutes' ELSE now() END
+            CASE WHEN c.storage_etag = 'pending' THEN NULL::text ELSE ${claimToken}::text END,
+            CASE WHEN c.storage_etag = 'pending' THEN NULL::timestamptz ELSE now() + interval '2 minutes' END,
+            CASE WHEN c.storage_etag = 'pending' THEN 'Pending remote reconciliation during account deletion'::text ELSE NULL::text END,
+            CASE WHEN c.storage_etag = 'pending' THEN now() + interval '2 minutes' ELSE now() END
           FROM upload_chunks c
           WHERE c.user_id = ${targetId}::uuid
             AND NOT EXISTS (
               SELECT 1 FROM pending_storage_deletions p
               WHERE p.storage_path = c.storage_path
             )
-          RETURNING id, storage_path, storage_sha
+          RETURNING id, storage_path, storage_etag
         `,
         tx`DELETE FROM files WHERE user_id = ${targetId}::uuid RETURNING id`,
         tx`DELETE FROM upload_chunks WHERE user_id = ${targetId}::uuid`,
@@ -342,12 +342,12 @@ export const POST = withEncryptedApi(
       const fileOutboxRows = phase1Res[6] as Array<{
         id: string;
         storage_path: string;
-        storage_sha: string;
+        storage_etag: string;
       }>;
       const chunkOutboxRows = phase1Res[7] as Array<{
         id: string;
         storage_path: string;
-        storage_sha: string;
+        storage_etag: string;
       }>;
       const purgedFileRows = phase1Res[8] as Array<{ id: string }>;
 
@@ -355,11 +355,11 @@ export const POST = withEncryptedApi(
         ...fileOutboxRows,
         ...chunkOutboxRows,
       ]
-        .filter((r) => r.storage_sha !== RECONCILE_SHA_SENTINEL)
+        .filter((r) => r.storage_etag !== RECONCILE_ETAG_SENTINEL)
         .map((r) => ({
           id: r.id,
           storagePath: r.storage_path,
-          storageSha: r.storage_sha,
+          storageEtag: r.storage_etag,
         }));
 
       // Phase 2: Best-effort immediate purge of claimed outbox tasks within 8s serverless budget

@@ -17,12 +17,12 @@ import {
 import { decryptWithServerKey } from "./crypto/server-crypto";
 import { claimAndDeleteExpiredFilesWithOutbox } from "./file-deletion";
 import {
-  RECONCILE_SHA_SENTINEL,
-  deleteChunkFromGitHub,
+  RECONCILE_ETAG_SENTINEL,
+  deleteChunkFromR2,
   deleteFileChunksWithRetryQueue,
   drainClaimedOutboxTasks,
-  inspectGitHubObject,
-} from "./github-storage";
+  inspectR2Object,
+} from "./r2-storage";
 import { parseStoredPushChannels, sendReminderAlert } from "./push";
 import { normalizeUuid } from "./uuid";
 
@@ -109,7 +109,7 @@ export async function cleanupExpiredRecords(
   for (const chunk of stuckChunks) {
     const normFileId = normalizeUuid(chunk.fileId);
     const nextStatus =
-      chunk.storageSha === "pending" ? "pending_reconcile" : "uploading";
+      chunk.storageEtag === "pending" ? "pending_reconcile" : "uploading";
     const nextLeaseIso =
       nextStatus === "pending_reconcile"
         ? new Date(Date.now() + 2 * 60_000).toISOString()
@@ -243,10 +243,10 @@ export async function cleanupExpiredRecords(
         continue;
       }
 
-      const inspected = await inspectGitHubObject(c.storagePath);
+      const inspected = await inspectR2Object(c.storagePath);
       if (inspected.status === "exists") {
         await deleteFileChunksWithRetryQueue(
-          [{ path: c.storagePath, sha: inspected.sha }],
+          [{ path: c.storagePath, etag: inspected.etag }],
           { userId: c.userId, fileId: c.fileId }
         );
         await db.delete(uploadChunks).where(ownedClaimCond);
@@ -329,9 +329,9 @@ export async function cleanupExpiredRecords(
         continue;
       }
 
-      if (c.storageSha !== "pending") {
+      if (c.storageEtag !== "pending") {
         await deleteFileChunksWithRetryQueue(
-          [{ path: c.storagePath, sha: c.storageSha }],
+          [{ path: c.storagePath, etag: c.storageEtag }],
           { userId: c.userId, fileId: c.fileId }
         );
         await db.delete(uploadChunks).where(ownedClaimCond);
@@ -350,7 +350,7 @@ export async function cleanupExpiredRecords(
       await db
         .update(uploadChunks)
         .set({
-          status: c.storageSha === "pending" ? "pending_reconcile" : "uploading",
+          status: c.storageEtag === "pending" ? "pending_reconcile" : "uploading",
           claimToken: null,
           leaseExpiresAt: null,
         })
@@ -363,7 +363,7 @@ export async function cleanupExpiredRecords(
     }
   }
 
-  // 3. Process pending GitHub deletion retry queue with FOR UPDATE SKIP LOCKED lease,
+  // 3. Process pending Cloudflare R2 deletion retry queue with FOR UPDATE SKIP LOCKED lease,
   // strict separation of `attempts` (errors) vs `not_found_checks` (consecutive 404s),
   // and 3-state reference guard (`live` drop / `deleting` DEFER / `none` delete)!
   let pendingRetriesSucceeded = 0;
@@ -388,12 +388,12 @@ export async function cleanupExpiredRecords(
           LIMIT 30
           FOR UPDATE SKIP LOCKED
         )
-        RETURNING id, storage_path, storage_sha, attempts, not_found_checks
+        RETURNING id, storage_path, storage_etag, attempts, not_found_checks
       ` as unknown as Promise<
         Array<{
           id: string;
           storage_path: string;
-          storage_sha: string;
+          storage_etag: string;
           attempts: number;
           not_found_checks: number;
         }>
@@ -409,7 +409,7 @@ export async function cleanupExpiredRecords(
     pendingDeadLetterCount = deadLetterRows[0]?.cnt || 0;
     if (pendingDeadLetterCount > 0) {
       console.warn(
-        `[cleanup][ALERT] ${pendingDeadLetterCount} terminal GitHub deletion tasks require manual review`
+        `[cleanup][ALERT] ${pendingDeadLetterCount} terminal R2 deletion tasks require manual review`
       );
     }
 
@@ -420,9 +420,9 @@ export async function cleanupExpiredRecords(
       );
 
       // 3-state reference check:
-      // - "live": active file references it -> drop stale task without touching GitHub
+      // - "live": active file references it -> drop stale task without touching R2
       // - "deleting": file/account mid-deletion -> DEFER (NEVER drop!) without incrementing attempts
-      // - "none": safe to purge from GitHub
+      // - "none": safe to purge from R2
       const refState = await inspectStoragePathReference(item.storage_path);
       if (refState === "live") {
         await db.delete(pendingStorageDeletions).where(ownedTaskCond);
@@ -442,12 +442,11 @@ export async function cleanupExpiredRecords(
         continue;
       }
 
-      if (item.storage_sha === RECONCILE_SHA_SENTINEL) {
-        const inspected = await inspectGitHubObject(item.storage_path);
+      if (item.storage_etag === RECONCILE_ETAG_SENTINEL) {
+        const inspected = await inspectR2Object(item.storage_path);
         if (inspected.status === "exists") {
-          const delRes = await deleteChunkFromGitHub({
+          const delRes = await deleteChunkFromR2({
             path: item.storage_path,
-            sha: inspected.sha,
           });
           if (delRes.ok) {
             await db.delete(pendingStorageDeletions).where(ownedTaskCond);
@@ -458,7 +457,7 @@ export async function cleanupExpiredRecords(
             await db
               .update(pendingStorageDeletions)
               .set({
-                storageSha: inspected.sha,
+                storageEtag: inspected.etag,
                 attempts: nextAttempts,
                 notFoundChecks: 0,
                 claimToken: null,
@@ -506,9 +505,8 @@ export async function cleanupExpiredRecords(
         continue;
       }
 
-      const res = await deleteChunkFromGitHub({
+      const res = await deleteChunkFromR2({
         path: item.storage_path,
-        sha: item.storage_sha,
       });
       if (res.ok) {
         await db.delete(pendingStorageDeletions).where(ownedTaskCond);

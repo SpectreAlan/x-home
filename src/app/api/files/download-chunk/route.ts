@@ -6,8 +6,8 @@ import { ApiError, withEncryptedApi } from "@/lib/api-wrapper";
 import { bytesToBase64 } from "@/lib/crypto/encoding";
 import {
   assertSafeStoragePath,
-  downloadChunkFromGitHub,
-} from "@/lib/github-storage";
+  downloadChunkFromR2,
+} from "@/lib/r2-storage";
 import { normalizeUuid } from "@/lib/uuid";
 
 export const dynamic = "force-dynamic";
@@ -57,14 +57,14 @@ export const POST = withEncryptedApi(
       throw new ApiError("文件分片不存在", 404);
     }
 
-    // Re-verify canonical storage path ownership before hitting GitHub
+    // Re-verify canonical storage path ownership before hitting Cloudflare R2
     try {
       assertSafeStoragePath(chunk.path, ownerId, fileRow.id);
     } catch {
       throw new ApiError("文件路径归属校验失败，已拒绝下载", 403);
     }
 
-    const rawBytes = await downloadChunkFromGitHub(chunk.path, {
+    const rawBytes = await downloadChunkFromR2(chunk.path, {
       userId: ownerId,
       fileId: fileRow.id,
     });

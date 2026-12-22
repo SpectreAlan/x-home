@@ -715,7 +715,7 @@ export async function deleteReminder(id: string) {
   emitRemindersChanged();
 }
 
-// ---- Files CRUD (Client AES-256 ZIP + Chunked GitHub Upload) ----
+// ---- Files CRUD (Client AES-256 ZIP + Chunked Cloudflare R2 Upload) ----
 
 export async function fetchFiles(
   dek: CryptoKey,

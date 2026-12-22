@@ -4,7 +4,7 @@ import { z } from "zod";
 import { getDb, getNeonSql } from "@/db";
 import { uploadChunks, type StorageChunkRef } from "@/db/schema";
 import { ApiError, withEncryptedApi } from "@/lib/api-wrapper";
-import { assertSafeStoragePath, isValidGitSha } from "@/lib/github-storage";
+import { assertSafeStoragePath, isValidStorageEtag } from "@/lib/r2-storage";
 import { normalizeUuid } from "@/lib/uuid";
 
 export const dynamic = "force-dynamic";
@@ -58,7 +58,7 @@ export const POST = withEncryptedApi(
           eq(uploadChunks.userId, ownerId),
           eq(uploadChunks.fileId, fileId),
           eq(uploadChunks.status, "uploading"),
-          ne(uploadChunks.storageSha, "pending"),
+          ne(uploadChunks.storageEtag, "pending"),
           sql`${uploadChunks.expiresAt} > now()`
         )
       )
@@ -108,13 +108,13 @@ export const POST = withEncryptedApi(
           throw new ApiError("分片索引不连续或不一致", 400);
         }
         assertSafeStoragePath(c.storagePath, ownerId, fileId);
-        if (!isValidGitSha(c.storageSha)) {
+        if (!isValidStorageEtag(c.storageEtag)) {
           throw new ApiError("分片校验摘要异常", 400);
         }
         totalActualBytes += c.chunkSize;
         verifiedChunks.push({
           path: c.storagePath,
-          sha: c.storageSha,
+          etag: c.storageEtag,
           size: c.chunkSize,
           index: c.chunkIndex,
         });

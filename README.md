@@ -4,20 +4,20 @@
   <strong>简体中文</strong> | <a href="./README.en.md">English</a>
 </p>
 
-基于 **Next.js 15 (App Router)** + **Neon Postgres (Vercel 免费版)** + **GitHub Contents API 加密文件存储** + **多渠道可插拔推送 2FA（PushDeer / Bark / ntfy / Telegram Bot）** + **Vercel BotID** 构建的无独立后端、严格零知识端到端加密个人工作台。
+基于 **Next.js 15 (App Router)** + **Neon Postgres (Vercel 免费版)** + **Cloudflare R2 对象存储（10 GB 免费 + 零出口流量费）** + **多渠道可插拔推送 2FA（PushDeer / Bark / ntfy / Telegram Bot）** + **Vercel BotID** 构建的无独立后端、严格零知识端到端加密个人工作台。
 
 ---
 
 ## 核心功能模块
 
 - **首页工作台（`/`）**：全局纯内存即时搜索、快捷统计卡片、月度待办日历小组件、当日待办（支持一键完成/推进下轮重复周期）、常用置顶区（便签 / 收藏网站 / 2FA 令牌 / 文件）。
-- **工作便签（`/notes`）**：彩色标签分类、置顶、自定义销毁时效（TTL）、支持粘贴剪贴板截图与上传多附件（客户端 AES-256 加密直传 GitHub，删除便签原子级联清理附件）。
+- **工作便签（`/notes`）**：彩色标签分类、置顶、自定义销毁时效（TTL）、支持粘贴剪贴板截图与上传多附件（客户端 AES-256 加密直传 Cloudflare R2，删除便签原子级联清理附件）。
 - **收藏网站密码库（`/bookmarks`）**：加密保存网址、账号、密码、备注、强密码生成器、内嵌可选 **2FA TOTP 实时动态码**与一键复制。
 - **独立 2FA 令牌验证器（`/totp`）**：纯浏览器端 RFC 6238 Web Crypto 计算（支持 SHA1 / SHA256 / SHA512、6/8 位、自定义周期），支持手动输入、`otpauth://` 链接粘贴与本地 Canvas + `jsQR` 二维码图片/截图离线识别（图片不上传服务器）。
 - **提醒事项（`/reminders`）**：支持单次 / 每天 / 每周 / 每月 / 每年（公历 & **农历**）/ 自定义天数重复、自定义分钟/小时/天提前提醒、网页弹窗 + Web Audio 响铃 + 浏览器通知 + 离线定时手机推送（优先默认渠道并自动容灾切换，原子 CAS 去重防多端重复推送）。
-- **加密文件备份（`/files`）**：浏览器端自动生成 12 位无偏随机字母数字密码压缩为 WinZip **AES-256 加密 ZIP**（内部条目名匿名化为 `payload.bin`），按 2.2 MB 分片经加密信道上传至 GitHub 私有仓库；支持一键浏览器本地解密下载与时效自动销毁。
+- **加密文件备份（`/files`）**：浏览器端自动生成 12 位无偏随机字母数字密码压缩为 WinZip **AES-256 加密 ZIP**（内部条目名匿名化为 `payload.bin`），按 2.2 MB 分片经加密信道上传至 Cloudflare R2 存储桶；支持一键浏览器本地解密下载与时效自动销毁（物理删除即时释放空间）。
 - **安全与设置（`/settings`）**：**中英文双语国际化（登录/注册页实时切换，语言偏好写入数据库 `users.locale`，登录后自动按用户配置渲染并支持跨设备同步）**、服务端同步定时自动锁定（1~1440 分钟，按最后一次操作重新倒计时，切后台持续计时）、一键悬浮锁屏、外观主题切换、修改登录密码、**多推送渠道管理（PushDeer / Bark / ntfy / Telegram Bot 新增/编辑/删除/设默认，登录时自由选择接收渠道）**、在线轮换个人数据密钥（Vault Key）。
-- **严格零知识管理员控制台（`/admin`）**：仅保留系统注册通道开关、账号启停、级联删号（同步清理数据库与 GitHub 仓库文件）及全站/单用户条数与 `200 MB` 存储配额统计，**无任何解密或查看其他用户资料的后门**。
+- **严格零知识管理员控制台（`/admin`）**：仅保留系统注册通道开关、账号启停、级联删号（同步清理数据库与 Cloudflare R2 备份文件）及全站/单用户条数与 `200 MB` 存储配额统计，**无任何解密或查看其他用户资料的后门**。
 
 ---
 
@@ -44,7 +44,7 @@ flowchart TB
 
   subgraph Infra["外部基础设施（免费层）"]
     PG[("Neon PostgreSQL<br/>仅存业务密文 / 哈希 / 会话 / Outbox")]
-    GH[("GitHub 私有仓库<br/>仅存 AES-256 加密 ZIP 分片")]
+    GH[("Cloudflare R2 存储桶<br/>仅存 AES-256 加密 ZIP 分片")]
     PD["多渠道可插拔推送<br/>PushDeer / Bark / ntfy / Telegram<br/>登录 2FA 验证码 / 异常告警 / 提醒推送"]
   end
 
@@ -106,7 +106,7 @@ src/
     ├── session.ts                    # HttpOnly 会话 Cookie 与域分离受信任设备 Cookie HMAC-SHA256
     ├── rate-limit.ts                 # 内存突发限流 + PostgreSQL 原子共享入口限流 + 可信代理 IP 提取
     ├── file-deletion.ts & cleanup.ts # 事务性 Outbox 清理、三态引用保护、僵尸分片恢复与离线提醒派发
-    └── github-storage.ts             # GitHub Contents API 存取、404 鉴权消歧与路径防穿越校验
+    └── r2-storage.ts                 # Cloudflare R2 S3 SigV4 零依赖存取、404 存储桶鉴权消歧与路径防穿越校验
 ```
 
 ---
@@ -140,8 +140,8 @@ flowchart LR
 4. **纯内存零落盘**：解包后的 `DEK` 以 `extractable: false` 导入 Web Crypto，原始字节在 `finally` 块中 `.fill(0)` 清零；业务缓存（`VaultDataProvider`）仅驻留内存，锁屏或退出立即销毁。
 
 ### 第三层：加密文件备份（浏览器端双重加密 + 事务性清理）
-- **加密**：文件（含便签附件与粘贴截图）在浏览器端使用拒绝采样生成的 **12 位无偏随机字母数字密码**（$62^{12}$ 空间）打包为 WinZip **AES-256 加密 ZIP**；ZIP 内部文件名统一写死为 `payload.bin`，真实文件名与解压密码仅存放在 DEK 加密的数据库记录内，GitHub 仓库中不暴露任何文件名或内容明文。
-- **防穿越与防残留**：存储路径严格规范为 `xhome-files/<userId>/<fileId>-<128bitNonce>.zip(.partN)`，上传/下载/删除均校验路径归属；删除文件、删除含附件便签、删除账号或 TTL 过期均在单条 PostgreSQL `DELETE ... RETURNING` 事务中原子写入 `pending_storage_deletions`（Transactional Outbox），由即时排水 + Cron 结合三态引用检查（`live` / `deleting` / `none`）和 GitHub 404 分支可达性校验确保零残留且零误删。
+- **加密**：文件（含便签附件与粘贴截图）在浏览器端使用拒绝采样生成的 **12 位无偏随机字母数字密码**（$62^{12}$ 空间）打包为 WinZip **AES-256 加密 ZIP**；ZIP 内部文件名统一写死为 `payload.bin`，真实文件名与解压密码仅存放在 DEK 加密的数据库记录内，Cloudflare R2 中不暴露任何文件名或内容明文。
+- **防穿越与防残留**：对象键严格规范为 `xhome-files/<userId>/<fileId>-<128bitNonce>.zip(.partN)`，上传/下载/删除均校验路径归属；删除文件、删除含附件便签、删除账号或 TTL 过期均在单条 PostgreSQL `DELETE ... RETURNING` 事务中原子写入 `pending_storage_deletions`（Transactional Outbox），由即时排水 + Cron 结合三态引用检查（`live` / `deleting` / `none`）和 R2 存储桶 `HEAD` 可达性校验确保零残留且零误删。
 - **前端预览安全**：便签内联预览拦截 `.svg` / `image/svg+xml`，并对 `text/html`、`image/svg+xml`、`text/javascript` 等可脚本化 MIME 强制降级为 `application/octet-stream`。
 
 ### 第四层：认证、防撞库与锁屏门禁
@@ -184,7 +184,7 @@ flowchart LR
 | `CRON_SECRET` | 是 | `/api/cron/cleanup` Bearer 鉴权密钥（`openssl rand -hex 24`） |
 | `ADMIN_USERNAME` | 是 | 管理员用户名（默认 `xHome`） |
 | `ADMIN_INIT_PASSWORD` / `ADMIN_INIT_VAULT_KEY` / `ADMIN_INIT_PUSHKEY` | 仅首次 | 管理员初始化凭证（密码与 Vault Key 均 ≥12 位且互不相同）。**初始化完成后请离线备份并从线上环境变量删除！** |
-| `GITHUB_STORAGE_TOKEN` / `GITHUB_STORAGE_OWNER` / `GITHUB_STORAGE_REPO` / `GITHUB_STORAGE_BRANCH` / `GITHUB_STORAGE_DIR` | 是 | GitHub 加密文件备份仓库配置（Fine-grained PAT 仅需目标仓库 `Contents: Read and Write` 权限） |
+| `R2_ACCOUNT_ID` / `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY` / `R2_BUCKET_NAME` / `R2_KEY_PREFIX` | 是 | Cloudflare R2 对象存储配置（S3 兼容 API 令牌，需目标桶 `Object Read & Write` 权限；可选 `R2_ENDPOINT` 指定自定义/EU 端点） |
 | `PUSHDEER_ENDPOINT` | 否 | 默认 `https://api2.pushdeer.com/message/push` |
 | `ENABLE_OBFUSCATION` / `NEXT_PUBLIC_DISABLE_ANTIDEBUG` | 否 | 生产默认开启前端混淆与反调试保护 |
 
@@ -206,7 +206,7 @@ pnpm db:seed   # 按环境变量初始化管理员账号与系统配置
 - `XHOME_SITE_URL`：你的线上域名（如 `https://x.vercelpro.com`）
 - `CRON_SECRET`：与 Vercel 中一致的 `CRON_SECRET`
 
-内置工作流 [.github/workflows/ttl-cleanup.yml](./.github/workflows/ttl-cleanup.yml) 将每 10 分钟自动调用 `/api/cron/cleanup` 执行 TTL 物理清理、GitHub 删除重试队列排水与离线提醒多渠道推送；[vercel.json](./vercel.json) 同时保留每日凌晨兜底 Cron。
+内置工作流 [.github/workflows/ttl-cleanup.yml](./.github/workflows/ttl-cleanup.yml) 将每 10 分钟自动调用 `/api/cron/cleanup` 执行 TTL 物理清理、Cloudflare R2 删除重试队列排水与离线提醒多渠道推送；[vercel.json](./vercel.json) 同时保留每日凌晨兜底 Cron。
 
 ---
 

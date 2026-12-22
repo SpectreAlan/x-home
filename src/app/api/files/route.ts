@@ -7,7 +7,7 @@ import { files } from "@/db/schema";
 import { ApiError, withEncryptedApi } from "@/lib/api-wrapper";
 import { cleanupExpiredRecords } from "@/lib/cleanup";
 import { deleteOwnedFileWithOutbox } from "@/lib/file-deletion";
-import { drainClaimedOutboxTasks } from "@/lib/github-storage";
+import { drainClaimedOutboxTasks } from "@/lib/r2-storage";
 import { normalizeUuid } from "@/lib/uuid";
 
 export const dynamic = "force-dynamic";
@@ -139,7 +139,7 @@ export const POST = withEncryptedApi(
     }
 
     // action === "delete": Transactional Outbox — lock row with FOR UPDATE, DELETE ONCE with RETURNING,
-    // and insert all GitHub chunks into `pending_storage_deletions` in ONE PostgreSQL statement,
+    // and insert all R2 chunks into `pending_storage_deletions` in ONE PostgreSQL statement,
     // then best-effort purge claimed outbox tasks!
     const fileId = normalizeUuid(data.id);
     const claimToken = crypto.randomUUID();

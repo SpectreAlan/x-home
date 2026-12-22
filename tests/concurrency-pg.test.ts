@@ -20,20 +20,21 @@ import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import { neon, type NeonQueryFunction } from "@neondatabase/serverless";
 import {
-  RECONCILE_SHA_SENTINEL,
+  RECONCILE_ETAG_SENTINEL,
   buildStoragePath,
-  deleteChunkFromGitHub,
-  type GitHubStorageConfig,
-} from "../src/lib/github-storage";
+  deleteChunkFromR2,
+  type R2StorageConfig,
+} from "../src/lib/r2-storage";
 import { normalizeUuid } from "../src/lib/uuid";
 
 type SqlClient = NeonQueryFunction<false, false>;
 
-const FAKE_GH_CFG: GitHubStorageConfig = {
-  token: "ghp_isolated_mock",
-  owner: "SpectreAlan",
-  repo: "images",
-  branch: "main",
+const FAKE_R2_CFG: R2StorageConfig = {
+  accountId: "0123456789abcdef0123456789abcdef",
+  accessKeyId: "AKIA_ISOLATED_MOCK",
+  secretAccessKey: "SECRET_ISOLATED_MOCK_0123456789abcdef",
+  bucket: "xhome-vault",
+  endpoint: "https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com",
   baseDir: "xhome-files",
 };
 
@@ -138,7 +139,7 @@ async function setupIsolatedSchema(sql: SqlClient, schemaName: string) {
       chunk_index integer NOT NULL,
       total_chunks integer NOT NULL,
       storage_path text NOT NULL,
-      storage_sha text NOT NULL,
+      storage_etag text NOT NULL,
       chunk_size integer NOT NULL,
       status text DEFAULT 'uploading' NOT NULL,
       claim_token text,
@@ -153,7 +154,7 @@ async function setupIsolatedSchema(sql: SqlClient, schemaName: string) {
       id uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
       owner_user_id uuid,
       storage_path text NOT NULL,
-      storage_sha text NOT NULL,
+      storage_etag text NOT NULL,
       attempts integer DEFAULT 0 NOT NULL,
       not_found_checks integer DEFAULT 0 NOT NULL,
       claim_token text,
@@ -207,7 +208,7 @@ async function runAll() {
         crypto.randomBytes(16).toString("hex")
       );
       await sql(
-        `INSERT INTO "${schema}".upload_chunks (file_id, user_id, chunk_index, total_chunks, storage_path, storage_sha, chunk_size, status, expires_at)
+        `INSERT INTO "${schema}".upload_chunks (file_id, user_id, chunk_index, total_chunks, storage_path, storage_etag, chunk_size, status, expires_at)
          VALUES ($1::uuid, $2::uuid, 0, 1, $3, 'pending', 1024, 'uploading', now() + interval '1 hour')`,
         [pendingFileId, uid, pendingPath]
       );
@@ -220,10 +221,10 @@ async function runAll() {
           [uid]
         ),
         tx(
-          `INSERT INTO "${schema}".pending_storage_deletions (owner_user_id, storage_path, storage_sha, attempts, next_retry_at)
-           SELECT $1::uuid, c.storage_path, CASE WHEN c.storage_sha = 'pending' THEN $2 ELSE c.storage_sha END, 0, now() + interval '2 minutes'
+          `INSERT INTO "${schema}".pending_storage_deletions (owner_user_id, storage_path, storage_etag, attempts, next_retry_at)
+           SELECT $1::uuid, c.storage_path, CASE WHEN c.storage_etag = 'pending' THEN $2 ELSE c.storage_etag END, 0, now() + interval '2 minutes'
            FROM "${schema}".upload_chunks c WHERE c.user_id = $1::uuid`,
-          [uid, RECONCILE_SHA_SENTINEL]
+          [uid, RECONCILE_ETAG_SENTINEL]
         ),
         tx(`DELETE FROM "${schema}".upload_chunks WHERE user_id = $1::uuid`, [uid]),
       ]);
@@ -238,7 +239,7 @@ async function runAll() {
       // Concurrent late upload reservation MUST insert 0 rows
       const lateFileId = crypto.randomUUID();
       const lateReserve = (await sql(
-        `INSERT INTO "${schema}".upload_chunks (file_id, user_id, chunk_index, total_chunks, storage_path, storage_sha, chunk_size, status, expires_at)
+        `INSERT INTO "${schema}".upload_chunks (file_id, user_id, chunk_index, total_chunks, storage_path, storage_etag, chunk_size, status, expires_at)
          SELECT $1::uuid, $2::uuid, 0, 1, 'x', 'pending', 100, 'uploading', now() + interval '1 hour'
          WHERE EXISTS (SELECT 1 FROM "${schema}".users WHERE id = $2::uuid AND is_active = true AND deleting_at IS NULL)
          RETURNING id`,
@@ -248,16 +249,16 @@ async function runAll() {
 
       // In-flight pending chunk MUST exist in outbox as reconcile
       const outboxRows = (await sql(
-        `SELECT storage_path, storage_sha FROM "${schema}".pending_storage_deletions WHERE owner_user_id = $1::uuid`,
+        `SELECT storage_path, storage_etag FROM "${schema}".pending_storage_deletions WHERE owner_user_id = $1::uuid`,
         [uid]
-      )) as Array<{ storage_path: string; storage_sha: string }>;
+      )) as Array<{ storage_path: string; storage_etag: string }>;
       assert.equal(outboxRows.length, 1);
       assert.equal(outboxRows[0].storage_path, pendingPath);
-      assert.equal(outboxRows[0].storage_sha, RECONCILE_SHA_SENTINEL);
+      assert.equal(outboxRows[0].storage_etag, RECONCILE_ETAG_SENTINEL);
       console.log("[PASS-PG] 1. Account deletion blocks late uploads/re-enable & captures in-flight chunks");
     }
 
-    // 2. P1-2: Mocked GitHub 500 failure + 3-state reference check (`deleting_at` defers, NEVER drops)
+    // 2. P1-2: Mocked Cloudflare R2 500 failure + 3-state reference check (`deleting_at` defers, NEVER drops)
     {
       const { uid } = await seedTestUser(sql, schema);
       const fileId = crypto.randomUUID();
@@ -268,21 +269,21 @@ async function runAll() {
         1,
         crypto.randomBytes(16).toString("hex")
       );
-      const sha = "b".repeat(40);
+      const etag = "b".repeat(32);
       await sql(
         `INSERT INTO "${schema}".files (id, user_id, storage_chunks, file_size, encrypted_payload, iv, deleting_at)
          VALUES ($1::uuid, $2::uuid, $3::jsonb, 512, 'enc', 'iv1234567890', now())`,
-        [fileId, uid, JSON.stringify([{ path, sha, size: 512, index: 0 }])]
+        [fileId, uid, JSON.stringify([{ path, etag, size: 512, index: 0 }])]
       );
 
       const mock500: typeof fetch = async () =>
         new Response("Server Error", { status: 500 });
-      const ghRes = await deleteChunkFromGitHub(
-        { path, sha },
+      const r2Res = await deleteChunkFromR2(
+        { path },
         { userId: uid, fileId },
-        { fetchImpl: mock500, cfgOverride: FAKE_GH_CFG }
+        { fetchImpl: mock500, cfgOverride: FAKE_R2_CFG }
       );
-      assert.equal(ghRes.ok, false);
+      assert.equal(r2Res.ok, false);
 
       const refRows = (await sql(
         `SELECT deleting_at FROM "${schema}".files WHERE storage_chunks @> $1::jsonb ORDER BY (deleting_at IS NULL) DESC LIMIT 1`,
@@ -294,7 +295,7 @@ async function runAll() {
         null,
         "Must classify mid-deletion row as deleting, never drop outbox task"
       );
-      console.log("[PASS-PG] 2. Outbox + GitHub 500 + 3-state reference check preserves deleting tasks");
+      console.log("[PASS-PG] 2. Outbox + Cloudflare R2 500 + 3-state reference check preserves deleting tasks");
     }
 
     // 3. P1 & P2-3: Manual delete + per-user & global expired file cleanup (SELECT FOR UPDATE -> single DELETE RETURNING -> outbox)
@@ -315,8 +316,8 @@ async function runAll() {
         2,
         crypto.randomBytes(16).toString("hex")
       );
-      const sha1 = "a".repeat(40);
-      const sha2 = "b".repeat(40);
+      const etag1 = "a".repeat(32);
+      const etag2 = "b".repeat(32);
       await sql(
         `INSERT INTO "${schema}".files (id, user_id, storage_chunks, file_size, encrypted_payload, iv)
          VALUES ($1::uuid, $2::uuid, $3::jsonb, 1024, 'enc', 'iv1234567890')`,
@@ -324,8 +325,8 @@ async function runAll() {
           manualFileId,
           uid,
           JSON.stringify([
-            { path: manualPath1, sha: sha1, size: 512, index: 0 },
-            { path: manualPath2, sha: sha2, size: 512, index: 1 },
+            { path: manualPath1, etag: etag1, size: 512, index: 0 },
+            { path: manualPath2, etag: etag2, size: 512, index: 1 },
           ]),
         ]
       );
@@ -346,12 +347,12 @@ async function runAll() {
            ),
            enqueued AS (
              INSERT INTO "${schema}".pending_storage_deletions (
-               owner_user_id, storage_path, storage_sha, attempts, claim_token, lease_expires_at, next_retry_at
+               owner_user_id, storage_path, storage_etag, attempts, claim_token, lease_expires_at, next_retry_at
              )
-             SELECT d.user_id, elem->>'path', elem->>'sha', 0, $3, now() + interval '2 minutes', now()
+             SELECT d.user_id, elem->>'path', elem->>'etag', 0, $3, now() + interval '2 minutes', now()
              FROM deleted d, jsonb_array_elements(d.storage_chunks) AS elem
-             WHERE elem->>'path' IS NOT NULL AND elem->>'sha' IS NOT NULL
-             RETURNING id, storage_path, storage_sha
+             WHERE elem->>'path' IS NOT NULL AND elem->>'etag' IS NOT NULL
+             RETURNING id, storage_path, storage_etag
            )
            SELECT
              (SELECT id FROM deleted LIMIT 1) AS deleted_id,
@@ -380,11 +381,11 @@ async function runAll() {
         1,
         crypto.randomBytes(16).toString("hex")
       );
-      const sha = "c".repeat(40);
+      const etag = "c".repeat(32);
       await sql(
         `INSERT INTO "${schema}".files (id, user_id, storage_chunks, file_size, encrypted_payload, iv, expires_at)
          VALUES ($1::uuid, $2::uuid, $3::jsonb, 512, 'enc', 'iv1234567890', now() - interval '1 second')`,
-        [fileId, uid, JSON.stringify([{ path, sha, size: 512, index: 0 }])]
+        [fileId, uid, JSON.stringify([{ path, etag, size: 512, index: 0 }])]
       );
 
       const renewRows = (await sql(
@@ -413,8 +414,8 @@ async function runAll() {
            RETURNING id, user_id, storage_chunks
          ),
          enqueued AS (
-           INSERT INTO "${schema}".pending_storage_deletions (owner_user_id, storage_path, storage_sha, attempts, next_retry_at)
-           SELECT d.user_id, elem->>'path', elem->>'sha', 0, now()
+           INSERT INTO "${schema}".pending_storage_deletions (owner_user_id, storage_path, storage_etag, attempts, next_retry_at)
+           SELECT d.user_id, elem->>'path', elem->>'etag', 0, now()
            FROM deleted d, jsonb_array_elements(d.storage_chunks) AS elem
            RETURNING id
          )

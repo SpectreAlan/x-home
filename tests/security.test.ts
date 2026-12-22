@@ -65,12 +65,16 @@ import {
 import {
   assertSafeStoragePath,
   buildStoragePath,
-  deleteChunkFromGitHub,
-  inspectGitHubObject,
+  deleteChunkFromR2,
+  downloadChunkFromR2,
+  inspectR2Object,
   isSafeStoragePath,
-  isValidGitSha,
-  type GitHubStorageConfig,
-} from "../src/lib/github-storage";
+  isValidStorageEtag,
+  normalizeStorageEtag,
+  signR2Request,
+  uploadChunkToR2,
+  type R2StorageConfig,
+} from "../src/lib/r2-storage";
 import {
   enMessages,
   normalizeLocale,
@@ -143,7 +147,7 @@ const USER_B = "22222222-2222-4222-8222-222222222222";
 const FILE_1 = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const FILE_2 = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 
-async function testGitHubStoragePathValidation() {
+async function testR2StoragePathAndEtagValidation() {
   const singlePath = buildStoragePath(USER_A, FILE_1, 0, 1);
   assert.equal(singlePath, `xhome-files/${USER_A}/${FILE_1}.zip`);
   assert.equal(isSafeStoragePath(singlePath, USER_A, FILE_1), true);
@@ -220,12 +224,15 @@ async function testGitHubStoragePathValidation() {
   assert.throws(() => buildStoragePath(USER_A, FILE_1, -1, 3));
   assert.throws(() => buildStoragePath("../evil", FILE_1, 0, 1));
 
-  // Git SHA validation
-  assert.equal(isValidGitSha("a".repeat(40)), true);
-  assert.equal(isValidGitSha("not-a-sha"), false);
-  assert.equal(isValidGitSha("g".repeat(40)), false);
+  // R2 ETag validation
+  assert.equal(isValidStorageEtag("a".repeat(32)), true);
+  assert.equal(isValidStorageEtag(`${"a".repeat(32)}-2`), true);
+  assert.equal(normalizeStorageEtag(`"${"a".repeat(32)}"`), "a".repeat(32));
+  assert.equal(isValidStorageEtag("pending"), false);
+  assert.equal(isValidStorageEtag("reconcile"), false);
+  assert.equal(isValidStorageEtag("not-an-etag"), false);
 
-  console.log("[PASS] 1. GitHub storage path ownership & traversal checks");
+  console.log("[PASS] 1. Cloudflare R2 storage path ownership, traversal & ETag checks");
 }
 
 async function testProdAdminCredentialsGuard() {
@@ -546,75 +553,137 @@ async function testTrustedProxyAndIngressLimit() {
   console.log("[PASS] 8. Trusted proxy IP extraction & pre-decrypt ingress burst guard");
 }
 
-async function testGitHub404DisambiguationAndInspect() {
-  const fakeCfg: GitHubStorageConfig = {
-    token: "ghp_mock_token",
-    owner: "SpectreAlan",
-    repo: "images",
-    branch: "main",
+async function testR2SigV4UploadDownloadAnd404Disambiguation() {
+  const fakeCfg: R2StorageConfig = {
+    accountId: "0123456789abcdef0123456789abcdef",
+    accessKeyId: "AKIA_MOCK_R2_ACCESS_KEY",
+    secretAccessKey: "MOCK_R2_SECRET_ACCESS_KEY_0123456789abcdef",
+    bucket: "xhome-vault",
+    endpoint: "https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com",
     baseDir: "xhome-files",
   };
   const validPath = buildStoragePath(USER_A, FILE_1, 0, 1);
-  const validSha = "a".repeat(40);
+  const validEtag = "0123456789abcdef0123456789abcdef";
 
-  // Case A: DELETE 404 + branch accessible (200) -> genuinely already deleted
-  const mockGenuineNotFound: typeof fetch = async (input) => {
+  // 0. AWS SigV4 deterministic signing & required headers
+  const fixedNow = new Date("2026-12-22T10:00:00.000Z");
+  const signedA = signR2Request({
+    method: "PUT",
+    cfg: fakeCfg,
+    objectKey: validPath,
+    body: new Uint8Array([1, 2, 3, 4]),
+    contentType: "application/octet-stream",
+    now: fixedNow,
+  });
+  const signedB = signR2Request({
+    method: "PUT",
+    cfg: fakeCfg,
+    objectKey: validPath,
+    body: new Uint8Array([1, 2, 3, 4]),
+    contentType: "application/octet-stream",
+    now: fixedNow,
+  });
+  assert.equal(signedA.url, `${fakeCfg.endpoint}/xhome-vault/${validPath}`);
+  assert.equal(signedA.headers.Authorization, signedB.headers.Authorization);
+  assert.ok(
+    signedA.headers.Authorization.startsWith(
+      "AWS4-HMAC-SHA256 Credential=AKIA_MOCK_R2_ACCESS_KEY/20261222/auto/s3/aws4_request, SignedHeaders=content-type;host;x-amz-content-sha256;x-amz-date, Signature="
+    )
+  );
+  assert.equal(signedA.headers["x-amz-date"], "20261222T100000Z");
+
+  // 0b. Upload & download round-trip with binary bytes
+  const sampleBytes = new Uint8Array([80, 75, 3, 4, 99, 100]);
+  let capturedMethod = "";
+  let capturedAuth = "";
+  const upRes = await uploadChunkToR2({
+    path: validPath,
+    contentBytes: sampleBytes,
+    cfgOverride: fakeCfg,
+    fetchImpl: async (_input, init) => {
+      capturedMethod = init?.method || "";
+      capturedAuth = String((init?.headers as Record<string, string>)?.Authorization || "");
+      return new Response(null, {
+        status: 200,
+        headers: { ETag: `"${validEtag}"` },
+      });
+    },
+  });
+  assert.equal(capturedMethod, "PUT");
+  assert.ok(capturedAuth.startsWith("AWS4-HMAC-SHA256 "));
+  assert.equal(upRes.path, validPath);
+  assert.equal(upRes.etag, validEtag);
+
+  const downBytes = await downloadChunkFromR2(
+    validPath,
+    { userId: USER_A, fileId: FILE_1 },
+    {
+      cfgOverride: fakeCfg,
+      fetchImpl: async () => new Response(Buffer.from(sampleBytes), { status: 200 }),
+    }
+  );
+  assert.deepEqual(Array.from(downBytes), Array.from(sampleBytes));
+
+  // Case A: DELETE 404 + bucket HEAD accessible (200) -> genuinely already deleted
+  const mockGenuineNotFound: typeof fetch = async (input, init) => {
     const url = String(input);
-    if (url.includes("/branches/")) return new Response("{}", { status: 200 });
+    if (init?.method === "HEAD" && url === `${fakeCfg.endpoint}/xhome-vault`) {
+      return new Response(null, { status: 200 });
+    }
     return new Response("Not Found", { status: 404 });
   };
-  const resA = await deleteChunkFromGitHub(
-    { path: validPath, sha: validSha },
+  const resA = await deleteChunkFromR2(
+    { path: validPath },
     { userId: USER_A, fileId: FILE_1 },
     { fetchImpl: mockGenuineNotFound, cfgOverride: fakeCfg }
   );
   assert.equal(resA.ok, true);
   assert.equal(resA.notFound, true);
 
-  // Case B: DELETE 404 + expired token (branch check returns 401) -> MUST fail (do NOT drop DB index!)
-  const mockExpiredToken: typeof fetch = async (input) => {
+  // Case B: DELETE 404 + invalid R2 credentials (bucket check returns 403) -> MUST fail!
+  const mockExpiredCreds: typeof fetch = async (input, init) => {
     const url = String(input);
-    if (url.includes("/branches/")) return new Response("Unauthorized", { status: 401 });
+    if (init?.method === "HEAD" && url === `${fakeCfg.endpoint}/xhome-vault`) {
+      return new Response("Forbidden", { status: 403 });
+    }
     return new Response("Not Found", { status: 404 });
   };
-  const resB = await deleteChunkFromGitHub(
-    { path: validPath, sha: validSha },
+  const resB = await deleteChunkFromR2(
+    { path: validPath },
     { userId: USER_A, fileId: FILE_1 },
-    { fetchImpl: mockExpiredToken, cfgOverride: fakeCfg }
+    { fetchImpl: mockExpiredCreds, cfgOverride: fakeCfg }
   );
   assert.equal(resB.ok, false);
 
-  // Case C: DELETE 404 + wrong/inaccessible private repo (branch check returns 404) -> MUST fail!
-  const mockInaccessibleRepo: typeof fetch = async () =>
+  // Case C: DELETE 404 + nonexistent bucket (bucket check returns 404) -> MUST fail!
+  const mockInaccessibleBucket: typeof fetch = async () =>
     new Response("Not Found", { status: 404 });
-  const resC = await deleteChunkFromGitHub(
-    { path: validPath, sha: validSha },
+  const resC = await deleteChunkFromR2(
+    { path: validPath },
     { userId: USER_A, fileId: FILE_1 },
-    { fetchImpl: mockInaccessibleRepo, cfgOverride: fakeCfg }
+    { fetchImpl: mockInaccessibleBucket, cfgOverride: fakeCfg }
   );
   assert.equal(resC.ok, false);
 
-  // Case D: inspectGitHubObject returns exists / not_found / error accurately
+  // Case D: inspectR2Object returns exists / not_found / error accurately
   const mockExists: typeof fetch = async () =>
-    new Response(JSON.stringify({ sha: validSha }), { status: 200 });
-  const inspExists = await inspectGitHubObject(validPath, mockExists, fakeCfg);
-  assert.deepEqual(inspExists, { status: "exists", sha: validSha });
+    new Response(null, { status: 200, headers: { ETag: `"${validEtag}"` } });
+  const inspExists = await inspectR2Object(validPath, mockExists, fakeCfg);
+  assert.deepEqual(inspExists, { status: "exists", etag: validEtag });
 
-  const inspMissing = await inspectGitHubObject(
+  const inspMissing = await inspectR2Object(
     validPath,
     mockGenuineNotFound,
     fakeCfg
   );
   assert.deepEqual(inspMissing, { status: "not_found" });
 
-  const inspErr = await inspectGitHubObject(
-    validPath,
-    mockExpiredToken,
-    fakeCfg
-  );
+  const inspErr = await inspectR2Object(validPath, mockExpiredCreds, fakeCfg);
   assert.equal(inspErr.status, "error");
 
-  console.log("[PASS] 9. GitHub DELETE 404 vs token/repo auth failure disambiguation");
+  console.log(
+    "[PASS] 9. Cloudflare R2 SigV4 signing, binary PUT/GET & DELETE 404 vs bucket/auth failure disambiguation"
+  );
 }
 
 async function testSafeRedirectValidation() {
@@ -2493,7 +2562,7 @@ async function testPushChannelOtpAndVerifiedTokenDomainSeparation() {
 }
 
 async function main() {
-  await testGitHubStoragePathValidation();
+  await testR2StoragePathAndEtagValidation();
   await testProdAdminCredentialsGuard();
   await testSessionTokenSecurity();
   await testAsyncPasswordHashing();
@@ -2501,7 +2570,7 @@ async function main() {
   await testStrictZeroKnowledgeEnvelopeAndNonExtractableKeys();
   await testTtlExpirationHelpers();
   await testTrustedProxyAndIngressLimit();
-  await testGitHub404DisambiguationAndInspect();
+  await testR2SigV4UploadDownloadAnd404Disambiguation();
   await testSafeRedirectValidation();
   await testPreDbEnvelopeStructuralValidation();
   await testPushDeerStrictResponseValidation();

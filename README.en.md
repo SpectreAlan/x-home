@@ -4,20 +4,20 @@
   <a href="./README.md">简体中文</a> | <strong>English</strong>
 </p>
 
-A serverless, zero-cost, **strict zero-knowledge** end-to-end encrypted personal workspace built with **Next.js 15 (App Router)**, **Neon Postgres (Vercel Free Tier)**, **GitHub Contents API Encrypted File Storage**, **Pluggable Multi-Channel Push 2FA (PushDeer / Bark / ntfy / Telegram Bot)**, and **Vercel BotID**.
+A serverless, zero-cost, **strict zero-knowledge** end-to-end encrypted personal workspace built with **Next.js 15 (App Router)**, **Neon Postgres (Vercel Free Tier)**, **Cloudflare R2 Object Storage (10 GB Free + Zero Egress)**, **Pluggable Multi-Channel Push 2FA (PushDeer / Bark / ntfy / Telegram Bot)**, and **Vercel BotID**.
 
 ---
 
 ## Core Modules
 
 - **Home Dashboard (`/`)**: Instant global in-memory search, quick stats cards, monthly reminder calendar widget, today's to-do widget (one-click complete / advance to next recurring cycle), and pinned shortcuts (Notes / Bookmarks / 2FA Tokens / Files).
-- **Encrypted Notes (`/notes`)**: Color tags, pinning, custom self-destruct TTL, clipboard screenshot paste, and multi-file attachments (client-side AES-256 encrypted and uploaded to GitHub; deleting a note atomically purges all attached files).
+- **Encrypted Notes (`/notes`)**: Color tags, pinning, custom self-destruct TTL, clipboard screenshot paste, and multi-file attachments (client-side AES-256 encrypted and uploaded to Cloudflare R2; deleting a note atomically purges all attached files).
 - **Bookmark & Password Vault (`/bookmarks`)**: Encrypted storage for URLs, usernames, passwords, notes, built-in strong password generator, plus optional embedded **2FA TOTP live codes** with one-click copy.
 - **Standalone 2FA Authenticator (`/totp`)**: Pure browser-side RFC 6238 TOTP generator via Web Crypto (SHA1 / SHA256 / SHA512, 6/8 digits, custom periods); supports manual entry, `otpauth://` URI paste, and offline QR code image/screenshot decoding via Canvas + `jsQR` (images never leave your browser).
 - **Reminders (`/reminders`)**: Supports one-time / daily / weekly / monthly / yearly (Gregorian & **Chinese Lunar calendar**) / custom day intervals, custom advance alerts (minutes/hours/days), in-app iOS banners + Web Audio chime + browser notifications + offline Cron multi-channel push delivery (default channel first with automatic fallback, atomic CAS deduplication prevents duplicate pushes across open tabs and Cron).
-- **Encrypted File Backup (`/files`)**: Auto-generates an unbiased 12-character random alphanumeric password in the browser, packages files into WinZip **AES-256 encrypted ZIPs** (internal entry name obfuscated as `payload.bin`), and uploads in 2.2 MB chunks over encrypted API transport to a private GitHub repository; supports one-click in-browser decryption & download and TTL auto-destruction.
+- **Encrypted File Backup (`/files`)**: Auto-generates an unbiased 12-character random alphanumeric password in the browser, packages files into WinZip **AES-256 encrypted ZIPs** (internal entry name obfuscated as `payload.bin`), and uploads in 2.2 MB chunks over encrypted API transport to Cloudflare R2; supports one-click in-browser decryption & download and TTL auto-destruction with immediate space reclamation.
 - **Security & Settings (`/settings`)**: **Chinese / English i18n (switchable on Login & Register, persisted per user in PostgreSQL `users.locale`, automatically applied after login across devices)**, server-synchronized inactivity auto-lock (1–1440 min; resets on activity and keeps wall-clock timing in background tabs), floating one-click manual lock, theme switcher, password change, **pluggable multi-channel push management (add/edit/delete/set default for PushDeer, Bark, ntfy, Telegram Bot; free channel selection at login)**, and online personal Vault Key rotation.
-- **Strict Zero-Knowledge Admin Console (`/admin`)**: Retains **only** registration channel toggle, user enable/disable, cascade account deletion (purges DB rows & GitHub chunks), and per-user record count & `200 MB` storage quota statistics — **zero admin key escrow or cross-user decryption backdoors**.
+- **Strict Zero-Knowledge Admin Console (`/admin`)**: Retains **only** registration channel toggle, user enable/disable, cascade account deletion (purges DB rows & Cloudflare R2 chunks), and per-user record count & `200 MB` storage quota statistics — **zero admin key escrow or cross-user decryption backdoors**.
 
 ---
 
@@ -44,7 +44,7 @@ flowchart TB
 
   subgraph Infra["External Infrastructure (Free Tier)"]
     PG[("Neon PostgreSQL<br/>Ciphertexts / Hashes / Sessions / Outbox")]
-    GH[("Private GitHub Repo<br/>AES-256 Encrypted ZIP Chunks Only")]
+    GH[("Cloudflare R2 Bucket<br/>AES-256 Encrypted ZIP Chunks Only")]
     PD["Pluggable Multi-Channel Push<br/>PushDeer / Bark / ntfy / Telegram<br/>Login 2FA OTP / Security Alerts / Reminders"]
   end
 
@@ -106,7 +106,7 @@ src/
     ├── session.ts                    # HttpOnly session cookie & domain-separated trusted-device HMAC-SHA256 cookies
     ├── rate-limit.ts                 # In-memory burst guard, atomic PG shared ingress limiter & trusted proxy IP parser
     ├── file-deletion.ts & cleanup.ts # Transactional Outbox purge, 3-state ref guard, lease recovery & offline push
-    └── github-storage.ts             # GitHub Contents API client, 404 auth disambiguation & path traversal protection
+    └── r2-storage.ts                 # Zero-dependency Cloudflare R2 S3 SigV4 client, 404 bucket disambiguation & path traversal guard
 ```
 
 ---
@@ -140,8 +140,8 @@ flowchart LR
 4. **Pure In-Memory Lifecycle**: The unwrapped `DEK` is imported as `extractable: false`, raw key bytes are zeroed via `.fill(0)` in `finally` blocks, and the SWR cache (`VaultDataProvider`) stays strictly in React memory — wiped immediately upon lock or logout.
 
 ### Layer 3: Encrypted File Storage (Client-Side AES-256 ZIP + Transactional Outbox)
-- **Encryption**: Files (including note attachments & pasted screenshots) are compressed in the browser with an unbiased rejection-sampled **12-char random alphanumeric password** ($62^{12}$ keyspace) into a WinZip **AES-256 encrypted ZIP**. Internal ZIP filenames are fixed to `payload.bin` so GitHub never sees original filenames or file contents.
-- **Ownership & Zero-Orphan Purge**: Object paths strictly follow `xhome-files/<userId>/<fileId>-<128bitNonce>.zip(.partN)`. File deletions, note deletions, account deletions, and TTL expirations atomically delete DB rows and enqueue `pending_storage_deletions` (Transactional Outbox) inside a single PostgreSQL `DELETE ... RETURNING` statement, drained immediately and via Cron with 3-state reference protection (`live` / `deleting` / `none`) and GitHub 404 branch-access disambiguation.
+- **Encryption**: Files (including note attachments & pasted screenshots) are compressed in the browser with an unbiased rejection-sampled **12-char random alphanumeric password** ($62^{12}$ keyspace) into a WinZip **AES-256 encrypted ZIP**. Internal ZIP filenames are fixed to `payload.bin` so Cloudflare R2 never sees original filenames or file contents.
+- **Ownership & Zero-Orphan Purge**: Object keys strictly follow `xhome-files/<userId>/<fileId>-<128bitNonce>.zip(.partN)`. File deletions, note deletions, account deletions, and TTL expirations atomically delete DB rows and enqueue `pending_storage_deletions` (Transactional Outbox) inside a single PostgreSQL `DELETE ... RETURNING` statement, drained immediately and via Cron with 3-state reference protection (`live` / `deleting` / `none`) and R2 bucket `HEAD` access disambiguation.
 - **Safe Attachment Handling**: Inline preview explicitly blocks `.svg` / `image/svg+xml`, and active MIME types (`text/html`, `image/svg+xml`, `text/javascript`, `text/xml`, etc.) are downgraded to `application/octet-stream`.
 
 ### Layer 4: Authentication, Anti-Stuffing & Lock-Screen Gate
@@ -184,7 +184,7 @@ Copy [.env.example](./.env.example) to `.env.local` (and configure in Vercel Pro
 | `CRON_SECRET` | Yes | Bearer secret for `/api/cron/cleanup` (`openssl rand -hex 24`) |
 | `ADMIN_USERNAME` | Yes | Admin username (default `xHome`) |
 | `ADMIN_INIT_PASSWORD` / `ADMIN_INIT_VAULT_KEY` / `ADMIN_INIT_PUSHKEY` | Initial only | Initial admin credentials (password & Vault Key ≥12 chars and distinct). **Back up offline and remove from runtime env vars after bootstrap!** |
-| `GITHUB_STORAGE_TOKEN` / `GITHUB_STORAGE_OWNER` / `GITHUB_STORAGE_REPO` / `GITHUB_STORAGE_BRANCH` / `GITHUB_STORAGE_DIR` | Yes | Private GitHub repo settings for encrypted file backup (Fine-grained PAT with `Contents: Read and write` on target repo only) |
+| `R2_ACCOUNT_ID` / `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY` / `R2_BUCKET_NAME` / `R2_KEY_PREFIX` | Yes | Cloudflare R2 S3-compatible bucket settings (API token with `Object Read & Write` on target bucket; optional `R2_ENDPOINT` for custom/EU endpoints) |
 | `PUSHDEER_ENDPOINT` | No | Defaults to `https://api2.pushdeer.com/message/push` |
 | `ENABLE_OBFUSCATION` / `NEXT_PUBLIC_DISABLE_ANTIDEBUG` | No | Production enables client obfuscation & anti-DevTools by default |
 
@@ -206,7 +206,7 @@ Add two secrets under your GitHub repository's **Settings → Secrets and variab
 - `XHOME_SITE_URL`: Your production URL (e.g. `https://x.vercelpro.com`)
 - `CRON_SECRET`: Must match `CRON_SECRET` in Vercel
 
-[.github/workflows/ttl-cleanup.yml](./.github/workflows/ttl-cleanup.yml) triggers `/api/cron/cleanup` every 10 minutes for TTL purging, GitHub deletion outbox draining, and offline multi-channel reminder pushes; [vercel.json](./vercel.json) provides a daily fallback schedule.
+[.github/workflows/ttl-cleanup.yml](./.github/workflows/ttl-cleanup.yml) triggers `/api/cron/cleanup` every 10 minutes for TTL purging, Cloudflare R2 deletion outbox draining, and offline multi-channel reminder pushes; [vercel.json](./vercel.json) provides a daily fallback schedule.
 
 ---
 

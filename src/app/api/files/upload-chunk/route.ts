@@ -5,10 +5,10 @@ import { getDb, getNeonSql } from "@/db";
 import { files, uploadChunks } from "@/db/schema";
 import { ApiError, withEncryptedApi } from "@/lib/api-wrapper";
 import {
-  GitHubUploadError,
+  R2UploadError,
   buildStoragePath,
-  uploadChunkToGitHub,
-} from "@/lib/github-storage";
+  uploadChunkToR2,
+} from "@/lib/r2-storage";
 import { normalizeUuid } from "@/lib/uuid";
 
 export const dynamic = "force-dynamic";
@@ -98,7 +98,7 @@ export const POST = withEncryptedApi(
       tx`
         INSERT INTO upload_chunks (
           file_id, user_id, chunk_index, total_chunks,
-          storage_path, storage_sha, chunk_size, status, expires_at
+          storage_path, storage_etag, chunk_size, status, expires_at
         )
         SELECT
           ${fileId}::uuid, ${ownerId}::uuid, ${data.chunkIndex}::int, ${data.totalChunks}::int,
@@ -196,16 +196,19 @@ export const POST = withEncryptedApi(
     const reservedChunkId = inserted[0].id;
     const db = getDb();
 
-    // Step 2: Upload to GitHub; on uncertain network/5xx error transition to 'pending_reconcile' with 2m cooldown
-    let uploaded: { path: string; sha: string };
+    // Step 2: Upload raw binary chunk to Cloudflare R2; on uncertain network/5xx error transition to 'pending_reconcile' with 2m cooldown
+    let uploaded: { path: string; etag: string };
     try {
-      uploaded = await uploadChunkToGitHub({
+      uploaded = await uploadChunkToR2({
         path: storagePath,
-        contentBase64: decodedBuf.toString("base64"),
-        commitMessage: `chore(xhome): upload encrypted archive ${fileId} [${data.chunkIndex + 1}/${data.totalChunks}]`,
+        contentBytes: new Uint8Array(
+          decodedBuf.buffer,
+          decodedBuf.byteOffset,
+          decodedBuf.byteLength
+        ),
       });
-    } catch (ghErr) {
-      if (ghErr instanceof GitHubUploadError && ghErr.definiteNotWritten) {
+    } catch (r2Err) {
+      if (r2Err instanceof R2UploadError && r2Err.definiteNotWritten) {
         await db
           .delete(uploadChunks)
           .where(eq(uploadChunks.id, reservedChunkId))
@@ -220,18 +223,18 @@ export const POST = withEncryptedApi(
           .where(eq(uploadChunks.id, reservedChunkId))
           .catch(() => {});
       }
-      throw ghErr;
+      throw r2Err;
     }
 
-    // Step 3: Commit real GitHub SHA safely.
-    // NEVER blindly delete the GitHub object on confirmation error (DB may have committed before response drop,
+    // Step 3: Commit real R2 ETag safely.
+    // NEVER blindly delete the R2 object on confirmation error (DB may have committed before response drop,
     // or a concurrent finalize may have already referenced it!). Defer safely to the unified lease/reconcile protocol.
     try {
       const [confirmed] = await db
         .update(uploadChunks)
         .set({
           storagePath: uploaded.path,
-          storageSha: uploaded.sha,
+          storageEtag: uploaded.etag,
         })
         .where(
           and(
@@ -252,7 +255,7 @@ export const POST = withEncryptedApi(
           db
             .select({
               status: uploadChunks.status,
-              storageSha: uploadChunks.storageSha,
+              storageEtag: uploadChunks.storageEtag,
             })
             .from(uploadChunks)
             .where(eq(uploadChunks.id, reservedChunkId))
@@ -261,7 +264,7 @@ export const POST = withEncryptedApi(
 
         if (
           alreadyFinalized.length > 0 ||
-          existingRow[0]?.storageSha === uploaded.sha
+          existingRow[0]?.storageEtag === uploaded.etag
         ) {
           return { chunkIndex: data.chunkIndex, size: actualSize };
         }
@@ -272,7 +275,7 @@ export const POST = withEncryptedApi(
     } catch (confirmErr) {
       if (confirmErr instanceof ApiError) throw confirmErr;
 
-      // Uncertain DB confirmation outcome: check if committed; if still pending, mark pending_reconcile (never blind-delete GitHub!)
+      // Uncertain DB confirmation outcome: check if committed; if still pending, mark pending_reconcile (never blind-delete R2!)
       try {
         const [alreadyFinalized, row] = await Promise.all([
           db
@@ -284,7 +287,7 @@ export const POST = withEncryptedApi(
             .select({
               id: uploadChunks.id,
               status: uploadChunks.status,
-              storageSha: uploadChunks.storageSha,
+              storageEtag: uploadChunks.storageEtag,
             })
             .from(uploadChunks)
             .where(eq(uploadChunks.id, reservedChunkId))
@@ -293,11 +296,11 @@ export const POST = withEncryptedApi(
 
         if (
           alreadyFinalized.length > 0 ||
-          row[0]?.storageSha === uploaded.sha
+          row[0]?.storageEtag === uploaded.etag
         ) {
           return { chunkIndex: data.chunkIndex, size: actualSize };
         }
-        if (row[0] && row[0].status === "uploading" && row[0].storageSha === "pending") {
+        if (row[0] && row[0].status === "uploading" && row[0].storageEtag === "pending") {
           await db
             .update(uploadChunks)
             .set({

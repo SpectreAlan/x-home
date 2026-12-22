@@ -42,7 +42,7 @@ export function generateArchivePassword(
 /**
  * 在浏览器端将原始文件压缩并加密为标准 WinZip AES-256（strength=3）.zip Blob：
  * - 强制要求 ≥12 位随机密码；
- * - ZIP 内部文件名固定匿名化为 `payload.bin`，避免在 GitHub 仓库的 ZIP 中央目录明文泄露真实文件名。
+ * - ZIP 内部文件名固定匿名化为 `payload.bin`，避免在 Cloudflare R2 的 ZIP 中央目录明文泄露真实文件名。
  */
 export async function compressAndEncryptFile(
   file: File,

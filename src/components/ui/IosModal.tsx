@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { AnimatePresence, motion } from "framer-motion";
 import { X } from "lucide-react";
 import { Drawer } from "vaul";
@@ -25,8 +26,10 @@ export function IosModal({
 }: IosModalProps) {
   const { t } = useI18n();
   const [isMobile, setIsMobile] = useState(false);
+  const [mounted, setMounted] = useState(false);
 
   useEffect(() => {
+    setMounted(true);
     const mq = window.matchMedia("(max-width: 767px)");
     const update = () => setIsMobile(mq.matches);
     update();
@@ -34,12 +37,26 @@ export function IosModal({
     return () => mq.removeEventListener("change", update);
   }, []);
 
+  // Lock background page scroll while desktop modal is open
+  useEffect(() => {
+    if (!open || isMobile || typeof document === "undefined") return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [open, isMobile]);
+
   if (isMobile) {
     return (
       <Drawer.Root open={open} onOpenChange={(v) => !v && onClose()}>
         <Drawer.Portal>
           <Drawer.Overlay className="fixed inset-0 z-50 bg-black/40 backdrop-blur-sm" />
-          <Drawer.Content className="fixed inset-x-0 bottom-0 z-50 flex max-h-[90dvh] flex-col rounded-t-[26px] bg-[var(--ios-surface)] outline-none">
+          <Drawer.Content
+            onPointerDownOutside={(e) => e.preventDefault()}
+            onInteractOutside={(e) => e.preventDefault()}
+            className="fixed inset-x-0 bottom-0 z-50 flex max-h-[90dvh] flex-col rounded-t-[26px] bg-[var(--ios-surface)] outline-none"
+          >
             <div className="relative shrink-0 border-b border-[var(--ios-border)] pb-3.5 pl-5 pr-14 pt-2.5">
               <div className="mx-auto mb-2.5 h-1.5 w-10 rounded-full bg-zinc-300 dark:bg-zinc-600" />
               <button
@@ -59,22 +76,31 @@ export function IosModal({
                 </p>
               )}
             </div>
-            <div className="overflow-y-auto px-5 py-4 pb-safe">{children}</div>
+            <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4 pb-safe">
+              {children}
+            </div>
           </Drawer.Content>
         </Drawer.Portal>
       </Drawer.Root>
     );
   }
 
-  return (
+  if (!mounted) return null;
+
+  // Render desktop modal in a document.body Portal so ancestor CSS transforms
+  // (e.g. tab transitions) never hijack `position: fixed` or push the header off-screen.
+  return createPortal(
     <AnimatePresence>
       {open && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6"
+        >
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            onClick={onClose}
             className="fixed inset-0 bg-black/35 backdrop-blur-md"
           />
           <motion.div
@@ -82,9 +108,9 @@ export function IosModal({
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.95, y: 8 }}
             transition={{ type: "spring", stiffness: 400, damping: 32 }}
-            className={`relative z-10 flex max-h-[88vh] w-full flex-col overflow-hidden rounded-[24px] ios-glass shadow-2xl ${maxWidthClass}`}
+            className={`relative z-10 flex max-h-[min(88dvh,calc(100dvh-2rem))] w-full flex-col overflow-hidden rounded-[24px] ios-glass shadow-2xl ${maxWidthClass}`}
           >
-            <div className="flex items-start justify-between gap-3 border-b border-[var(--ios-border)] px-6 py-4">
+            <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--ios-border)] px-6 py-4">
               <div className="min-w-0">
                 <h2 className="text-[18px] font-semibold tracking-tight">
                   {title}
@@ -104,10 +130,13 @@ export function IosModal({
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <div className="overflow-y-auto px-6 py-5">{children}</div>
+            <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
+              {children}
+            </div>
           </motion.div>
         </div>
       )}
-    </AnimatePresence>
+    </AnimatePresence>,
+    document.body
   );
 }

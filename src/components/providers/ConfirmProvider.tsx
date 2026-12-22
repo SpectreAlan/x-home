@@ -92,13 +92,12 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
             aria-describedby="ios-confirm-desc"
             className="fixed inset-0 z-[80] flex items-center justify-center p-5"
           >
-            {/* iOS Frosted Dimmed Backdrop */}
+            {/* iOS Frosted Dimmed Backdrop (non-dismissible on click) */}
             <motion.div
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
               transition={{ duration: 0.18 }}
-              onClick={() => handleClose(false)}
               className="absolute inset-0 bg-black/40 backdrop-blur-md"
             />
 

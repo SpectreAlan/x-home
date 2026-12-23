@@ -389,28 +389,29 @@ export function QrTextToolModal({
               </div>
             </div>
 
-            {/* Live QR Preview Box */}
-            <div className="flex flex-col items-center justify-center rounded-[22px] border border-[var(--ios-border)] bg-zinc-500/4 px-4 py-5">
-              {generating ? (
-                <div className="flex h-[200px] w-[200px] flex-col items-center justify-center gap-2 rounded-2xl bg-white/80 dark:bg-zinc-800/60">
-                  <Loader2 className="h-6 w-6 animate-spin text-[var(--ios-tint)]" />
-                  <span className="text-xs text-[var(--ios-subtext)]">
-                    {t("qrTool.generating")}
-                  </span>
-                </div>
-              ) : qrError ? (
-                <div className="flex h-[200px] max-w-xs flex-col items-center justify-center text-center">
+            {/* Live QR Preview Box (fixed height prevents any layout shift while typing) */}
+            <div className="flex h-[312px] flex-col items-center justify-center rounded-[22px] border border-[var(--ios-border)] bg-zinc-500/4 px-4">
+              {qrError ? (
+                <div className="flex max-w-xs flex-col items-center justify-center text-center">
                   <p className="text-xs font-medium text-[#FF3B30]">{qrError}</p>
                 </div>
               ) : qrDataUrl ? (
                 <>
-                  <div className="rounded-2xl bg-white p-3 shadow-md ring-1 ring-black/5">
+                  <div className="relative rounded-2xl bg-white p-3 shadow-md ring-1 ring-black/5">
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img
                       src={qrDataUrl}
                       alt={t("qrTool.previewAlt")}
                       className="h-[200px] w-[200px] rounded-lg object-contain"
                     />
+                    {generating && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute right-2 top-2 flex h-6 w-6 items-center justify-center rounded-full bg-white/90 shadow-xs"
+                      >
+                        <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--ios-tint)]" />
+                      </span>
+                    )}
                   </div>
                   <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
                     <button
@@ -435,8 +436,15 @@ export function QrTextToolModal({
                     </button>
                   </div>
                 </>
+              ) : generating ? (
+                <div className="flex h-[200px] w-[200px] flex-col items-center justify-center gap-2 rounded-2xl bg-white/80 dark:bg-zinc-800/60">
+                  <Loader2 className="h-6 w-6 animate-spin text-[var(--ios-tint)]" />
+                  <span className="text-xs text-[var(--ios-subtext)]">
+                    {t("qrTool.generating")}
+                  </span>
+                </div>
               ) : (
-                <div className="flex h-[180px] flex-col items-center justify-center gap-2 text-center">
+                <div className="flex flex-col items-center justify-center gap-2 text-center">
                   <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#AF52DE]/12 text-[#AF52DE]">
                     <QrCode className="h-6 w-6" />
                   </div>

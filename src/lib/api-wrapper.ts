@@ -29,6 +29,76 @@ import { normalizeUuid } from "./uuid";
 const DEFAULT_MAX_BODY_BYTES = 512 * 1024; // 512 KB for normal JSON APIs
 const LAST_SEEN_REFRESH_INTERVAL_MS = 30_000;
 
+function sanitizeLogText(raw: string, maxLen = 200): string {
+  return raw
+    .replace(/([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/\s@:]+):([^/\s@]+)@/g, "$1***:***@")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, maxLen);
+}
+
+function formatSafeServerError(err: unknown): string {
+  if (!(err instanceof Error)) {
+    return "UnknownError";
+  }
+
+  const parts: string[] = [err.name || "Error"];
+  const topCode =
+    "code" in err && typeof (err as { code?: unknown }).code === "string"
+      ? (err as { code: string }).code
+      : "";
+  if (topCode) parts.push(`code=${topCode}`);
+
+  // Avoid printing Drizzle's raw SQL + bound parameter values ("Failed query: ...\nparams: ...")
+  const isDrizzleQueryWrapper = err.message.startsWith("Failed query:");
+  if (!isDrizzleQueryWrapper && err.message) {
+    parts.push(`msg="${sanitizeLogText(err.message)}"`);
+  }
+
+  const cause = "cause" in err ? (err as { cause?: unknown }).cause : undefined;
+  if (cause && typeof cause === "object") {
+    const c = cause as {
+      name?: unknown;
+      code?: unknown;
+      message?: unknown;
+      sourceError?: unknown;
+    };
+    const cName = typeof c.name === "string" && c.name ? c.name : "CauseError";
+    const cCode = typeof c.code === "string" && c.code ? ` code=${c.code}` : "";
+    const cMsg =
+      typeof c.message === "string" && c.message
+        ? ` msg="${sanitizeLogText(c.message)}"`
+        : "";
+    parts.push(`cause=${cName}${cCode}${cMsg}`);
+
+    if (c.sourceError && typeof c.sourceError === "object") {
+      const se = c.sourceError as {
+        name?: unknown;
+        code?: unknown;
+        message?: unknown;
+        cause?: unknown;
+      };
+      const seName = typeof se.name === "string" && se.name ? se.name : "SourceError";
+      const seCode =
+        typeof se.code === "string" && se.code
+          ? ` code=${se.code}`
+          : se.cause &&
+              typeof se.cause === "object" &&
+              "code" in se.cause &&
+              typeof (se.cause as { code?: unknown }).code === "string"
+            ? ` code=${(se.cause as { code: string }).code}`
+            : "";
+      const seMsg =
+        typeof se.message === "string" && se.message
+          ? ` msg="${sanitizeLogText(se.message, 140)}"`
+          : "";
+      parts.push(`source=${seName}${seCode}${seMsg}`);
+    }
+  }
+
+  return parts.join(" | ");
+}
+
 export class ApiError extends Error {
   status: number;
   clearSessionCookie?: boolean;
@@ -452,13 +522,9 @@ export function withEncryptedApi<
       }
 
       const traceId = crypto.randomUUID().slice(0, 8);
-      const errCode =
-        err && typeof err === "object" && "code" in err && typeof (err as { code?: unknown }).code === "string"
-          ? ` code=${(err as { code: string }).code}`
-          : "";
       console.error(
         `[xHome API Error][trace=${traceId}][path=${req.nextUrl.pathname}]`,
-        `${err instanceof Error ? err.name : "UnknownError"}${errCode}`
+        formatSafeServerError(err)
       );
 
       const safeMessage = `服务器内部错误（追踪号：${traceId}）`;

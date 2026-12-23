@@ -14,7 +14,7 @@ import { consumeRateLimit } from "@/lib/rate-limit";
 
 export const dynamic = "force-dynamic";
 
-export const ALL_PUSH_CHANNELS_SENTINEL = "__ALL__";
+const ALL_PUSH_CHANNELS_SENTINEL = "__ALL__";
 
 const customPushSchema = z.object({
   /** 目标推送渠道 ID，传入 "__ALL__" 时向当前账号全部已绑定渠道并发推送 */

@@ -6,6 +6,7 @@ import { ThemeProvider } from "@/components/providers/ThemeProvider";
 import { ToastProvider } from "@/components/providers/ToastProvider";
 import { VaultDataProvider } from "@/components/providers/VaultDataProvider";
 import { VaultProvider } from "@/components/providers/VaultProvider";
+import { getServerTransportPublicKeyBase64 } from "@/lib/crypto/transport-server";
 
 export const metadata: Metadata = {
   title: "xHome — 个人加密工作空间",
@@ -33,13 +34,29 @@ export const viewport: Viewport = {
   ],
 };
 
+function getBootstrapTransportPublicKey(): string | null {
+  try {
+    return getServerTransportPublicKeyBase64();
+  } catch {
+    // Allow static build / CI runs without runtime secrets to fall back cleanly to /api/handshake
+    return null;
+  }
+}
+
 export default function RootLayout({
   children,
 }: {
   children: React.ReactNode;
 }) {
+  const bootstrapTransportPk = getBootstrapTransportPublicKey();
+
   return (
     <html lang="zh-CN" suppressHydrationWarning>
+      <head>
+        {bootstrapTransportPk ? (
+          <meta name="xhome-transport-pk" content={bootstrapTransportPk} />
+        ) : null}
+      </head>
       <body className="antialiased selection:bg-[#007AFF]/20">
         <ThemeProvider>
           <I18nProvider>

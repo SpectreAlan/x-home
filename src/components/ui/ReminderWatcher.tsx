@@ -53,9 +53,16 @@ export function ReminderWatcher() {
       setAlerts([]);
       return;
     }
-    void refreshReminders({ silent: true, backgroundPoll: true }).catch(
-      () => {}
-    );
+
+    // 延后一个 microtask 触发首次拉取：在首页解锁时让 HomePage 的 refreshAllVault (/api/vault/sync)
+    // 先占位 inFlightRef.reminders，从而复用同一次聚合请求，彻底省掉重复的 /api/reminders 往返。
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      void refreshReminders({ silent: true, backgroundPoll: true }).catch(
+        () => {}
+      );
+    });
 
     const syncTimer = window.setInterval(() => {
       // Pause foreground polling while tab is hidden (offline alerts are delivered by Cron)
@@ -80,6 +87,7 @@ export function ReminderWatcher() {
     document.addEventListener("visibilitychange", onVisibility);
 
     return () => {
+      cancelled = true;
       window.clearInterval(syncTimer);
       document.removeEventListener("visibilitychange", onVisibility);
     };

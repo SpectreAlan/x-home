@@ -19,6 +19,7 @@ import type {
   DecryptedTotp,
 } from "@/lib/types";
 import {
+  fetchAllVaultSync,
   fetchBookmarks,
   fetchFilesWithQuota,
   fetchNotes,
@@ -26,6 +27,14 @@ import {
   fetchTotpEntries,
   type FilesQuotaInfo,
 } from "@/lib/vault-service";
+
+const VAULT_SYNC_KEYS = [
+  "notes",
+  "bookmarks",
+  "totps",
+  "reminders",
+  "files",
+] as const;
 
 type ResourceKey =
   | "notes"
@@ -145,6 +154,7 @@ export function VaultDataProvider({ children }: { children: React.ReactNode }) {
   // any in-flight request from a prior session/unlock is strictly discarded.
   const generationRef = useRef(0);
   const inFlightRef = useRef<Partial<Record<ResourceKey, Promise<void>>>>({});
+  const allVaultSyncInFlightRef = useRef<Promise<void> | null>(null);
   const lastFetchedRef = useRef<Partial<Record<ResourceKey, number>>>({});
   const loadedRef = useRef<Record<ResourceKey, boolean>>({
     notes: false,
@@ -160,6 +170,7 @@ export function VaultDataProvider({ children }: { children: React.ReactNode }) {
     if (!isUnlocked || !dek || !user?.id) {
       generationRef.current += 1;
       inFlightRef.current = {};
+      allVaultSyncInFlightRef.current = null;
       lastFetchedRef.current = {};
       loadedRef.current = {
         notes: false,
@@ -341,21 +352,90 @@ export function VaultDataProvider({ children }: { children: React.ReactNode }) {
 
   const refreshAllVault = useCallback(
     async (opts?: RefreshOptions) => {
-      await Promise.all([
-        refreshNotes(opts),
-        refreshBookmarks(opts),
-        refreshTotps(opts),
-        refreshReminders(opts),
-        refreshFiles(opts),
-      ]);
+      if (!isUnlocked || !dek || !user?.id) return;
+
+      if (allVaultSyncInFlightRef.current) {
+        return allVaultSyncInFlightRef.current;
+      }
+
+      const now = Date.now();
+      const allAlreadyLoaded = VAULT_SYNC_KEYS.every((k) => loadedRef.current[k]);
+      const allFresh = VAULT_SYNC_KEYS.every(
+        (k) => now - (lastFetchedRef.current[k] || 0) < SILENT_REVALIDATE_COOLDOWN_MS
+      );
+      if (!opts?.force && allAlreadyLoaded && allFresh) {
+        return;
+      }
+
+      const reqGen = generationRef.current;
+      setNotesRefreshing(true);
+      setBookmarksRefreshing(true);
+      setTotpsRefreshing(true);
+      setRemindersRefreshing(true);
+      setFilesRefreshing(true);
+
+      let promise: Promise<void> | null = null;
+      promise = (async () => {
+        try {
+          const synced = await fetchAllVaultSync(dek, user.id, {
+            backgroundPoll: opts?.backgroundPoll,
+          });
+          if (generationRef.current !== reqGen) return;
+
+          const fetchedAt = Date.now();
+          setNotes(synced.notes);
+          setBookmarks(synced.bookmarks);
+          setTotps(synced.totps);
+          setReminders(synced.reminders);
+          setFiles(synced.files);
+          setFilesQuota(synced.filesQuota);
+
+          for (const k of VAULT_SYNC_KEYS) {
+            loadedRef.current[k] = true;
+            lastFetchedRef.current[k] = fetchedAt;
+          }
+          setNotesLoaded(true);
+          setBookmarksLoaded(true);
+          setTotpsLoaded(true);
+          setRemindersLoaded(true);
+          setFilesLoaded(true);
+        } catch (err) {
+          if (generationRef.current !== reqGen) return;
+          if (
+            opts?.silent &&
+            VAULT_SYNC_KEYS.every((k) => loadedRef.current[k])
+          ) {
+            return;
+          }
+          throw err;
+        } finally {
+          if (allVaultSyncInFlightRef.current === promise) {
+            allVaultSyncInFlightRef.current = null;
+          }
+          for (const k of VAULT_SYNC_KEYS) {
+            if (inFlightRef.current[k] === promise) {
+              delete inFlightRef.current[k];
+            }
+          }
+          if (generationRef.current === reqGen) {
+            setNotesRefreshing(false);
+            setBookmarksRefreshing(false);
+            setTotpsRefreshing(false);
+            setRemindersRefreshing(false);
+            setFilesRefreshing(false);
+          }
+        }
+      })();
+
+      allVaultSyncInFlightRef.current = promise;
+      for (const k of VAULT_SYNC_KEYS) {
+        if (!inFlightRef.current[k]) {
+          inFlightRef.current[k] = promise;
+        }
+      }
+      return promise;
     },
-    [
-      refreshNotes,
-      refreshBookmarks,
-      refreshTotps,
-      refreshReminders,
-      refreshFiles,
-    ]
+    [isUnlocked, dek, user]
   );
 
   const allVaultLoaded =

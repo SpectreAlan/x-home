@@ -729,6 +729,54 @@ export interface FilesQuotaInfo {
   maxFileCount: number | null;
 }
 
+export interface VaultSyncResult {
+  notes: DecryptedNote[];
+  bookmarks: DecryptedBookmark[];
+  totps: DecryptedTotp[];
+  reminders: DecryptedReminder[];
+  files: DecryptedFile[];
+  filesQuota: FilesQuotaInfo | null;
+}
+
+/**
+ * 5 合 1 保险库全量同步：
+ * 单次加密 POST `/api/vault/sync` 拉取 5 大模块密文后，在浏览器本地并行执行 AES-256-GCM (v2 AAD) 解密。
+ */
+export async function fetchAllVaultSync(
+  dek: CryptoKey,
+  ownerUserId?: string,
+  opts?: { backgroundPoll?: boolean }
+): Promise<VaultSyncResult> {
+  const res = await securePost<{
+    notes: EncryptedRecordDto[];
+    bookmarks: EncryptedRecordDto[];
+    totps: EncryptedRecordDto[];
+    reminders: EncryptedReminderDto[];
+    files: EncryptedFileDto[];
+    filesQuota?: FilesQuotaInfo;
+  }>(
+    "/api/vault/sync",
+    opts?.backgroundPoll ? { backgroundPoll: true } : {}
+  );
+
+  const [notes, bookmarks, totps, reminders, files] = await Promise.all([
+    decryptNotesList(res.notes, dek, ownerUserId),
+    decryptBookmarksList(res.bookmarks, dek, ownerUserId),
+    decryptTotpList(res.totps, dek, ownerUserId),
+    decryptRemindersList(res.reminders, dek, ownerUserId),
+    decryptFilesList(res.files, dek, ownerUserId),
+  ]);
+
+  return {
+    notes,
+    bookmarks,
+    totps,
+    reminders,
+    files,
+    filesQuota: res.filesQuota ?? null,
+  };
+}
+
 export async function fetchFilesWithQuota(
   dek: CryptoKey,
   ownerUserId?: string

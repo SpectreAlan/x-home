@@ -1,16 +1,78 @@
 "use client";
 
+import { base64ToBytes } from "./crypto/encoding";
 import {
   decryptClientResponse,
   encryptClientRequest,
   type EncryptedResponseEnvelope,
 } from "./crypto/transport-shared";
 
+const TRANSPORT_PK_STORAGE_KEY = "xhome_transport_pk_v1";
+const TRANSPORT_PK_META_NAME = "xhome-transport-pk";
+
 let cachedServerPubKey: string | null = null;
 let pubKeyPromise: Promise<string> | null = null;
+/**
+ * 一旦服务端热轮换 SERVER_TRANSPORT_SECRET 并触发 400 重试，标记忽略首屏静态 HTML 中可能过期的 <meta> 公钥，
+ * 强制走 /api/handshake 拉取最新公钥并写入 sessionStorage。
+ */
+let metaBootstrapInvalidated = false;
+
+function isValidP256PublicKeyBase64(candidate: string | null | undefined): candidate is string {
+  if (!candidate || candidate.length < 80 || candidate.length > 100) return false;
+  try {
+    const bytes = base64ToBytes(candidate);
+    return bytes.byteLength === 65 && bytes[0] === 0x04;
+  } catch {
+    return false;
+  }
+}
+
+function readCachedTransportPublicKey(): string | null {
+  if (typeof window === "undefined") return null;
+
+  // 1. 优先读取 sessionStorage（支持热轮换后在当前标签页内覆盖静态 HTML 中的旧 meta 公钥）
+  try {
+    const stored = window.sessionStorage.getItem(TRANSPORT_PK_STORAGE_KEY);
+    if (isValidP256PublicKeyBase64(stored)) {
+      return stored;
+    }
+  } catch {
+    // 隐私模式或禁用 storage 时静默降级
+  }
+
+  // 2. 次优读取首屏 HTML 服务端直出 <meta name="xhome-transport-pk">（零 RTT，开屏直连 /api/auth/me）
+  if (!metaBootstrapInvalidated && typeof document !== "undefined") {
+    const meta = document.querySelector<HTMLMetaElement>(
+      `meta[name="${TRANSPORT_PK_META_NAME}"]`
+    );
+    const metaPk = meta?.content?.trim();
+    if (isValidP256PublicKeyBase64(metaPk)) {
+      return metaPk;
+    }
+  }
+
+  return null;
+}
+
+function writeSessionTransportPublicKey(pk: string): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.setItem(TRANSPORT_PK_STORAGE_KEY, pk);
+  } catch {
+    // ignore storage quota / privacy mode errors
+  }
+}
 
 async function getServerPublicKey(): Promise<string> {
   if (cachedServerPubKey) return cachedServerPubKey;
+
+  const preloaded = readCachedTransportPublicKey();
+  if (preloaded) {
+    cachedServerPubKey = preloaded;
+    return preloaded;
+  }
+
   if (!pubKeyPromise) {
     pubKeyPromise = fetch("/api/handshake", {
       method: "GET",
@@ -19,8 +81,11 @@ async function getServerPublicKey(): Promise<string> {
       .then(async (res) => {
         if (!res.ok) throw new Error("加密握手失败");
         const json = (await res.json()) as { pk?: string };
-        if (!json.pk) throw new Error("无效的服务端握手公钥");
+        if (!isValidP256PublicKeyBase64(json.pk)) {
+          throw new Error("无效的服务端握手公钥");
+        }
         cachedServerPubKey = json.pk;
+        writeSessionTransportPublicKey(json.pk);
         return json.pk;
       })
       .finally(() => {
@@ -48,6 +113,14 @@ function normalizePathname(url: string): string {
 
 export function invalidateServerPublicKeyCache() {
   cachedServerPubKey = null;
+  metaBootstrapInvalidated = true;
+  if (typeof window !== "undefined") {
+    try {
+      window.sessionStorage.removeItem(TRANSPORT_PK_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+  }
 }
 
 /**

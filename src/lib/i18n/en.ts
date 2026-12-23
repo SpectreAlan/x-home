@@ -636,6 +636,7 @@ export const enMessages: Record<TranslationKey, string> = {
   "reminders.createFirstBtn": "Create First Reminder",
   "reminders.statusOverdue": "Due / Overdue",
   "reminders.statusToday": "Due Today",
+  "reminders.startsIn": "Starts in {{time}}",
   "reminders.lunarPrefix": "Lunar {{lunar}}",
   "reminders.reopen": "Reopen",
   "reminders.reopenedToast": "Reminder reopened",

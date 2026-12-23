@@ -13,6 +13,7 @@ import {
   Repeat,
 } from "lucide-react";
 import { useI18n } from "@/components/providers/I18nProvider";
+import { ReminderCountdownBadge } from "@/components/ui/ReminderCountdownBadge";
 import { toIntlLocale, type Locale } from "@/lib/i18n";
 import {
   daysInGregorianMonth,
@@ -499,6 +500,11 @@ export function HomeTodayRemindersWidget({
                               time: formatTimeOnly(r.nextTriggerAt, locale),
                             })}
                       </span>
+                      <ReminderCountdownBadge
+                        targetIso={r.nextTriggerAt}
+                        isCompleted={r.isCompleted}
+                        compact
+                      />
                       {r.data.repeatType !== "none" && (
                         <span className="inline-flex items-center gap-0.5 rounded-full bg-[var(--ios-tint)]/10 px-2 py-0.5 text-[10px] font-medium text-[var(--ios-tint)]">
                           <Repeat className="h-2.5 w-2.5" />

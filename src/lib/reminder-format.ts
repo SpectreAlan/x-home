@@ -162,3 +162,42 @@ export function isSameLocalDate(a: Date, b: Date): boolean {
     a.getDate() === b.getDate()
   );
 }
+
+const MINUTE_MS = 60_000;
+const HOUR_MS = 60 * MINUTE_MS;
+const DAY_MS = 24 * HOUR_MS;
+
+/**
+ * 格式化距离提醒事项开始还剩多久：
+ * - 超过（满）1 天：x天（en: xd）
+ * - 不足 1 天且满 1 小时：x小时y分钟（en: xh ym）
+ * - 不足 1 小时且满 1 分钟：x分钟（en: xm）
+ * - 不足 1 分钟：<1分钟（en: <1m）
+ * - 已到期或无效时间：返回 null
+ */
+export function formatReminderCountdown(
+  targetIso: string,
+  nowMs: number = Date.now(),
+  locale: "zh" | "en" = "zh"
+): string | null {
+  const targetMs = new Date(targetIso).getTime();
+  if (Number.isNaN(targetMs)) return null;
+  const diffMs = targetMs - nowMs;
+  if (diffMs <= 0) return null;
+
+  const isEn = locale === "en";
+  if (diffMs >= DAY_MS) {
+    const days = Math.floor(diffMs / DAY_MS);
+    return isEn ? `${days}d` : `${days}天`;
+  }
+  if (diffMs >= HOUR_MS) {
+    const hours = Math.floor(diffMs / HOUR_MS);
+    const minutes = Math.floor((diffMs % HOUR_MS) / MINUTE_MS);
+    return isEn ? `${hours}h ${minutes}m` : `${hours}小时${minutes}分钟`;
+  }
+  if (diffMs >= MINUTE_MS) {
+    const minutes = Math.floor(diffMs / MINUTE_MS);
+    return isEn ? `${minutes}m` : `${minutes}分钟`;
+  }
+  return isEn ? "<1m" : "<1分钟";
+}

@@ -28,6 +28,8 @@ import { useI18n } from "@/components/providers/I18nProvider";
 import { useToast } from "@/components/providers/ToastProvider";
 import { useVaultData } from "@/components/providers/VaultDataProvider";
 import { useVault } from "@/components/providers/VaultProvider";
+import { HomeLiveClock } from "@/components/ui/HomeLiveClock";
+import { ReminderCountdownBadge } from "@/components/ui/ReminderCountdownBadge";
 import { TotpCodeDisplay } from "@/components/ui/TotpCodeDisplay";
 import { TtlBadge } from "@/components/ui/TtlSelector";
 import { XHomeLogo, XHomeWordmark } from "@/components/ui/XHomeLogo";
@@ -287,8 +289,8 @@ export default function HomePage() {
   return (
     <AppShell>
       <div className="space-y-7">
-        {/* Top iOS Large Title + Quick Actions */}
-        <header className="space-y-3 md:flex md:items-end md:justify-end md:space-y-0">
+        {/* Top iOS Large Title + Live Date/Time + Quick Actions */}
+        <header className="space-y-3 md:flex md:items-center md:justify-between md:space-y-0">
           {/* Mobile Header */}
           <div className="space-y-3 md:hidden">
             <div className="flex items-center justify-between gap-2">
@@ -318,16 +320,22 @@ export default function HomePage() {
               </div>
             </div>
 
-            <div className="flex items-baseline justify-between gap-2">
+            <div className="flex items-center justify-between gap-2">
               <h1 className="truncate text-[26px] font-bold leading-tight tracking-tight">
                 {t("home.greeting", {
                   username: user?.username || t("home.friend"),
                 })}
               </h1>
+              <HomeLiveClock compact />
             </div>
           </div>
 
-          {/* Desktop Header */}
+          {/* Desktop Left: Live Date & Time */}
+          <div className="hidden md:block">
+            <HomeLiveClock />
+          </div>
+
+          {/* Desktop Right: Quick Actions */}
           <div className="hidden items-center gap-2 md:flex">
             <button
               type="button"
@@ -836,9 +844,16 @@ export default function HomePage() {
                         <p className="mt-1 font-mono text-xs text-[var(--ios-subtext)]">
                           {formatReminderDateTime(r.nextTriggerAt, locale)}
                         </p>
-                        <p className="mt-0.5 text-[11px] text-[var(--ios-tint)]">
-                          {formatRepeatLabel(r.data, locale)}
-                        </p>
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                          <ReminderCountdownBadge
+                            targetIso={r.nextTriggerAt}
+                            isCompleted={r.isCompleted}
+                            compact
+                          />
+                          <span className="text-[11px] text-[var(--ios-tint)]">
+                            {formatRepeatLabel(r.data, locale)}
+                          </span>
+                        </div>
                       </div>
                       <div className="mt-3.5 flex items-center justify-between border-t border-[var(--ios-border)] pt-2.5">
                         <button

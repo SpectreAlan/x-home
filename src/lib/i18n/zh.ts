@@ -634,6 +634,7 @@ export const zhMessages = {
   "reminders.createFirstBtn": "立即创建第一条提醒",
   "reminders.statusOverdue": "已到点 / 逾期",
   "reminders.statusToday": "今日待办",
+  "reminders.startsIn": "距开始 {{time}}",
   "reminders.lunarPrefix": "农历 {{lunar}}",
   "reminders.reopen": "重新开启",
   "reminders.reopenedToast": "已重新开启该提醒事项",

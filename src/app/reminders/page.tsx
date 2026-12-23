@@ -25,6 +25,7 @@ import { useVaultData } from "@/components/providers/VaultDataProvider";
 import { useVault } from "@/components/providers/VaultProvider";
 import { IosModal } from "@/components/ui/IosModal";
 import { IosSwitch } from "@/components/ui/IosSwitch";
+import { ReminderCountdownBadge } from "@/components/ui/ReminderCountdownBadge";
 import { TtlBadge, TtlSelector } from "@/components/ui/TtlSelector";
 import type { Locale, TranslationKey } from "@/lib/i18n";
 import {
@@ -798,6 +799,10 @@ export default function RemindersPage() {
                           </div>
 
                           <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                            <ReminderCountdownBadge
+                              targetIso={r.nextTriggerAt}
+                              isCompleted={r.isCompleted}
+                            />
                             <span className="inline-flex items-center gap-1 rounded-full bg-[var(--ios-tint)]/12 px-2.5 py-0.5 text-[11px] font-medium text-[var(--ios-tint)]">
                               <Repeat className="h-3 w-3" />
                               {formatRepeatLabel(r.data, locale)}

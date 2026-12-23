@@ -80,7 +80,13 @@ export const POST = withEncryptedApi(
         reminderStats,
         fileStats,
       ] = await Promise.all([
-        db.select().from(users).orderBy(desc(users.createdAt)),
+        db
+          .select()
+          .from(users)
+          .orderBy(
+            sql`CASE WHEN ${users.role} = 'admin' THEN 0 ELSE 1 END ASC`,
+            desc(users.createdAt)
+          ),
         db
           .select({
             userId: notes.userId,

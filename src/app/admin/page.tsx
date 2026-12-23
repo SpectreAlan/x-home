@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   HardDrive,
   Infinity as InfinityIcon,
@@ -46,7 +46,18 @@ export default function AdminPage() {
   const loading = !adminLoaded;
   const registrationEnabled = adminOverview.registrationEnabled;
   const currentQuotaMb = adminOverview.userStorageQuotaMb || 100;
-  const usersList = adminOverview.users;
+  const usersList = useMemo(
+    () =>
+      [...adminOverview.users].sort((a, b) => {
+        const aRank = a.role === "admin" ? 0 : 1;
+        const bRank = b.role === "admin" ? 0 : 1;
+        if (aRank !== bRank) return aRank - bRank;
+        return (
+          new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+        );
+      }),
+    [adminOverview.users]
+  );
   const [togglingReg, setTogglingReg] = useState(false);
 
   // Global regular-user storage quota config state

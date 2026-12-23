@@ -9,6 +9,7 @@ import {
   KeyRound,
   QrCode,
   RadioTower,
+  ScanLine,
   Search,
   Send,
   Settings,
@@ -21,6 +22,10 @@ import { AppShell } from "@/components/layout/AppShell";
 import { useI18n } from "@/components/providers/I18nProvider";
 import { useVault } from "@/components/providers/VaultProvider";
 import { PushProviderIcon } from "@/components/ui/PushChannelFields";
+import {
+  QrTextToolModal,
+  type QrToolMode,
+} from "@/components/ui/QrTextToolModal";
 import { dispatchOpenQuickPush } from "@/components/ui/QuickPushModal";
 import type { TranslationKey } from "@/lib/i18n";
 import { PUSH_PROVIDER_META } from "@/lib/push/types";
@@ -64,6 +69,30 @@ const TOOL_CATALOG: ToolDefinition[] = [
     ],
   },
   {
+    id: "qr-text",
+    category: "utility",
+    status: "ready",
+    titleKey: "tools.qrText.title",
+    descKey: "tools.qrText.desc",
+    icon: QrCode,
+    iconGradient: "from-[#BF5AF2] via-[#AF52DE] to-[#5856D6]",
+    iconShadow: "shadow-purple-500/30",
+    keywords: [
+      "qr",
+      "qrcode",
+      "scan",
+      "decode",
+      "encode",
+      "text",
+      "二维码",
+      "扫码",
+      "识别",
+      "文本",
+      "互转",
+      "离线",
+    ],
+  },
+  {
     id: "password-forge",
     category: "utility",
     status: "coming_soon",
@@ -85,17 +114,6 @@ const TOOL_CATALOG: ToolDefinition[] = [
     iconShadow: "shadow-teal-500/20",
     keywords: ["base64", "json", "hash", "sha256", "编码", "解码", "哈希"],
   },
-  {
-    id: "offline-qr",
-    category: "utility",
-    status: "coming_soon",
-    titleKey: "tools.upcoming.qrTitle",
-    descKey: "tools.upcoming.qrDesc",
-    icon: QrCode,
-    iconGradient: "from-[#BF5AF2] via-[#AF52DE] to-[#5856D6]",
-    iconShadow: "shadow-purple-500/20",
-    keywords: ["qr", "qrcode", "二维码", "离线"],
-  },
 ];
 
 const CATEGORY_TABS: Array<{ id: ToolCategory; labelKey: TranslationKey }> = [
@@ -110,6 +128,13 @@ export default function ToolsPage() {
 
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState<ToolCategory>("all");
+  const [qrModalOpen, setQrModalOpen] = useState(false);
+  const [qrModalMode, setQrModalMode] = useState<QrToolMode>("encode");
+
+  const openQrTool = (mode: QrToolMode = "encode") => {
+    setQrModalMode(mode);
+    setQrModalOpen(true);
+  };
 
   const channels = useMemo(() => {
     const list = user?.pushChannels ?? [];
@@ -242,17 +267,29 @@ export default function ToolsPage() {
               {readyTools.map((tool) => {
                 const Icon = tool.icon;
                 const isCustomPush = tool.id === "custom-push";
+                const isQrText = tool.id === "qr-text";
+                const handleOpen = () => {
+                  if (isCustomPush) {
+                    dispatchOpenQuickPush();
+                  } else if (isQrText) {
+                    openQrTool("encode");
+                  }
+                };
                 return (
                   <motion.div
                     key={tool.id}
                     initial={{ opacity: 0, y: 10 }}
                     animate={{ opacity: 1, y: 0 }}
-                    className="ios-card group relative overflow-hidden rounded-[22px] p-5 transition hover:shadow-lg"
+                    className="ios-card group relative flex flex-col justify-between overflow-hidden rounded-[22px] p-5 transition hover:shadow-lg"
                   >
                     {/* Subtle ambient radial gradient highlight */}
                     <div
                       aria-hidden="true"
-                      className="pointer-events-none absolute -right-12 -top-12 h-36 w-36 rounded-full bg-gradient-to-br from-[#38BDF8]/18 via-[#0A84FF]/10 to-transparent blur-2xl transition duration-300 group-hover:scale-125"
+                      className={`pointer-events-none absolute -right-12 -top-12 h-36 w-36 rounded-full bg-gradient-to-br to-transparent blur-2xl transition duration-300 group-hover:scale-125 ${
+                        isQrText
+                          ? "from-[#BF5AF2]/18 via-[#5856D6]/10"
+                          : "from-[#38BDF8]/18 via-[#0A84FF]/10"
+                      }`}
                     />
 
                     <div className="relative flex items-start justify-between gap-4">
@@ -279,10 +316,14 @@ export default function ToolsPage() {
 
                       <button
                         type="button"
-                        onClick={() => dispatchOpenQuickPush()}
+                        onClick={handleOpen}
                         className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--ios-tint)] px-3.5 py-2 text-xs font-semibold text-white shadow-sm shadow-blue-500/25 transition hover:brightness-105 active:scale-95"
                       >
-                        <span>{t("tools.customPush.openBtn")}</span>
+                        <span>
+                          {isCustomPush
+                            ? t("tools.customPush.openBtn")
+                            : t("tools.qrText.openBtn")}
+                        </span>
                         <ArrowUpRight className="h-3.5 w-3.5" />
                       </button>
                     </div>
@@ -357,6 +398,36 @@ export default function ToolsPage() {
                         )}
                       </div>
                     )}
+
+                    {/* Quick-launch mode chips for QR / Text Converter */}
+                    {isQrText && (
+                      <div className="relative mt-4 border-t border-[var(--ios-border)] pt-3.5">
+                        <div className="mb-2 flex items-center justify-between text-[11px] font-medium text-[var(--ios-subtext)]">
+                          <span>{t("tools.qrText.quickModesTitle")}</span>
+                          <span className="text-[10px] text-[#34C759]">
+                            {t("tools.qrText.offlineBadge")}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={() => openQrTool("encode")}
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--ios-border)] bg-zinc-500/5 px-3 py-1.5 text-xs font-medium transition hover:border-[#AF52DE]/50 hover:bg-[#AF52DE]/8 active:scale-95"
+                          >
+                            <QrCode className="h-3.5 w-3.5 text-[#AF52DE]" />
+                            <span>{t("qrTool.tabEncode")}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openQrTool("decode")}
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--ios-border)] bg-zinc-500/5 px-3 py-1.5 text-xs font-medium transition hover:border-[var(--ios-tint)]/50 hover:bg-[var(--ios-tint)]/8 active:scale-95"
+                          >
+                            <ScanLine className="h-3.5 w-3.5 text-[#007AFF]" />
+                            <span>{t("qrTool.tabDecode")}</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </motion.div>
                 );
               })}
@@ -403,6 +474,12 @@ export default function ToolsPage() {
           </section>
         )}
       </div>
+
+      <QrTextToolModal
+        open={qrModalOpen}
+        initialMode={qrModalMode}
+        onClose={() => setQrModalOpen(false)}
+      />
     </AppShell>
   );
 }

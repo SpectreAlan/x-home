@@ -18,11 +18,11 @@ import {
   StickyNote,
   Sun,
 } from "lucide-react";
-import { motion } from "framer-motion";
 import { useI18n } from "@/components/providers/I18nProvider";
 import { useTheme } from "@/components/providers/ThemeProvider";
 import { useToast } from "@/components/providers/ToastProvider";
 import { useVault } from "@/components/providers/VaultProvider";
+import { FloatingRobotDock } from "@/components/ui/FloatingRobotDock";
 import { VaultLockOverlay } from "@/components/ui/VaultLockOverlay";
 import { XHomeLogo, XHomeWordmark } from "@/components/ui/XHomeLogo";
 import type { TranslationKey } from "@/lib/i18n";
@@ -255,27 +255,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </div>
       </main>
 
-      {/* Floating One-Tap Quick Lock Button */}
-      <motion.button
-        type="button"
-        whileHover={{ scale: 1.05 }}
-        whileTap={{ scale: 0.93 }}
-        onClick={() => void lockVault("manual")}
-        aria-label={t("nav.quickLock")}
-        title={
-          user?.autoLockEnabled
-            ? t("nav.quickLockTooltipAuto", { minutes: user.autoLockMinutes })
-            : t("nav.quickLockTooltip")
-        }
-        className="ios-glass fixed bottom-24 right-4 z-40 flex h-12 items-center justify-center gap-2 rounded-full px-3.5 text-sm font-semibold text-[var(--ios-text)] shadow-xl shadow-black/15 transition hover:border-[var(--ios-tint)]/40 md:bottom-7 md:right-7 md:px-4 dark:shadow-black/50"
-      >
-        <span className="flex h-7 w-7 items-center justify-center rounded-full bg-gradient-to-br from-[#0A84FF] to-[#5856D6] text-white shadow-sm">
-          <Lock className="h-3.5 w-3.5" />
-        </span>
-        <span className="hidden text-xs font-semibold sm:inline">
-          {t("nav.quickLock")}
-        </span>
-      </motion.button>
+      {/* 3D Animated Robot Floating Quick-Action Dock */}
+      <FloatingRobotDock />
 
       {/* Mobile iOS Bottom Tab Bar */}
       <nav className="ios-glass fixed inset-x-0 bottom-0 z-30 border-t border-[var(--ios-border)] px-1 pt-2 pb-safe md:hidden">

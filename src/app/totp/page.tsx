@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { motion } from "framer-motion";
 import {
   ChevronDown,
@@ -21,6 +21,7 @@ import { useI18n } from "@/components/providers/I18nProvider";
 import { useToast } from "@/components/providers/ToastProvider";
 import { useVaultData } from "@/components/providers/VaultDataProvider";
 import { useVault } from "@/components/providers/VaultProvider";
+import { QUICK_CREATE_EVENT } from "@/components/ui/FloatingRobotDock";
 import { IosModal } from "@/components/ui/IosModal";
 import { IosSwitch } from "@/components/ui/IosSwitch";
 import { TotpCodeDisplay } from "@/components/ui/TotpCodeDisplay";
@@ -94,7 +95,7 @@ export default function TotpPage() {
     }
   }, [isUnlocked, refreshTotps, showToast, t]);
 
-  const openCreate = () => {
+  const openCreate = useCallback(() => {
     clearAllErrors();
     setEditing(null);
     setIssuer("");
@@ -111,7 +112,25 @@ export default function TotpPage() {
     setTtlPreset("permanent");
     setCustomDate("");
     setModalOpen(true);
-  };
+  }, [clearAllErrors]);
+
+  // Support `/totp?new=1` and same-page Robot Dock quick-create event
+  useEffect(() => {
+    if (!isUnlocked || typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("new") === "1") {
+      openCreate();
+      window.history.replaceState({}, "", "/totp");
+    }
+    const onQuickCreate = (e: Event) => {
+      const detail = (e as CustomEvent<{ target?: string }>).detail;
+      if (detail?.target === "totp") {
+        openCreate();
+      }
+    };
+    window.addEventListener(QUICK_CREATE_EVENT, onQuickCreate);
+    return () => window.removeEventListener(QUICK_CREATE_EVENT, onQuickCreate);
+  }, [isUnlocked, openCreate]);
 
   const openEdit = (entry: DecryptedTotp) => {
     clearAllErrors();

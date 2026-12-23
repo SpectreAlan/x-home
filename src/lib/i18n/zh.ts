@@ -78,6 +78,12 @@ export const zhMessages = {
   "nav.logout": "安全退出登录",
   "nav.connectingChannel": "正在建立端到端安全通道...",
   "nav.redirectingLogin": "正在跳转登录页...",
+  "robotDock.toggleAria": "快捷操作机器人助手",
+  "robotDock.lock": "一键锁屏",
+  "robotDock.newNote": "新增便签",
+  "robotDock.newReminder": "新增提醒事项",
+  "robotDock.newBookmark": "新增网站",
+  "robotDock.newTotp": "新增 2FA",
 
   // ===== 会话与锁屏 (VaultProvider & VaultLockOverlay) =====
   "vault.sessionExpired": "当前会话已失效，请重新登录",

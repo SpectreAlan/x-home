@@ -23,6 +23,7 @@ import { useI18n } from "@/components/providers/I18nProvider";
 import { useToast } from "@/components/providers/ToastProvider";
 import { useVaultData } from "@/components/providers/VaultDataProvider";
 import { useVault } from "@/components/providers/VaultProvider";
+import { QUICK_CREATE_EVENT } from "@/components/ui/FloatingRobotDock";
 import { IosModal } from "@/components/ui/IosModal";
 import { IosSwitch } from "@/components/ui/IosSwitch";
 import { ReminderCountdownBadge } from "@/components/ui/ReminderCountdownBadge";
@@ -175,7 +176,7 @@ export default function RemindersPage() {
     setModalOpen(true);
   }, [clearAllErrors, t]);
 
-  // Support `/reminders?new=1` quick launch from Home widget
+  // Support `/reminders?new=1` quick launch from Home widget or Robot Dock
   useEffect(() => {
     if (!isUnlocked || typeof window === "undefined") return;
     const params = new URLSearchParams(window.location.search);
@@ -183,6 +184,14 @@ export default function RemindersPage() {
       openCreate();
       window.history.replaceState({}, "", "/reminders");
     }
+    const onQuickCreate = (e: Event) => {
+      const detail = (e as CustomEvent<{ target?: string }>).detail;
+      if (detail?.target === "reminders") {
+        openCreate();
+      }
+    };
+    window.addEventListener(QUICK_CREATE_EVENT, onQuickCreate);
+    return () => window.removeEventListener(QUICK_CREATE_EVENT, onQuickCreate);
   }, [isUnlocked, openCreate]);
 
   const openEdit = (r: DecryptedReminder) => {

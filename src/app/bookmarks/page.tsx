@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import {
   Copy,
@@ -24,6 +24,7 @@ import { useI18n } from "@/components/providers/I18nProvider";
 import { useToast } from "@/components/providers/ToastProvider";
 import { useVaultData } from "@/components/providers/VaultDataProvider";
 import { useVault } from "@/components/providers/VaultProvider";
+import { QUICK_CREATE_EVENT } from "@/components/ui/FloatingRobotDock";
 import { IosModal } from "@/components/ui/IosModal";
 import { IosSwitch } from "@/components/ui/IosSwitch";
 import { TotpCodeDisplay } from "@/components/ui/TotpCodeDisplay";
@@ -127,7 +128,7 @@ export default function BookmarksPage() {
     }
   }, [isUnlocked, refreshBookmarks, showToast, t]);
 
-  const openCreate = () => {
+  const openCreate = useCallback(() => {
     clearAllErrors();
     setEditing(null);
     setTitle("");
@@ -147,7 +148,25 @@ export default function BookmarksPage() {
     setTtlPreset("permanent");
     setCustomDate("");
     setModalOpen(true);
-  };
+  }, [clearAllErrors, t]);
+
+  // Support `/bookmarks?new=1` and same-page Robot Dock quick-create event
+  useEffect(() => {
+    if (!isUnlocked || typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("new") === "1") {
+      openCreate();
+      window.history.replaceState({}, "", "/bookmarks");
+    }
+    const onQuickCreate = (e: Event) => {
+      const detail = (e as CustomEvent<{ target?: string }>).detail;
+      if (detail?.target === "bookmarks") {
+        openCreate();
+      }
+    };
+    window.addEventListener(QUICK_CREATE_EVENT, onQuickCreate);
+    return () => window.removeEventListener(QUICK_CREATE_EVENT, onQuickCreate);
+  }, [isUnlocked, openCreate]);
 
   const openEdit = (bm: DecryptedBookmark) => {
     clearAllErrors();

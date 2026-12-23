@@ -80,6 +80,12 @@ export const enMessages: Record<TranslationKey, string> = {
   "nav.logout": "Sign Out Safely",
   "nav.connectingChannel": "Establishing end-to-end encrypted channel...",
   "nav.redirectingLogin": "Redirecting to sign in...",
+  "robotDock.toggleAria": "Quick Actions Robot Assistant",
+  "robotDock.lock": "Lock Vault",
+  "robotDock.newNote": "New Note",
+  "robotDock.newReminder": "New Reminder",
+  "robotDock.newBookmark": "New Website",
+  "robotDock.newTotp": "New 2FA",
 
   // ===== Session & Lock Screen =====
   "vault.sessionExpired": "Your session has expired. Please sign in again.",

@@ -32,6 +32,7 @@ import { useI18n } from "@/components/providers/I18nProvider";
 import { useToast } from "@/components/providers/ToastProvider";
 import { useVaultData } from "@/components/providers/VaultDataProvider";
 import { useVault } from "@/components/providers/VaultProvider";
+import { QUICK_CREATE_EVENT } from "@/components/ui/FloatingRobotDock";
 import { IosModal } from "@/components/ui/IosModal";
 import { copyTextToClipboard } from "@/lib/clipboard";
 import { IosSwitch } from "@/components/ui/IosSwitch";
@@ -266,6 +267,18 @@ function NotesContent() {
       router.replace("/notes", { scroll: false });
     }
   }, [searchParams, isUnlocked, openCreateModal, router]);
+
+  useEffect(() => {
+    if (!isUnlocked || typeof window === "undefined") return;
+    const onQuickCreate = (e: Event) => {
+      const detail = (e as CustomEvent<{ target?: string }>).detail;
+      if (detail?.target === "notes") {
+        openCreateModal();
+      }
+    };
+    window.addEventListener(QUICK_CREATE_EVENT, onQuickCreate);
+    return () => window.removeEventListener(QUICK_CREATE_EVENT, onQuickCreate);
+  }, [isUnlocked, openCreateModal]);
 
   const openEditModal = (note: DecryptedNote) => {
     clearAllErrors();

@@ -15,6 +15,7 @@ import {
   Sparkles,
   Star,
   Wrench,
+  X,
 } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { useI18n } from "@/components/providers/I18nProvider";
@@ -182,8 +183,18 @@ export default function ToolsPage() {
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder={t("tools.searchPlaceholder")}
-              className="ios-input w-full pl-10 text-sm"
+              className="ios-input w-full rounded-2xl py-3 pl-10 pr-9 text-sm"
             />
+            {query && (
+              <button
+                type="button"
+                aria-label={t("common.clearSearch")}
+                onClick={() => setQuery("")}
+                className="absolute right-2.5 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-full bg-zinc-500/15 text-[var(--ios-subtext)] transition hover:bg-zinc-500/25 hover:text-[var(--ios-text)]"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
           </div>
 
           <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
@@ -209,7 +220,7 @@ export default function ToolsPage() {
 
         {/* Empty search state */}
         {filteredTools.length === 0 && (
-          <div className="ios-card flex flex-col items-center justify-center py-14 text-center">
+          <div className="ios-card flex flex-col items-center justify-center rounded-[24px] py-14 text-center">
             <Wrench className="mb-3 h-8 w-8 text-[var(--ios-subtext)]/50" />
             <p className="text-sm font-semibold">{t("tools.emptyTitle")}</p>
             <p className="mt-1 text-xs text-[var(--ios-subtext)]">
@@ -236,7 +247,7 @@ export default function ToolsPage() {
                     key={tool.id}
                     initial={{ opacity: 0, y: 10 }}
                     animate={{ opacity: 1, y: 0 }}
-                    className="ios-card group relative overflow-hidden p-5 transition hover:shadow-lg"
+                    className="ios-card group relative overflow-hidden rounded-[22px] p-5 transition hover:shadow-lg"
                   >
                     {/* Subtle ambient radial gradient highlight */}
                     <div

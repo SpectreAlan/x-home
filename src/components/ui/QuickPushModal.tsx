@@ -301,7 +301,7 @@ export function QuickPushModal({
                 }
               }}
               placeholder={t("quickPush.contentPlaceholder")}
-              className={`ios-input min-h-[124px] w-full resize-y leading-relaxed ${fieldErrorClass(
+              className={`ios-input min-h-[132px] w-full resize-none rounded-2xl px-4 py-3 text-sm leading-relaxed ${fieldErrorClass(
                 "content"
               )}`}
             />

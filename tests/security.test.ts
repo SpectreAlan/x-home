@@ -2801,10 +2801,110 @@ async function testRound15SecurityAuditRemediations() {
   assert.ok(customPushSrc.includes("requireAuth: true"));
   assert.ok(customPushSrc.includes("consumeRateLimit"));
   assert.ok(customPushSrc.includes("eq(users.id, session!.uid)"));
+  assert.ok(customPushSrc.includes("rawContent: true"));
+  assert.ok(customPushSrc.includes("来自xHome的自定义消息"));
   assert.equal(
     sanitizeSafeRedirectPath("/tools", "https://vault.example.com"),
     "/tools"
   );
+
+  // (k) rawContent custom push sends pure content without title across all 5 channels,
+  //     and email uses subject "来自xHome的自定义消息" with plain text body only (no extra HTML wrapper)
+  const rawMsg = {
+    title: "",
+    body: "明天上午十点开会\n带好笔记本",
+    rawContent: true,
+    emailSubject: "来自xHome的自定义消息",
+    priority: "normal" as const,
+  };
+  let capturedPushDeerBody = "";
+  const pdRawRes = await sendPushViaConfig(
+    { type: "pushdeer", pushKey: "PDU_TEST_RAW_KEY" },
+    rawMsg,
+    {
+      skipDnsLookup: true,
+      fetchImpl: (async (_url: unknown, init?: RequestInit) => {
+        capturedPushDeerBody = String(init?.body ?? "");
+        return new Response(JSON.stringify({ code: 0 }), { status: 200 });
+      }) as typeof fetch,
+    }
+  );
+  assert.equal(pdRawRes.ok, true);
+  const pdParams = new URLSearchParams(capturedPushDeerBody);
+  assert.equal(pdParams.get("text"), rawMsg.body);
+  assert.equal(pdParams.get("desp"), null);
+
+  let capturedBarkPayload: Record<string, unknown> = {};
+  const barkRawRes = await sendPushViaConfig(
+    { type: "bark", deviceKey: "BARK_RAW_KEY" },
+    rawMsg,
+    {
+      skipDnsLookup: true,
+      fetchImpl: (async (_url: unknown, init?: RequestInit) => {
+        capturedBarkPayload = JSON.parse(String(init?.body ?? "{}"));
+        return new Response(JSON.stringify({ code: 200 }), { status: 200 });
+      }) as typeof fetch,
+    }
+  );
+  assert.equal(barkRawRes.ok, true);
+  assert.equal("title" in capturedBarkPayload, false);
+  assert.equal(capturedBarkPayload.body, rawMsg.body);
+
+  let capturedNtfyPayload: Record<string, unknown> = {};
+  const ntfyRawRes = await sendPushViaConfig(
+    { type: "ntfy", topic: "xhome-raw-topic" },
+    rawMsg,
+    {
+      skipDnsLookup: true,
+      fetchImpl: (async (_url: unknown, init?: RequestInit) => {
+        capturedNtfyPayload = JSON.parse(String(init?.body ?? "{}"));
+        return new Response(
+          JSON.stringify({ id: "msg_1", topic: "xhome-raw-topic" }),
+          { status: 200 }
+        );
+      }) as typeof fetch,
+    }
+  );
+  assert.equal(ntfyRawRes.ok, true);
+  assert.equal("title" in capturedNtfyPayload, false);
+  assert.equal(capturedNtfyPayload.message, rawMsg.body);
+
+  let capturedTgPayload: Record<string, unknown> = {};
+  const tgRawRes = await sendPushViaConfig(
+    { type: "telegram", botToken: "123:ABC", chatId: "987654" },
+    rawMsg,
+    {
+      skipDnsLookup: true,
+      fetchImpl: (async (_url: unknown, init?: RequestInit) => {
+        capturedTgPayload = JSON.parse(String(init?.body ?? "{}"));
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }) as typeof fetch,
+    }
+  );
+  assert.equal(tgRawRes.ok, true);
+  assert.equal(capturedTgPayload.text, rawMsg.body);
+
+  let capturedEmailPayload: Record<string, unknown> = {};
+  const emailRawRes = await sendPushViaConfig(
+    { type: "email", email: "user@example.com" },
+    rawMsg,
+    {
+      resendConfigOverride: {
+        apiKey: "re_test_raw",
+        from: "xHome <no-reply@example.com>",
+      },
+      fetchImpl: (async (_url: unknown, init?: RequestInit) => {
+        capturedEmailPayload = JSON.parse(String(init?.body ?? "{}"));
+        return new Response(JSON.stringify({ id: "email_raw_1" }), {
+          status: 200,
+        });
+      }) as typeof fetch,
+    }
+  );
+  assert.equal(emailRawRes.ok, true);
+  assert.equal(capturedEmailPayload.subject, "来自xHome的自定义消息");
+  assert.equal(capturedEmailPayload.text, rawMsg.body);
+  assert.equal("html" in capturedEmailPayload, false);
 
   // 3. Reminder metadata multi-pass CAS rotation engine test (reusing runServerKeyRotationEngine)
   const keyV1 = "1".repeat(64);

@@ -125,6 +125,10 @@ export interface PushMessage {
   otpCode?: string;
   /** 通知紧急程度 */
   priority?: "normal" | "high" | "urgent";
+  /** 纯自定义内容模式：不附加标题与装饰模板，直接推送原始正文 */
+  rawContent?: boolean;
+  /** 邮件渠道专用主题（在 rawContent 模式下覆盖默认主题） */
+  emailSubject?: string;
 }
 
 export interface PushResult {

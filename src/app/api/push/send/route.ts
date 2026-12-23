@@ -43,7 +43,7 @@ export const POST = withEncryptedApi(
       windowSeconds: 600,
     },
   },
-  async ({ req, body, session }) => {
+  async ({ body, session }) => {
     const parsed = customPushSchema.safeParse(body);
     if (!parsed.success) {
       throw new ApiError(
@@ -83,13 +83,12 @@ export const POST = withEncryptedApi(
       throw new ApiError("尚未绑定任何消息通道，请先在安全与设置中添加", 400);
     }
 
-    const isEn = req.headers.get("x-xhome-locale") === "en";
-    const title = isEn ? "xHome Custom Message" : "xHome 消息推送";
     const content = parsed.data.content;
     const message = {
-      title,
+      title: "",
       body: content,
-      markdownBody: content,
+      rawContent: true,
+      emailSubject: "来自xHome的自定义消息",
       priority: "normal" as const,
     };
 

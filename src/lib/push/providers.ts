@@ -122,13 +122,18 @@ const pushDeerAdapter: PushProviderAdapter<PushDeerConfig> = {
     try {
       const form = new URLSearchParams();
       form.set("pushkey", pushKey);
-      form.set("text", message.title);
-      const desp = message.markdownBody ?? message.body;
-      if (desp && desp.trim()) {
-        form.set("desp", desp.trim());
-        form.set("type", message.markdownBody ? "markdown" : "text");
-      } else {
+      if (message.rawContent || !message.title.trim()) {
+        form.set("text", getPlainBody(message));
         form.set("type", "text");
+      } else {
+        form.set("text", message.title);
+        const desp = message.markdownBody ?? message.body;
+        if (desp && desp.trim()) {
+          form.set("desp", desp.trim());
+          form.set("type", message.markdownBody ? "markdown" : "text");
+        } else {
+          form.set("type", "text");
+        }
       }
 
       const response = await fetchImpl(endpoint, {
@@ -204,12 +209,14 @@ const barkAdapter: PushProviderAdapter<BarkConfig> = {
     try {
       const payload: Record<string, unknown> = {
         device_key: deviceKey,
-        title: message.title,
         body: getPlainBody(message),
         group: "xHome",
         level: message.priority === "urgent" ? "timeSensitive" : "active",
         isArchive: 1,
       };
+      if (!message.rawContent && message.title.trim()) {
+        payload.title = message.title;
+      }
       if (message.otpCode) {
         payload.copy = message.otpCode;
         payload.level = "timeSensitive";
@@ -300,16 +307,20 @@ const ntfyAdapter: PushProviderAdapter<NtfyConfig> = {
             ? 4
             : 3;
 
+      const ntfyPayload: Record<string, unknown> = {
+        topic,
+        message: getPlainBody(message),
+        priority,
+        tags: [message.otpCode ? "key" : "bell"],
+      };
+      if (!message.rawContent && message.title.trim()) {
+        ntfyPayload.title = message.title;
+      }
+
       const response = await fetchImpl(baseUrl, {
         method: "POST",
         headers,
-        body: JSON.stringify({
-          topic,
-          title: message.title,
-          message: getPlainBody(message),
-          priority,
-          tags: [message.otpCode ? "key" : "bell"],
-        }),
+        body: JSON.stringify(ntfyPayload),
         cache: "no-store",
         redirect: "error",
         signal: AbortSignal.timeout(PUSH_TIMEOUT_MS),
@@ -387,7 +398,8 @@ const telegramAdapter: PushProviderAdapter<TelegramConfig> = {
 
     const fetchImpl = opts?.fetchImpl ?? fetch;
     try {
-      const safeTitle = escapeHtml(message.title);
+      const trimmedTitle = message.rawContent ? "" : message.title.trim();
+      const safeTitle = trimmedTitle ? escapeHtml(trimmedTitle) : "";
       let safeBody = escapeHtml(getPlainBody(message));
       if (message.otpCode) {
         const escapedCode = escapeHtml(message.otpCode);
@@ -396,7 +408,7 @@ const telegramAdapter: PushProviderAdapter<TelegramConfig> = {
           `<code>${escapedCode}</code>`
         );
       }
-      const htmlText = `<b>${safeTitle}</b>\n\n${safeBody}`;
+      const htmlText = safeTitle ? `<b>${safeTitle}</b>\n\n${safeBody}` : safeBody;
 
       const response = await fetchImpl(endpoint, {
         method: "POST",
@@ -535,7 +547,20 @@ const emailAdapter: PushProviderAdapter<EmailConfig> = {
       };
     }
 
-    const emailSubject = sanitizeEmailSubject(message);
+    const emailSubject = message.rawContent
+      ? message.emailSubject?.trim() || "来自xHome的自定义消息"
+      : sanitizeEmailSubject(message);
+    const plainBody = getPlainBody(message);
+    const emailPayload: Record<string, unknown> = {
+      from,
+      to: [recipient],
+      subject: emailSubject,
+      text: plainBody,
+    };
+    if (!message.rawContent) {
+      emailPayload.html = buildEmailHtml(message, emailSubject);
+    }
+
     const fetchImpl = opts?.fetchImpl ?? fetch;
     try {
       const response = await fetchImpl(apiUrl, {
@@ -544,13 +569,7 @@ const emailAdapter: PushProviderAdapter<EmailConfig> = {
           Authorization: `Bearer ${apiKey}`,
           "Content-Type": "application/json; charset=utf-8",
         },
-        body: JSON.stringify({
-          from,
-          to: [recipient],
-          subject: emailSubject,
-          text: getPlainBody(message),
-          html: buildEmailHtml(message, emailSubject),
-        }),
+        body: JSON.stringify(emailPayload),
         cache: "no-store",
         redirect: "error",
         signal: AbortSignal.timeout(PUSH_TIMEOUT_MS),

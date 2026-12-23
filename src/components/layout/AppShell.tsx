@@ -17,6 +17,7 @@ import {
   ShieldCheck,
   StickyNote,
   Sun,
+  Wrench,
 } from "lucide-react";
 import { useI18n } from "@/components/providers/I18nProvider";
 import { useTheme } from "@/components/providers/ThemeProvider";
@@ -30,6 +31,7 @@ import type { TranslationKey } from "@/lib/i18n";
 const NAV_ITEMS: Array<{
   href: string;
   labelKey: TranslationKey;
+  mobileLabelKey?: TranslationKey;
   icon: typeof Home;
   color: string;
 }> = [
@@ -39,6 +41,13 @@ const NAV_ITEMS: Array<{
   { href: "/totp", labelKey: "nav.totp", icon: ShieldCheck, color: "text-[#00B8B0]" },
   { href: "/reminders", labelKey: "nav.reminders", icon: Bell, color: "text-[#FF3B30]" },
   { href: "/files", labelKey: "nav.files", icon: FolderArchive, color: "text-[#34C759]" },
+  {
+    href: "/tools",
+    labelKey: "nav.tools",
+    mobileLabelKey: "nav.toolsShort",
+    icon: Wrench,
+    color: "text-[#AF52DE]",
+  },
 ];
 
 export function AppShell({ children }: { children: React.ReactNode }) {
@@ -278,11 +287,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 }`}
               >
                 <Icon
-                  className="h-[20px] w-[20px] shrink-0"
+                  className="h-[19px] w-[19px] shrink-0"
                   strokeWidth={active ? 2.2 : 1.75}
                 />
                 <span className="max-w-full truncate text-[10px] font-medium">
-                  {t(item.labelKey)}
+                  {t(item.mobileLabelKey ?? item.labelKey)}
                 </span>
               </Link>
             );

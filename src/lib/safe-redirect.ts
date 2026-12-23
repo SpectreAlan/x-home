@@ -5,6 +5,7 @@ const ALLOWED_REDIRECT_PREFIXES = [
   "/totp",
   "/reminders",
   "/files",
+  "/tools",
   "/settings",
   "/admin",
 ];

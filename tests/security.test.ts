@@ -2796,6 +2796,16 @@ async function testRound15SecurityAuditRemediations() {
   assert.ok(remindersRouteSrc.includes("shouldTouchSession"));
   assert.ok(remindersRouteSrc.includes("backgroundPoll"));
 
+  // (j) custom push route strictly requires auth, per-user rate limit & uid-bound channel ownership; /tools is safe redirect
+  const customPushSrc = readSrc("src/app/api/push/send/route.ts");
+  assert.ok(customPushSrc.includes("requireAuth: true"));
+  assert.ok(customPushSrc.includes("consumeRateLimit"));
+  assert.ok(customPushSrc.includes("eq(users.id, session!.uid)"));
+  assert.equal(
+    sanitizeSafeRedirectPath("/tools", "https://vault.example.com"),
+    "/tools"
+  );
+
   // 3. Reminder metadata multi-pass CAS rotation engine test (reusing runServerKeyRotationEngine)
   const keyV1 = "1".repeat(64);
   const keyV2 = "2".repeat(64);

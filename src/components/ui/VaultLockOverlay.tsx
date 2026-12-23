@@ -18,7 +18,6 @@ import { useFieldErrors } from "@/lib/use-field-errors";
 
 export function VaultLockOverlay() {
   const {
-    user,
     redirectingToLogin,
     serverLockSyncFailed,
     serverLogoutFailed,
@@ -132,16 +131,6 @@ export function VaultLockOverlay() {
         <h1 className="text-center text-2xl font-bold tracking-tight">
           {t("lock.title")}
         </h1>
-        <p className="mt-1.5 text-center text-xs leading-relaxed text-[var(--ios-subtext)]">
-          {t("lock.accountPrefix")}{" "}
-          <span className="font-semibold text-[var(--ios-text)]">
-            {user?.username}
-          </span>
-          {user?.autoLockEnabled
-            ? t("lock.autoLockBadge", { minutes: user.autoLockMinutes })
-            : ""}
-          {t("lock.subtitle")}
-        </p>
 
         {serverLogoutFailed && (
           <div className="mt-4 space-y-2 rounded-2xl bg-[#FF3B30]/12 px-3.5 py-2.5 text-xs text-[#FF3B30]">

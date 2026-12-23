@@ -603,21 +603,6 @@ export default function HomePage() {
           </section>
         ) : (
           <>
-            {/* Section 0: Calendar Widget + Today's Reminders Widget */}
-            <section className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-              <HomeCalendarWidget
-                reminders={reminders}
-                completingId={completingReminderId}
-                onComplete={handleCompleteReminder}
-              />
-              <HomeTodayRemindersWidget
-                reminders={reminders}
-                loading={loading}
-                completingId={completingReminderId}
-                onComplete={handleCompleteReminder}
-              />
-            </section>
-
             {/* Section A: Pinned Bento Grid */}
             <section className="space-y-3.5">
               <div className="flex items-center justify-between">
@@ -919,6 +904,21 @@ export default function HomePage() {
                   ))}
                 </div>
               )}
+            </section>
+
+            {/* Section 0: Calendar Widget + Today's Reminders Widget */}
+            <section className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+              <HomeCalendarWidget
+                reminders={reminders}
+                completingId={completingReminderId}
+                onComplete={handleCompleteReminder}
+              />
+              <HomeTodayRemindersWidget
+                reminders={reminders}
+                loading={loading}
+                completingId={completingReminderId}
+                onComplete={handleCompleteReminder}
+              />
             </section>
 
             {/* Section B: Category Bento Tiles */}

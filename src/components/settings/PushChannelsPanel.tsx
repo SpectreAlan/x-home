@@ -83,13 +83,14 @@ export function PushChannelsPanel() {
       | "actionVaultKey"
     >();
 
+  const isOtpCoolingDown = otpCooldown > 0;
   useEffect(() => {
-    if (otpCooldown <= 0) return;
+    if (!isOtpCoolingDown) return;
     const timer = window.setInterval(() => {
       setOtpCooldown((prev) => (prev <= 1 ? 0 : prev - 1));
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [otpCooldown]);
+  }, [isOtpCoolingDown]);
 
   const resetNewChannelOtpState = () => {
     setOtpToken("");
@@ -450,7 +451,7 @@ export function PushChannelsPanel() {
               {t("settings.tab.push")}
             </p>
             {pushChannels.length > 0 && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-[#34C759]/12 px-2.5 py-0.5 text-[11px] font-semibold text-[#34C759]">
+              <span className="inline-flex items-center gap-1 rounded-full bg-[#34C759]/12 px-2.5 py-0.5 text-[11px] font-semibold text-[#248A3D] dark:text-[#30D158]">
                 <CheckCircle2 className="h-3 w-3" />
                 {t("settings.pushBoundCount", { count: pushChannels.length })}
               </span>
@@ -582,7 +583,8 @@ export function PushChannelsPanel() {
       {/* Add / Edit Push Channel Modal */}
       <IosModal
         open={channelModalOpen}
-        onClose={closeChannelModal}
+        onClose={() => !savingPush && closeChannelModal()}
+        disableClose={savingPush}
         title={
           editingChannel
             ? t("settings.editChannelTitle")
@@ -758,8 +760,9 @@ export function PushChannelsPanel() {
           <div className="flex justify-end gap-2 pt-1">
             <button
               type="button"
+              disabled={savingPush}
               onClick={closeChannelModal}
-              className="rounded-2xl bg-zinc-500/12 px-4 py-2.5 text-xs font-semibold transition hover:bg-zinc-500/20"
+              className="rounded-2xl bg-zinc-500/12 px-4 py-2.5 text-xs font-semibold transition hover:bg-zinc-500/20 disabled:opacity-50"
             >
               {t("common.cancel")}
             </button>
@@ -782,10 +785,12 @@ export function PushChannelsPanel() {
       <IosModal
         open={Boolean(pendingAction)}
         onClose={() => {
+          if (submittingAction) return;
           setPendingAction(null);
           setActionPassword("");
           setActionVaultKey("");
         }}
+        disableClose={submittingAction}
         title={
           pendingAction?.kind === "delete"
             ? t("settings.confirmDeleteChannelTitle")
@@ -832,12 +837,13 @@ export function PushChannelsPanel() {
           <div className="flex justify-end gap-2 pt-1">
             <button
               type="button"
+              disabled={submittingAction}
               onClick={() => {
                 setPendingAction(null);
                 setActionPassword("");
                 setActionVaultKey("");
               }}
-              className="rounded-2xl bg-zinc-500/12 px-4 py-2.5 text-xs font-semibold transition hover:bg-zinc-500/20"
+              className="rounded-2xl bg-zinc-500/12 px-4 py-2.5 text-xs font-semibold transition hover:bg-zinc-500/20 disabled:opacity-50"
             >
               {t("common.cancel")}
             </button>

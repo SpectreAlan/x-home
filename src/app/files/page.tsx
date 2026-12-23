@@ -36,7 +36,7 @@ import {
   ARCHIVE_PASSWORD_LENGTH,
   LEGACY_OPAQUE_ZIP_ENTRY_NAMES,
   generateArchivePassword,
-} from "@/lib/crypto/file-crypto";
+} from "@/lib/crypto/archive-password";
 import { computeExpiresAt, type TtlPreset } from "@/lib/ttl";
 import type { DecryptedFile } from "@/lib/types";
 import { useFieldErrors } from "@/lib/use-field-errors";
@@ -74,6 +74,8 @@ export default function FilesPage() {
   const [ttlPreset, setTtlPreset] = useState<TtlPreset>("permanent");
   const [customDate, setCustomDate] = useState("");
   const [uploading, setUploading] = useState(false);
+  const [isDragOver, setIsDragOver] = useState(false);
+  const [pinningIds, setPinningIds] = useState<Set<string>>(() => new Set());
   const [progressText, setProgressText] = useState("");
   const [progressPct, setProgressPct] = useState(0);
 
@@ -143,11 +145,28 @@ export default function FilesPage() {
     }
   };
 
+  const handlePickFile = (file: File | null | undefined) => {
+    if (!file) return;
+    if (file.size <= 0) {
+      showToast(t("files.emptyFileErr"), "error");
+      return;
+    }
+    if (file.size > MAX_UPLOAD_SIZE_BYTES) {
+      showToast(t("files.fileTooLargeErr"), "error");
+      return;
+    }
+    setSelectedFile(file);
+  };
+
   const handleUpload = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!dek) return;
     if (!selectedFile) {
       showToast(t("files.selectFileErr"), "error");
+      return;
+    }
+    if (selectedFile.size <= 0) {
+      showToast(t("files.emptyFileErr"), "error");
       return;
     }
     if (selectedFile.size > MAX_UPLOAD_SIZE_BYTES) {
@@ -267,7 +286,12 @@ export default function FilesPage() {
   };
 
   const handleTogglePin = async (f: DecryptedFile) => {
-    if (!dek) return;
+    if (!dek || pinningIds.has(f.id)) return;
+    setPinningIds((prev) => {
+      const next = new Set(prev);
+      next.add(f.id);
+      return next;
+    });
     try {
       const updated = await updateFileMetadata(dek, f.id, f.data, {
         isPinned: !f.isPinned,
@@ -284,6 +308,12 @@ export default function FilesPage() {
         err instanceof Error ? err.message : t("common.operationFailed"),
         "error"
       );
+    } finally {
+      setPinningIds((prev) => {
+        const next = new Set(prev);
+        next.delete(f.id);
+        return next;
+      });
     }
   };
 
@@ -598,7 +628,7 @@ export default function FilesPage() {
                   )}
 
                   <div className="mt-3 flex flex-wrap items-center gap-1.5">
-                    <span className="inline-flex items-center gap-1 rounded-full bg-[#34C759]/12 px-2 py-0.5 text-[10px] font-semibold text-[#34C759]">
+                    <span className="inline-flex items-center gap-1 rounded-full bg-[#34C759]/12 px-2 py-0.5 text-[10px] font-semibold text-[#248A3D] dark:text-[#30D158]">
                       <Archive className="h-3 w-3" /> AES-256 ZIP
                     </span>
                     {f.data.tags.map((tag) => (
@@ -617,6 +647,7 @@ export default function FilesPage() {
                   <button
                     type="button"
                     onClick={() => {
+                      clearFieldError("downloadPwd");
                       setDownloadingFile(f);
                       setDownloadPwd(f.data.archivePassword || "");
                       setShowDownloadPwd(false);
@@ -663,13 +694,31 @@ export default function FilesPage() {
       <IosModal
         open={uploadOpen}
         onClose={() => !uploading && setUploadOpen(false)}
+        disableClose={uploading}
         title={t("files.uploadModalTitle")}
         subtitle={t("files.uploadModalSubtitle")}
       >
         <form onSubmit={handleUpload} className="space-y-4">
           <div
             onClick={() => !uploading && fileInputRef.current?.click()}
-            className="flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed border-[var(--ios-border)] bg-zinc-500/5 px-4 py-6 text-center transition hover:border-[var(--ios-tint)]"
+            onDragOver={(e) => {
+              e.preventDefault();
+              if (!uploading) setIsDragOver(true);
+            }}
+            onDragLeave={(e) => {
+              if (e.currentTarget === e.target) setIsDragOver(false);
+            }}
+            onDrop={(e) => {
+              e.preventDefault();
+              setIsDragOver(false);
+              if (uploading) return;
+              handlePickFile(e.dataTransfer?.files?.[0]);
+            }}
+            className={`flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed px-4 py-6 text-center transition ${
+              isDragOver
+                ? "border-[var(--ios-tint)] bg-[var(--ios-tint)]/8"
+                : "border-[var(--ios-border)] bg-zinc-500/5 hover:border-[var(--ios-tint)]"
+            }`}
           >
             <UploadCloud className="mb-2 h-8 w-8 text-[var(--ios-tint)]" />
             {selectedFile ? (
@@ -695,7 +744,10 @@ export default function FilesPage() {
               ref={fileInputRef}
               type="file"
               className="hidden"
-              onChange={(e) => setSelectedFile(e.target.files?.[0] || null)}
+              onChange={(e) => {
+                handlePickFile(e.target.files?.[0]);
+                e.target.value = "";
+              }}
             />
           </div>
 
@@ -798,7 +850,11 @@ export default function FilesPage() {
 
           <div className="flex items-center justify-between rounded-2xl bg-zinc-500/8 px-4 py-3">
             <span className="text-xs font-medium">{t("common.pinToHome")}</span>
-            <IosSwitch checked={isPinned} onChange={setIsPinned} />
+            <IosSwitch
+              checked={isPinned}
+              onChange={setIsPinned}
+              ariaLabel={t("common.pinToHome")}
+            />
           </div>
 
           <TtlSelector
@@ -848,7 +904,8 @@ export default function FilesPage() {
       {/* Edit Metadata Modal */}
       <IosModal
         open={Boolean(editing)}
-        onClose={() => setEditing(null)}
+        onClose={() => !savingEdit && setEditing(null)}
+        disableClose={savingEdit}
         title={t("files.editTitle")}
         subtitle={editing?.data.originalName}
       >
@@ -877,7 +934,11 @@ export default function FilesPage() {
           </div>
           <div className="flex items-center justify-between rounded-2xl bg-zinc-500/8 px-4 py-3">
             <span className="text-xs font-medium">{t("common.pinToHome")}</span>
-            <IosSwitch checked={editPinned} onChange={setEditPinned} />
+            <IosSwitch
+              checked={editPinned}
+              onChange={setEditPinned}
+              ariaLabel={t("common.pinToHome")}
+            />
           </div>
           <TtlSelector
             preset={editTtlPreset}
@@ -888,8 +949,9 @@ export default function FilesPage() {
           <div className="flex gap-2.5 pt-2">
             <button
               type="button"
+              disabled={savingEdit}
               onClick={() => setEditing(null)}
-              className="flex-1 rounded-2xl bg-zinc-500/12 py-3 text-sm font-semibold"
+              className="flex-1 rounded-2xl bg-zinc-500/12 py-3 text-sm font-semibold disabled:opacity-50"
             >
               {t("common.cancel")}
             </button>

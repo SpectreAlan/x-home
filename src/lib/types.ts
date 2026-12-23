@@ -1,7 +1,7 @@
 import type { TotpAlgorithm } from "./crypto/totp";
 import type { Locale } from "./i18n/types";
 import type { PublicPushChannel } from "./push/types";
-import type { AdvanceUnit, RepeatType } from "./reminder-schedule";
+import type { AdvanceUnit, RepeatType } from "./reminder-format";
 
 export interface NoteAttachmentRef {
   fileId: string;

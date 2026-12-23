@@ -39,3 +39,8 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 .idea
+
+# database backups & dumps (never commit to git)
+*.sql
+*.dump
+*.bak

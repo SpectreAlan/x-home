@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { motion } from "framer-motion";
+import { motion, useAnimationControls } from "framer-motion";
 import {
   AlertTriangle,
   KeyRound,
@@ -33,6 +33,7 @@ export function VaultLockOverlay() {
   const [submitting, setSubmitting] = useState(false);
   const [retryingLock, setRetryingLock] = useState(false);
   const [shakeCount, setShakeCount] = useState(0);
+  const shakeControls = useAnimationControls();
   const [clock, setClock] = useState("");
   const [dateLabel, setDateLabel] = useState("");
   const { markInvalid, clearFieldError, fieldErrorClass } =
@@ -61,6 +62,14 @@ export function VaultLockOverlay() {
     const timer = window.setInterval(updateClock, 1000);
     return () => window.clearInterval(timer);
   }, [locale]);
+
+  useEffect(() => {
+    if (shakeCount <= 0) return;
+    void shakeControls.start({
+      x: [0, -10, 10, -8, 8, -4, 4, 0],
+      transition: { duration: 0.42 },
+    });
+  }, [shakeCount, shakeControls]);
 
   const handleUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -114,11 +123,7 @@ export function VaultLockOverlay() {
       </div>
 
       <motion.div
-        key={shakeCount}
-        animate={
-          shakeCount > 0 ? { x: [0, -10, 10, -8, 8, -4, 4, 0] } : { x: 0 }
-        }
-        transition={{ duration: 0.42 }}
+        animate={shakeControls}
         className="ios-glass relative z-10 w-full max-w-[420px] rounded-[30px] p-7 shadow-2xl"
       >
         <div className="mb-4 flex justify-center">

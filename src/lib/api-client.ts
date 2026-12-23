@@ -6,6 +6,7 @@ import {
   encryptClientRequest,
   type EncryptedResponseEnvelope,
 } from "./crypto/transport-shared";
+import { getActiveClientLocale } from "./i18n";
 
 const TRANSPORT_PK_STORAGE_KEY = "xhome_transport_pk_v1";
 const TRANSPORT_PK_META_NAME = "xhome-transport-pk";
@@ -74,15 +75,22 @@ async function getServerPublicKey(): Promise<string> {
   }
 
   if (!pubKeyPromise) {
+    const isEn = getActiveClientLocale() === "en";
     pubKeyPromise = fetch("/api/handshake", {
       method: "GET",
       cache: "no-store",
     })
       .then(async (res) => {
-        if (!res.ok) throw new Error("加密握手失败");
+        if (!res.ok) {
+          throw new Error(
+            isEn ? "Encrypted handshake failed" : "加密握手失败"
+          );
+        }
         const json = (await res.json()) as { pk?: string };
         if (!isValidP256PublicKeyBase64(json.pk)) {
-          throw new Error("无效的服务端握手公钥");
+          throw new Error(
+            isEn ? "Invalid server handshake public key" : "无效的服务端握手公钥"
+          );
         }
         cachedServerPubKey = json.pk;
         writeSessionTransportPublicKey(json.pk);
@@ -134,6 +142,8 @@ export async function securePost<TResponse = unknown>(
   payload: unknown = {},
   _retriedHandshake = false
 ): Promise<TResponse> {
+  const locale = getActiveClientLocale();
+  const isEn = locale === "en";
   const serverPk = await getServerPublicKey();
   const pathname = normalizePathname(url);
   const { envelope, resKey, aad } = await encryptClientRequest(
@@ -146,6 +156,7 @@ export async function securePost<TResponse = unknown>(
     method: "POST",
     headers: {
       "Content-Type": "application/json",
+      "x-xhome-locale": locale,
     },
     body: JSON.stringify(envelope),
     credentials: "include",
@@ -154,14 +165,15 @@ export async function securePost<TResponse = unknown>(
 
   const rawJson = (await response.json().catch(() => null)) as
     | EncryptedResponseEnvelope
-    | { ok?: boolean; error?: string }
+    | { ok?: boolean; error?: string; code?: string }
     | null;
 
+  const genericHttpErr = isEn
+    ? `Request failed (HTTP ${response.status})`
+    : `请求失败 (HTTP ${response.status})`;
+
   if (!rawJson) {
-    throw new ClientApiError(
-      `请求失败 (HTTP ${response.status})`,
-      response.status
-    );
+    throw new ClientApiError(genericHttpErr, response.status);
   }
 
   if ("v" in rawJson && rawJson.v === 1 && rawJson.iv && rawJson.data) {
@@ -183,7 +195,7 @@ export async function securePost<TResponse = unknown>(
         }
       }
       throw new ClientApiError(
-        decrypted.error || `请求失败 (HTTP ${response.status})`,
+        decrypted.error || genericHttpErr,
         response.status
       );
     }
@@ -191,13 +203,15 @@ export async function securePost<TResponse = unknown>(
   }
 
   // Plaintext HTTP 400 envelope failure -> server transport key may have rotated; refresh handshake once!
-  if (
-    !_retriedHandshake &&
+  const isHandshakeFailure =
     response.status === 400 &&
-    "error" in rawJson &&
-    typeof rawJson.error === "string" &&
-    rawJson.error.includes("加密请求校验失败")
-  ) {
+    (("code" in rawJson && rawJson.code === "HANDSHAKE_INVALID") ||
+      ("error" in rawJson &&
+        typeof rawJson.error === "string" &&
+        (rawJson.error.includes("加密请求校验失败") ||
+          rawJson.error.includes("Encrypted request verification failed"))));
+
+  if (!_retriedHandshake && isHandshakeFailure) {
     invalidateServerPublicKeyCache();
     return securePost<TResponse>(url, payload, true);
   }
@@ -214,8 +228,6 @@ export async function securePost<TResponse = unknown>(
   }
 
   const fallbackErr =
-    "error" in rawJson && rawJson.error
-      ? rawJson.error
-      : `请求失败 (HTTP ${response.status})`;
+    "error" in rawJson && rawJson.error ? rawJson.error : genericHttpErr;
   throw new ClientApiError(fallbackErr, response.status);
 }

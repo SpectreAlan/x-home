@@ -333,10 +333,10 @@ export function HomeCalendarWidget({
                       type="button"
                       disabled={completingId === r.id}
                       onClick={() => void onComplete(r)}
-                      className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#34C759]/15 px-2.5 py-1 text-[11px] font-semibold text-[#248A3D] transition hover:bg-[#34C759]/25 dark:text-[#30D158]"
+                      className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#34C759]/15 px-2.5 py-1 text-[11px] font-semibold text-[#248A3D] transition hover:bg-[#34C759]/25 disabled:opacity-50 dark:text-[#30D158]"
                     >
                       <Check className="h-3 w-3" />
-                      {t("common.complete")}
+                      {completingId === r.id ? "..." : t("common.complete")}
                     </button>
                   ) : (
                     <span className="shrink-0 rounded-full bg-[var(--ios-tint)]/10 px-2 py-0.5 text-[10px] font-medium text-[var(--ios-tint)]">

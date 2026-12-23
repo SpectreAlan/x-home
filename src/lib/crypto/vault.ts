@@ -1,3 +1,4 @@
+import { getActiveClientLocale } from "../i18n";
 import {
   base64ToBytes,
   bytesToBase64,
@@ -187,6 +188,7 @@ export async function verifyRotatedVaultMaterial(params: {
   newDekWrappedUser: string;
   newDekProof: string;
 }): Promise<void> {
+  const isEn = getActiveClientLocale() === "en";
   const verifyKek = await deriveKEK(params.newVaultKey, params.newVaultSalt);
   let unwrappedDek: Uint8Array | null = null;
 
@@ -197,11 +199,19 @@ export async function verifyRotatedVaultMaterial(params: {
         verifyKek
       );
     } catch {
-      throw new Error("新个人密钥封装自检失败：无法使用新密钥解包 DEK");
+      throw new Error(
+        isEn
+          ? "Vault Key rotation self-check failed: unable to unwrap DEK with the new key"
+          : "新个人密钥封装自检失败：无法使用新密钥解包 DEK"
+      );
     }
 
     if (!constantTimeBytesEqual(unwrappedDek, params.expectedRawDek)) {
-      throw new Error("新个人密钥封装自检失败：解包后的 DEK 与原始 DEK 不一致");
+      throw new Error(
+        isEn
+          ? "Vault Key rotation self-check failed: unwrapped DEK does not match original DEK"
+          : "新个人密钥封装自检失败：解包后的 DEK 与原始 DEK 不一致"
+      );
     }
 
     await importDEK(unwrappedDek);
@@ -211,7 +221,11 @@ export async function verifyRotatedVaultMaterial(params: {
       params.newVaultSalt
     );
     if (recomputedProof !== params.newDekProof) {
-      throw new Error("新个人密钥封装自检失败：新解锁 proof 与新盐/DEK 不匹配");
+      throw new Error(
+        isEn
+          ? "Vault Key rotation self-check failed: new unlock proof does not match new salt/DEK"
+          : "新个人密钥封装自检失败：新解锁 proof 与新盐/DEK 不匹配"
+      );
     }
   } finally {
     unwrappedDek?.fill(0);

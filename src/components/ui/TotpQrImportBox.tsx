@@ -5,7 +5,6 @@ import { ImageUp, Link2, QrCode } from "lucide-react";
 import { useI18n } from "@/components/providers/I18nProvider";
 import { useToast } from "@/components/providers/ToastProvider";
 import { parseOtpAuthUri, type ParsedOtpAuth } from "@/lib/crypto/totp";
-import { decodeQrFromImageFile } from "@/lib/qr-decoder";
 
 export function TotpQrImportBox({
   onParsed,
@@ -36,6 +35,7 @@ export function TotpQrImportBox({
     if (!file) return;
     setDecoding(true);
     try {
+      const { decodeQrFromImageFile } = await import("@/lib/qr-decoder");
       const decodedText = await decodeQrFromImageFile(file);
       handleDecodedString(decodedText, t("totpQr.sourceQr"));
     } catch (err) {
@@ -134,6 +134,12 @@ export function TotpQrImportBox({
             type="text"
             value={uriInput}
             onChange={(e) => setUriInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                handleParseUri();
+              }
+            }}
             placeholder={t("totpQr.uriPlaceholder")}
             className="ios-input min-w-0 flex-1 rounded-xl px-3 py-2 font-mono text-xs"
           />

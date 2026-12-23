@@ -5,6 +5,7 @@ import React, {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -66,21 +67,24 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
+        e.stopImmediatePropagation();
         handleClose(false);
       }
     };
-    window.addEventListener("keydown", onKeyDown);
+    // Capture phase so Escape closes only the top confirm dialog when stacked over an IosModal
+    window.addEventListener("keydown", onKeyDown, true);
     const t = window.setTimeout(() => cancelBtnRef.current?.focus(), 40);
     return () => {
-      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keydown", onKeyDown, true);
       window.clearTimeout(t);
     };
   }, [active, handleClose]);
 
+  const contextValue = useMemo(() => ({ confirm }), [confirm]);
   const isDanger = (active?.tone ?? "danger") === "danger";
 
   return (
-    <ConfirmContext.Provider value={{ confirm }}>
+    <ConfirmContext.Provider value={contextValue}>
       {children}
 
       <AnimatePresence>

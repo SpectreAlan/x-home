@@ -109,17 +109,21 @@ export default function RemindersPage() {
   const [dateStr, setDateStr] = useState("");
   const [timeStr, setTimeStr] = useState("09:00");
   const [repeatType, setRepeatType] = useState<RepeatType>("none");
-  const [customRepeatDays, setCustomRepeatDays] = useState(3);
+  const [customRepeatDaysInput, setCustomRepeatDaysInput] = useState("3");
   const [lunarMonth, setLunarMonth] = useState(1);
   const [lunarDay, setLunarDay] = useState(1);
   const [lunarIsLeapMonth, setLunarIsLeapMonth] = useState(false);
   const [advanceEnabled, setAdvanceEnabled] = useState(false);
-  const [advanceValue, setAdvanceValue] = useState(15);
+  const [advanceValueInput, setAdvanceValueInput] = useState("15");
   const [advanceUnit, setAdvanceUnit] = useState<AdvanceUnit>("minutes");
   const [isPinned, setIsPinned] = useState(false);
   const [ttlPreset, setTtlPreset] = useState<TtlPreset>("permanent");
   const [customDate, setCustomDate] = useState("");
   const [saving, setSaving] = useState(false);
+  const [pinningIds, setPinningIds] = useState<Set<string>>(() => new Set());
+  const [reopeningIds, setReopeningIds] = useState<Set<string>>(
+    () => new Set()
+  );
   const { markInvalid, clearFieldError, clearAllErrors, fieldErrorClass } =
     useFieldErrors<"title" | "dateStr" | "customRepeatDays" | "advanceValue">();
 
@@ -141,6 +145,7 @@ export default function RemindersPage() {
   }, [isUnlocked, refreshReminders, showToast, t]);
 
   const openCreate = useCallback(() => {
+    clearAllErrors();
     const soon = new Date(Date.now() + 30 * 60_000);
     soon.setSeconds(0, 0);
     const lunarNow = getGregorianToLunarParts(
@@ -156,18 +161,18 @@ export default function RemindersPage() {
     setDateStr(toLocalDateStr(soon));
     setTimeStr(toLocalTimeStr(soon));
     setRepeatType("none");
-    setCustomRepeatDays(3);
+    setCustomRepeatDaysInput("3");
     setLunarMonth(lunarNow.lunarMonth);
     setLunarDay(lunarNow.lunarDay);
     setLunarIsLeapMonth(lunarNow.isLeapMonth);
     setAdvanceEnabled(false);
-    setAdvanceValue(15);
+    setAdvanceValueInput("15");
     setAdvanceUnit("minutes");
     setIsPinned(false);
     setTtlPreset("permanent");
     setCustomDate("");
     setModalOpen(true);
-  }, [t]);
+  }, [clearAllErrors, t]);
 
   // Support `/reminders?new=1` quick launch from Home widget
   useEffect(() => {
@@ -180,6 +185,7 @@ export default function RemindersPage() {
   }, [isUnlocked, openCreate]);
 
   const openEdit = (r: DecryptedReminder) => {
+    clearAllErrors();
     const dt = new Date(r.nextTriggerAt);
     const lunar = getGregorianToLunarParts(
       dt.getFullYear(),
@@ -194,12 +200,12 @@ export default function RemindersPage() {
     setDateStr(toLocalDateStr(dt));
     setTimeStr(toLocalTimeStr(dt));
     setRepeatType(r.data.repeatType || "none");
-    setCustomRepeatDays(r.data.customRepeatDays || 3);
+    setCustomRepeatDaysInput(String(r.data.customRepeatDays || 3));
     setLunarMonth(r.data.lunarMonth || lunar.lunarMonth);
     setLunarDay(r.data.lunarDay || lunar.lunarDay);
     setLunarIsLeapMonth(Boolean(r.data.lunarIsLeapMonth));
     setAdvanceEnabled(Boolean(r.data.advanceEnabled));
-    setAdvanceValue(r.data.advanceValue || 15);
+    setAdvanceValueInput(String(r.data.advanceValue || 15));
     setAdvanceUnit(r.data.advanceUnit || "minutes");
     setIsPinned(r.isPinned);
 
@@ -266,11 +272,15 @@ export default function RemindersPage() {
       triggerDate.getMonth() + 1,
       triggerDate.getDate()
     );
-    const advDate = computeAdvanceTriggerAt(triggerDate, {
-      advanceEnabled,
-      advanceValue,
-      advanceUnit,
-    });
+    const parsedPreviewAdv = Number(advanceValueInput.trim());
+    const advDate =
+      Number.isInteger(parsedPreviewAdv) && parsedPreviewAdv >= 1
+        ? computeAdvanceTriggerAt(triggerDate, {
+            advanceEnabled,
+            advanceValue: parsedPreviewAdv,
+            advanceUnit,
+          })
+        : null;
 
     return {
       triggerDate,
@@ -285,7 +295,7 @@ export default function RemindersPage() {
     lunarDay,
     lunarIsLeapMonth,
     advanceEnabled,
-    advanceValue,
+    advanceValueInput,
     advanceUnit,
     locale,
   ]);
@@ -304,20 +314,26 @@ export default function RemindersPage() {
       return;
     }
 
+    const parsedCustomDays = Number(customRepeatDaysInput.trim());
     if (
       repeatType === "custom_days" &&
-      (!Number.isInteger(customRepeatDays) ||
-        customRepeatDays < 1 ||
-        customRepeatDays > 3650)
+      (!customRepeatDaysInput.trim() ||
+        !Number.isInteger(parsedCustomDays) ||
+        parsedCustomDays < 1 ||
+        parsedCustomDays > 3650)
     ) {
       markInvalid("customRepeatDays");
       showToast(t("reminders.invalidCustomDays"), "error");
       return;
     }
 
+    const parsedAdvanceValue = Number(advanceValueInput.trim());
     if (
       advanceEnabled &&
-      (!Number.isInteger(advanceValue) || advanceValue < 1 || advanceValue > 36500)
+      (!advanceValueInput.trim() ||
+        !Number.isInteger(parsedAdvanceValue) ||
+        parsedAdvanceValue < 1 ||
+        parsedAdvanceValue > 36500)
     ) {
       markInvalid("advanceValue");
       showToast(t("reminders.invalidAdvanceValue"), "error");
@@ -349,7 +365,7 @@ export default function RemindersPage() {
       category: category.trim() || t("reminders.defaultCategory"),
       repeatType,
       customRepeatDays:
-        repeatType === "custom_days" ? customRepeatDays : undefined,
+        repeatType === "custom_days" ? parsedCustomDays : undefined,
       hour,
       minute,
       timezoneOffsetMinutes: tz,
@@ -360,7 +376,7 @@ export default function RemindersPage() {
       lunarIsLeapMonth:
         repeatType === "yearly_lunar" ? lunarIsLeapMonth : undefined,
       advanceEnabled,
-      advanceValue: advanceEnabled ? advanceValue : undefined,
+      advanceValue: advanceEnabled ? parsedAdvanceValue : undefined,
       advanceUnit: advanceEnabled ? advanceUnit : undefined,
     };
 
@@ -424,7 +440,12 @@ export default function RemindersPage() {
   };
 
   const handleReopen = async (r: DecryptedReminder) => {
-    if (!dek) return;
+    if (!dek || reopeningIds.has(r.id)) return;
+    setReopeningIds((prev) => {
+      const next = new Set(prev);
+      next.add(r.id);
+      return next;
+    });
     try {
       const nextTime =
         new Date(r.nextTriggerAt).getTime() > Date.now()
@@ -445,11 +466,22 @@ export default function RemindersPage() {
         err instanceof Error ? err.message : t("common.operationFailed"),
         "error"
       );
+    } finally {
+      setReopeningIds((prev) => {
+        const next = new Set(prev);
+        next.delete(r.id);
+        return next;
+      });
     }
   };
 
   const handleTogglePin = async (r: DecryptedReminder) => {
-    if (!dek) return;
+    if (!dek || pinningIds.has(r.id)) return;
+    setPinningIds((prev) => {
+      const next = new Set(prev);
+      next.add(r.id);
+      return next;
+    });
     try {
       const updated = await updateReminder(dek, r.id, r.data, {
         nextTriggerAt: new Date(r.nextTriggerAt),
@@ -469,6 +501,12 @@ export default function RemindersPage() {
         err instanceof Error ? err.message : t("common.operationFailed"),
         "error"
       );
+    } finally {
+      setPinningIds((prev) => {
+        const next = new Set(prev);
+        next.delete(r.id);
+        return next;
+      });
     }
   };
 
@@ -669,7 +707,7 @@ export default function RemindersPage() {
             <p className="mt-1 max-w-md text-xs text-[var(--ios-subtext)]">
               {t("reminders.emptyDesc")}
             </p>
-            {reminders.length === 0 && (
+            {reminders.length === 0 ? (
               <button
                 type="button"
                 onClick={openCreate}
@@ -677,6 +715,17 @@ export default function RemindersPage() {
               >
                 <Plus className="h-3.5 w-3.5" />
                 {t("reminders.createFirstBtn")}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setQuery("");
+                  setStatusFilter("all");
+                }}
+                className="mt-4 inline-flex items-center gap-1.5 rounded-full bg-zinc-500/12 px-4 py-2 text-xs font-semibold text-[var(--ios-text)] transition hover:bg-zinc-500/20"
+              >
+                {t("common.clearSearchAndFilter")}
               </button>
             )}
           </div>
@@ -721,7 +770,7 @@ export default function RemindersPage() {
                             </span>
                           )}
                           {r.isCompleted ? (
-                            <span className="rounded-full bg-[#34C759]/14 px-2 py-0.5 text-[10px] font-semibold text-[#34C759]">
+                            <span className="rounded-full bg-[#34C759]/14 px-2 py-0.5 text-[10px] font-semibold text-[#248A3D] dark:text-[#30D158]">
                               {t("common.completed")}
                             </span>
                           ) : isOverdue ? (
@@ -770,13 +819,19 @@ export default function RemindersPage() {
 
                       <button
                         type="button"
+                        disabled={pinningIds.has(r.id)}
                         onClick={() => handleTogglePin(r)}
+                        aria-label={
+                          r.isPinned
+                            ? t("common.unpin")
+                            : t("common.pinToHome")
+                        }
                         title={
                           r.isPinned
                             ? t("common.unpin")
                             : t("common.pinToHome")
                         }
-                        className={`shrink-0 rounded-full p-1.5 transition ${
+                        className={`shrink-0 rounded-full p-1.5 transition disabled:opacity-50 ${
                           r.isPinned
                             ? "bg-[#FF9500]/15 text-[#FF9500]"
                             : "text-[var(--ios-subtext)] hover:bg-zinc-500/12"
@@ -812,11 +867,14 @@ export default function RemindersPage() {
                       ) : (
                         <button
                           type="button"
+                          disabled={reopeningIds.has(r.id)}
                           onClick={() => void handleReopen(r)}
-                          className="inline-flex items-center gap-1 rounded-xl bg-zinc-500/12 px-3 py-1.5 text-xs font-semibold text-[var(--ios-text)] transition hover:bg-zinc-500/20"
+                          className="inline-flex items-center gap-1 rounded-xl bg-zinc-500/12 px-3 py-1.5 text-xs font-semibold text-[var(--ios-text)] transition hover:bg-zinc-500/20 disabled:opacity-50"
                         >
                           <RotateCcw className="h-3.5 w-3.5" />
-                          {t("reminders.reopen")}
+                          {reopeningIds.has(r.id)
+                            ? t("common.processing")
+                            : t("reminders.reopen")}
                         </button>
                       )}
                       <TtlBadge expiresAt={r.expiresAt} />
@@ -826,6 +884,7 @@ export default function RemindersPage() {
                       <button
                         type="button"
                         onClick={() => openEdit(r)}
+                        aria-label={t("reminders.editTitle")}
                         title={t("reminders.editTitle")}
                         className="rounded-lg p-1.5 text-[var(--ios-subtext)] transition hover:bg-zinc-500/12 hover:text-[var(--ios-tint)]"
                       >
@@ -834,6 +893,7 @@ export default function RemindersPage() {
                       <button
                         type="button"
                         onClick={() => handleDelete(r)}
+                        aria-label={t("reminders.deleteTitle")}
                         title={t("reminders.deleteTitle")}
                         className="rounded-lg p-1.5 text-[var(--ios-subtext)] transition hover:bg-[#FF3B30]/12 hover:text-[#FF3B30]"
                       >
@@ -851,7 +911,8 @@ export default function RemindersPage() {
       {/* Create / Edit Reminder Modal */}
       <IosModal
         open={modalOpen}
-        onClose={() => setModalOpen(false)}
+        onClose={() => !saving && setModalOpen(false)}
+        disableClose={saving}
         title={
           editing
             ? t("reminders.editModalTitle")
@@ -927,11 +988,9 @@ export default function RemindersPage() {
                 type="number"
                 min={1}
                 max={3650}
-                value={customRepeatDays}
+                value={customRepeatDaysInput}
                 onFocus={() => clearFieldError("customRepeatDays")}
-                onChange={(e) =>
-                  setCustomRepeatDays(Math.max(1, Number(e.target.value) || 1))
-                }
+                onChange={(e) => setCustomRepeatDaysInput(e.target.value)}
                 className={`ios-input w-20 rounded-xl px-2.5 py-1.5 text-center font-mono text-sm ${fieldErrorClass("customRepeatDays")}`}
               />
               <span className="font-medium">
@@ -1091,11 +1150,9 @@ export default function RemindersPage() {
                     type="number"
                     min={1}
                     max={36500}
-                    value={advanceValue}
+                    value={advanceValueInput}
                     onFocus={() => clearFieldError("advanceValue")}
-                    onChange={(e) =>
-                      setAdvanceValue(Math.max(1, Number(e.target.value) || 1))
-                    }
+                    onChange={(e) => setAdvanceValueInput(e.target.value)}
                     className={`ios-input w-24 rounded-xl px-3 py-2 text-center font-mono text-sm ${fieldErrorClass("advanceValue")}`}
                   />
                   <select
@@ -1164,8 +1221,9 @@ export default function RemindersPage() {
           <div className="flex gap-2.5 pt-2">
             <button
               type="button"
+              disabled={saving}
               onClick={() => setModalOpen(false)}
-              className="flex-1 rounded-2xl bg-zinc-500/12 py-3 text-sm font-semibold"
+              className="flex-1 rounded-2xl bg-zinc-500/12 py-3 text-sm font-semibold disabled:opacity-50"
             >
               {t("common.cancel")}
             </button>

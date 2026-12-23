@@ -57,9 +57,9 @@ export type StoragePathRefState = "live" | "deleting" | "none";
 /**
  * Classifies whether a storage path is referenced by a live `files` row (`deleting_at IS NULL`),
  * a mid-deletion `files` row (`deleting_at IS NOT NULL`), or unreferenced (`none`).
- * - `"live"`     -> active file genuinely owns this path; never delete from GitHub.
+ * - `"live"`     -> active file genuinely owns this path; never delete from R2.
  * - `"deleting"` -> file/account is actively deleting; DEFER the task instead of dropping it!
- * - `"none"`     -> unreferenced; safe to purge from GitHub.
+ * - `"none"`     -> unreferenced; safe to purge from R2.
  */
 export async function inspectStoragePathReference(
   storagePath: string

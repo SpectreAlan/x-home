@@ -728,6 +728,7 @@ export const zhMessages = {
   "files.startUploadBtn": "开始压缩加密上传",
   "files.selectFileErr": "请选择要备份的文件",
   "files.fileTooLargeErr": "单个文件不能超过 25 MB",
+  "files.emptyFileErr": "无法上传 0 字节空文件",
   "files.uploadedToast": "文件已使用 12 位随机密码加密并备份至 Cloudflare R2",
   "files.uploadFailed": "上传失败",
   "files.updatedToast": "文件信息已更新",

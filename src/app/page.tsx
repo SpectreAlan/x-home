@@ -39,7 +39,7 @@ import {
 import {
   formatReminderDateTime,
   formatRepeatLabel,
-} from "@/lib/reminder-schedule";
+} from "@/lib/reminder-format";
 import { toSafeBookmarkHref } from "@/lib/safe-url";
 import type { DecryptedReminder } from "@/lib/types";
 import { completeReminder, formatFileSize } from "@/lib/vault-service";
@@ -458,7 +458,7 @@ export default function HomePage() {
                 {searchResults.bookmarks.map((b) => (
                   <div key={b.id} className="ios-card rounded-[20px] p-4">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#5856D6]">
+                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#5856D6] dark:text-[#7D7AFF]">
                         <Globe className="h-3.5 w-3.5" />{" "}
                         {t("home.typeBookmark")}
                       </span>
@@ -486,7 +486,7 @@ export default function HomePage() {
                           onClick={() =>
                             copyText(b.data.password, t("home.copyPassword"))
                           }
-                          className="rounded-full bg-[#5856D6]/12 px-2.5 py-1 text-xs font-medium text-[#5856D6] hover:bg-[#5856D6]/20"
+                          className="rounded-full bg-[#5856D6]/12 px-2.5 py-1 text-xs font-medium text-[#5856D6] dark:text-[#7D7AFF] hover:bg-[#5856D6]/20"
                         >
                           {t("home.copyPasswordBtn")}
                         </button>
@@ -560,7 +560,7 @@ export default function HomePage() {
                           <Check className="h-3 w-3" /> {t("common.complete")}
                         </button>
                       ) : (
-                        <span className="text-xs text-[#34C759]">
+                        <span className="text-xs text-[#248A3D] dark:text-[#30D158]">
                           {t("home.closedStatus")}
                         </span>
                       )}
@@ -576,7 +576,7 @@ export default function HomePage() {
                 {searchResults.files.map((f) => (
                   <div key={f.id} className="ios-card rounded-[20px] p-4">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#34C759]">
+                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#248A3D] dark:text-[#30D158]">
                         <FolderArchive className="h-3.5 w-3.5" />{" "}
                         {t("home.typeFile")}
                       </span>
@@ -699,7 +699,7 @@ export default function HomePage() {
                     >
                       <div>
                         <div className="flex items-center justify-between gap-2">
-                          <span className="inline-flex items-center gap-1.5 rounded-full bg-[#5856D6]/12 px-2.5 py-0.5 text-[11px] font-semibold text-[#5856D6]">
+                          <span className="inline-flex items-center gap-1.5 rounded-full bg-[#5856D6]/12 px-2.5 py-0.5 text-[11px] font-semibold text-[#5856D6] dark:text-[#7D7AFF]">
                             <Globe className="h-3 w-3" />{" "}
                             {t("home.pinnedBookmarkBadge")}
                           </span>
@@ -752,7 +752,7 @@ export default function HomePage() {
                             onClick={() =>
                               copyText(bm.data.password, t("home.copyPassword"))
                             }
-                            className="inline-flex items-center gap-1 rounded-full bg-[#5856D6]/12 px-2.5 py-1 text-xs font-medium text-[#5856D6]"
+                            className="inline-flex items-center gap-1 rounded-full bg-[#5856D6]/12 px-2.5 py-1 text-xs font-medium text-[#5856D6] dark:text-[#7D7AFF]"
                           >
                             <KeyRound className="h-3 w-3" />{" "}
                             {t("home.passwordShort")}
@@ -867,7 +867,7 @@ export default function HomePage() {
                     >
                       <div>
                         <div className="flex items-center justify-between gap-2">
-                          <span className="inline-flex items-center gap-1.5 rounded-full bg-[#34C759]/12 px-2.5 py-0.5 text-[11px] font-semibold text-[#34C759]">
+                          <span className="inline-flex items-center gap-1.5 rounded-full bg-[#34C759]/12 px-2.5 py-0.5 text-[11px] font-semibold text-[#248A3D] dark:text-[#30D158]">
                             <FolderArchive className="h-3 w-3" />{" "}
                             {t("home.pinnedFileBadge")}
                           </span>
@@ -889,7 +889,7 @@ export default function HomePage() {
                         )}
                       </div>
                       <div className="mt-3.5 flex items-center justify-between border-t border-[var(--ios-border)] pt-2.5">
-                        <span className="text-[11px] font-medium text-[#34C759]">
+                        <span className="text-[11px] font-medium text-[#248A3D] dark:text-[#30D158]">
                           AES-256 ZIP
                         </span>
                         <Link

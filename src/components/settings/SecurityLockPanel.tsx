@@ -23,12 +23,14 @@ export function SecurityLockPanel() {
   const { markInvalid, clearFieldError, clearAllErrors, fieldErrorClass } =
     useFieldErrors<"timeoutMinutes" | "autoLockPassword">();
 
+  const userAutoLockEnabled = user?.autoLockEnabled;
+  const userAutoLockMinutes = user?.autoLockMinutes;
   useEffect(() => {
-    if (user) {
-      setAutoLockEnabled(user.autoLockEnabled);
-      setTimeoutMinutes(String(user.autoLockMinutes || 5));
+    if (userAutoLockEnabled !== undefined) {
+      setAutoLockEnabled(userAutoLockEnabled);
+      setTimeoutMinutes(String(userAutoLockMinutes || 5));
     }
-  }, [user]);
+  }, [userAutoLockEnabled, userAutoLockMinutes]);
 
   const handleToggleAutoLock = async (next: boolean) => {
     if (!next && user?.autoLockEnabled) {

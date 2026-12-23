@@ -180,7 +180,7 @@ export const PUSH_PROVIDER_META: Record<PushChannelType, PushProviderMeta> = {
     defaultLabel: "ntfy 推送",
     defaultServerUrl: "https://ntfy.sh",
     accentBg: "bg-[#34C759]/12",
-    accentText: "text-[#34C759]",
+    accentText: "text-[#248A3D] dark:text-[#30D158]",
     setupHint:
       "在 ntfy App 订阅同一个随机高强度 Topic 名称；若使用公共 ntfy.sh 请务必使用随机不可猜的 Topic。",
   },

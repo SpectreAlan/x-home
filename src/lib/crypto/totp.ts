@@ -83,6 +83,7 @@ export function isValidBase32Secret(raw: string): boolean {
 
 export function decodeBase32(rawSecret: string): Uint8Array {
   const normalized = normalizeBase32Secret(rawSecret);
+  const isEn = getActiveClientLocale() === "en";
   let bits = 0;
   let value = 0;
   const output: number[] = [];
@@ -90,7 +91,7 @@ export function decodeBase32(rawSecret: string): Uint8Array {
   for (let i = 0; i < normalized.length; i++) {
     const idx = BASE32_LOOKUP.get(normalized[i]);
     if (idx === undefined) {
-      throw new Error("无效的 Base32 密钥");
+      throw new Error(isEn ? "Invalid Base32 secret" : "无效的 Base32 密钥");
     }
     value = (value << 5) | idx;
     bits += 5;
@@ -101,7 +102,7 @@ export function decodeBase32(rawSecret: string): Uint8Array {
   }
 
   if (output.length === 0) {
-    throw new Error("无效的 Base32 密钥");
+    throw new Error(isEn ? "Invalid Base32 secret" : "无效的 Base32 密钥");
   }
   return new Uint8Array(output);
 }

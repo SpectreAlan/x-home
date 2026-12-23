@@ -54,7 +54,7 @@ import {
   validateEmail,
   validateUsername,
 } from "@/lib/auth-validation";
-import { generateArchivePassword } from "@/lib/crypto/file-crypto";
+import { generateArchivePassword } from "@/lib/crypto/archive-password";
 import {
   computeDekProof,
   deriveKEK,
@@ -166,13 +166,14 @@ export default function RegisterPage() {
       .finally(() => setConfigLoaded(true));
   }, [showToast, t]);
 
+  const isOtpCoolingDown = otpCooldown > 0;
   useEffect(() => {
-    if (otpCooldown <= 0) return;
+    if (!isOtpCoolingDown) return;
     const timer = window.setInterval(() => {
       setOtpCooldown((prev) => Math.max(0, prev - 1));
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [otpCooldown]);
+  }, [isOtpCoolingDown]);
 
   // Live micro-validation indicators
   const normalizedEmail = normalizeEmail(email);

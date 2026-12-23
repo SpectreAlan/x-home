@@ -25,7 +25,7 @@ import {
   validateAccountPassword,
   validateUsername,
 } from "@/lib/auth-validation";
-import { generateArchivePassword } from "@/lib/crypto/file-crypto";
+import { generateArchivePassword } from "@/lib/crypto/archive-password";
 import { copyTextToClipboard } from "@/lib/clipboard";
 import { toIntlLocale } from "@/lib/i18n";
 import { useFieldErrors } from "@/lib/use-field-errors";

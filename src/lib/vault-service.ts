@@ -4,22 +4,18 @@ import { securePost } from "./api-client";
 import { base64ToBytes, bytesToBase64 } from "./crypto/encoding";
 import {
   OPAQUE_ZIP_ENTRY_NAME,
-  compressAndEncryptFile,
-  decryptAndExtractFile,
   generateArchivePassword,
-} from "./crypto/file-crypto";
+} from "./crypto/archive-password";
 import {
   decryptPayload,
   encryptPayload,
   type RecordAadContext,
 } from "./crypto/vault";
 import {
-  computeAdvanceTriggerAt,
-  computeNextOccurrence,
   formatAdvanceLabel,
   formatReminderDateTime,
   formatRepeatLabel,
-} from "./reminder-schedule";
+} from "./reminder-format";
 import { getActiveClientLocale, translate } from "./i18n";
 import { sanitizeDownloadMimeType } from "./safe-url";
 import type {
@@ -49,7 +45,11 @@ function requireAad(
   recordId: string
 ): RecordAadContext {
   if (!userId) {
-    throw new Error("缺少记录所属用户标识，无法完成 AAD 校验");
+    throw new Error(
+      getActiveClientLocale() === "en"
+        ? "Missing owner user ID for AAD verification"
+        : "缺少记录所属用户标识，无法完成 AAD 校验"
+    );
   }
   return { recordType, userId, recordId };
 }
@@ -579,6 +579,7 @@ export async function createReminder(
 ): Promise<DecryptedReminder> {
   const id = globalThis.crypto.randomUUID();
   const nextTriggerAtIso = opts.nextTriggerAt.toISOString();
+  const { computeAdvanceTriggerAt } = await import("./reminder-schedule");
   const advDate = computeAdvanceTriggerAt(opts.nextTriggerAt, payload);
   const enc = await encryptPayload(
     dek,
@@ -620,6 +621,7 @@ export async function updateReminder(
   }
 ): Promise<DecryptedReminder> {
   const nextTriggerAtIso = opts.nextTriggerAt.toISOString();
+  const { computeAdvanceTriggerAt } = await import("./reminder-schedule");
   const advDate = computeAdvanceTriggerAt(opts.nextTriggerAt, payload);
   const enc = await encryptPayload(
     dek,
@@ -660,6 +662,9 @@ export async function completeReminder(
   opts?: { ownerUserId?: string }
 ): Promise<{ item: DecryptedReminder; advancedToNextCycle: boolean }> {
   const currentTrigger = new Date(reminder.nextTriggerAt);
+  const { computeAdvanceTriggerAt, computeNextOccurrence } = await import(
+    "./reminder-schedule"
+  );
   const nextDate = computeNextOccurrence(currentTrigger, reminder.data);
   const nextIso = nextDate ? nextDate.toISOString() : null;
   const nextAdv = nextDate
@@ -821,6 +826,7 @@ export async function uploadEncryptedFile(params: {
 
   const compressingText = translate(locale, "vaultService.compressing");
   params.onStage?.(compressingText, 5);
+  const { compressAndEncryptFile } = await import("./crypto/file-crypto");
   const zipBlob = await compressAndEncryptFile(
     params.file,
     params.archivePassword,
@@ -949,12 +955,13 @@ export async function uploadNoteAttachment(params: {
   onStage?: (stage: string, percent: number) => void;
 }): Promise<NoteAttachmentRef> {
   const archivePassword = generateArchivePassword();
+  const isEn = getActiveClientLocale() === "en";
   const uploaded = await uploadEncryptedFile({
     dek: params.dek,
     file: params.file,
     archivePassword,
-    note: "便签加密附件",
-    tags: ["便签附件"],
+    note: isEn ? "Encrypted note attachment" : "便签加密附件",
+    tags: [isEn ? "Note Attachment" : "便签附件"],
     isPinned: false,
     expiresAt: params.expiresAt,
     noteId: params.noteId,
@@ -1034,6 +1041,7 @@ export async function downloadAndDecryptFile(params: {
 
   params.onProgress?.(decryptingText, 85);
   try {
+    const { decryptAndExtractFile } = await import("./crypto/file-crypto");
     const extracted = await decryptAndExtractFile(
       zipBlob,
       params.archivePassword,

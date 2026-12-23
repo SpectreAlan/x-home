@@ -11,7 +11,7 @@ import {
   formatAdvanceLabel,
   formatReminderDateTime,
   formatRepeatLabel,
-} from "@/lib/reminder-schedule";
+} from "@/lib/reminder-format";
 import { playReminderChime, primeReminderAudio } from "@/lib/reminder-sound";
 import type { DecryptedReminder } from "@/lib/types";
 import { completeReminder, triggerReminderPush } from "@/lib/vault-service";
@@ -37,6 +37,27 @@ export function ReminderWatcher() {
 
   useEffect(() => {
     remindersRef.current = reminders;
+    // Keep onscreen alert banners in sync when reminders are completed, rescheduled, or deleted elsewhere
+    setAlerts((prev) => {
+      if (prev.length === 0) return prev;
+      const byId = new Map(reminders.map((r) => [r.id, r]));
+      let changed = false;
+      const next: ActiveAlert[] = [];
+      for (const a of prev) {
+        const latest = byId.get(a.reminder.id);
+        if (
+          !latest ||
+          latest.isCompleted ||
+          latest.nextTriggerAt !== a.reminder.nextTriggerAt
+        ) {
+          changed = true;
+          continue;
+        }
+        next.push(latest === a.reminder ? a : { ...a, reminder: latest });
+        if (latest !== a.reminder) changed = true;
+      }
+      return changed ? next : prev;
+    });
   }, [reminders]);
 
   useEffect(() => {
@@ -50,6 +71,7 @@ export function ReminderWatcher() {
   useEffect(() => {
     if (!isUnlocked || !dek || !user?.id) {
       remindersRef.current = [];
+      firedKeysRef.current.clear();
       setAlerts([]);
       return;
     }

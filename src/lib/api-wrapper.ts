@@ -102,14 +102,16 @@ function formatSafeServerError(err: unknown): string {
 export class ApiError extends Error {
   status: number;
   clearSessionCookie?: boolean;
+  code?: string;
   constructor(
     message: string,
     status = 400,
-    opts?: { clearSessionCookie?: boolean }
+    opts?: { clearSessionCookie?: boolean; code?: string }
   ) {
     super(message);
     this.status = status;
     this.clearSessionCookie = opts?.clearSessionCookie;
+    this.code = opts?.code;
   }
 }
 
@@ -149,6 +151,10 @@ interface HandlerOptions {
   shouldTouchSession?: (body: unknown) => boolean;
 }
 
+function isEnglishRequest(req: NextRequest): boolean {
+  return (req.headers.get("x-xhome-locale") || "").trim().toLowerCase() === "en";
+}
+
 function assertTrustedOrigin(req: NextRequest): void {
   const origin = req.headers.get("origin");
   if (!origin) return;
@@ -168,16 +174,20 @@ function assertTrustedOrigin(req: NextRequest): void {
     // Fall through
   }
 
-  throw new ApiError("非法请求来源", 403);
+  throw new ApiError(
+    isEnglishRequest(req) ? "Invalid request origin" : "非法请求来源",
+    403
+  );
 }
 
 async function readJsonWithByteLimit(
   req: NextRequest,
   maxBytes: number
 ): Promise<unknown> {
+  const isEn = isEnglishRequest(req);
   const body = req.body;
   if (!body) {
-    throw new ApiError("请求体为空", 400);
+    throw new ApiError(isEn ? "Request body is empty" : "请求体为空", 400);
   }
 
   const reader = body.getReader();
@@ -191,7 +201,10 @@ async function readJsonWithByteLimit(
       total += value.byteLength;
       if (total > maxBytes) {
         await reader.cancel().catch(() => {});
-        throw new ApiError("请求体超出大小限制", 413);
+        throw new ApiError(
+          isEn ? "Request payload exceeds size limit" : "请求体超出大小限制",
+          413
+        );
       }
       chunks.push(value);
     }
@@ -207,7 +220,7 @@ async function readJsonWithByteLimit(
   try {
     return JSON.parse(new TextDecoder().decode(merged));
   } catch {
-    throw new ApiError("请求格式无效", 400);
+    throw new ApiError(isEn ? "Invalid request format" : "请求格式无效", 400);
   }
 }
 
@@ -298,6 +311,7 @@ export function withEncryptedApi<
   return async (req: NextRequest): Promise<NextResponse> => {
     let resKey: CryptoKey | null = null;
     let aad: Uint8Array | null = null;
+    const isEn = isEnglishRequest(req);
 
     try {
       assertTrustedOrigin(req);
@@ -310,7 +324,12 @@ export function withEncryptedApi<
       ) {
         const verification = await checkBotId();
         if (verification.isBot) {
-          throw new ApiError("安全校验未通过，请刷新页面后重试", 403);
+          throw new ApiError(
+            isEn
+              ? "Security verification failed. Please refresh and try again."
+              : "安全校验未通过，请刷新页面后重试",
+            403
+          );
         }
       }
 
@@ -333,7 +352,9 @@ export function withEncryptedApi<
         });
         if (!burst.allowed) {
           throw new ApiError(
-            `请求过于频繁，请 ${burst.retryAfterSeconds} 秒后再试`,
+            isEn
+              ? `Too many requests. Retry in ${burst.retryAfterSeconds}s`
+              : `请求过于频繁，请 ${burst.retryAfterSeconds} 秒后再试`,
             429
           );
         }
@@ -341,7 +362,10 @@ export function withEncryptedApi<
 
       const cookieToken = req.cookies.get(SESSION_COOKIE_NAME)?.value;
       if (options.requireAuth && !cookieToken) {
-        throw new ApiError("登录已过期，请重新登录", 401);
+        throw new ApiError(
+          isEn ? "Session expired. Please sign in again." : "登录已过期，请重新登录",
+          401
+        );
       }
 
       // 2. Read & validate encrypted envelope structure FIRST (pure in-memory, ZERO DB writes on invalid JSON/envelopes)
@@ -350,7 +374,13 @@ export function withEncryptedApi<
         options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES
       );
       if (!validateEnvelopeStructure(rawBody)) {
-        throw new ApiError("加密请求校验失败，请刷新页面重试", 400);
+        throw new ApiError(
+          isEn
+            ? "Encrypted request verification failed. Please refresh and retry."
+            : "加密请求校验失败，请刷新页面重试",
+          400,
+          { code: "HANDSHAKE_INVALID" }
+        );
       }
 
       // Pure in-memory HMAC verification of trusted-device cookie (zero DB reads)
@@ -387,8 +417,12 @@ export function withEncryptedApi<
         if (!ingressLim.allowed) {
           throw new ApiError(
             ingressLim.reason === "ip"
-              ? `请求过于频繁，请 ${ingressLim.retryAfterSeconds} 秒后再试`
-              : `当前请求量过高，请 ${ingressLim.retryAfterSeconds} 秒后再试`,
+              ? isEn
+                ? `Too many requests. Retry in ${ingressLim.retryAfterSeconds}s`
+                : `请求过于频繁，请 ${ingressLim.retryAfterSeconds} 秒后再试`
+              : isEn
+                ? `High traffic right now. Retry in ${ingressLim.retryAfterSeconds}s`
+                : `当前请求量过高，请 ${ingressLim.retryAfterSeconds} 秒后再试`,
             429
           );
         }
@@ -401,9 +435,13 @@ export function withEncryptedApi<
 
       if (options.requireAuth && !session) {
         // Clear revoked/invalid cookie on 401 so middleware never traps browser in redirect loop
-        throw new ApiError("会话已失效或已被撤销，请重新登录", 401, {
-          clearSessionCookie: true,
-        });
+        throw new ApiError(
+          isEn
+            ? "Session expired or revoked. Please sign in again."
+            : "会话已失效或已被撤销，请重新登录",
+          401,
+          { clearSessionCookie: true }
+        );
       }
 
       let decrypted: { payload: TBody; resKey: CryptoKey; aad: Uint8Array };
@@ -414,24 +452,41 @@ export function withEncryptedApi<
           persistNonce: options.persistNonce ?? true,
         });
       } catch (decErr) {
-        const msg =
-          decErr instanceof Error && decErr.message.includes("replay")
-            ? "请求已被重放拦截，请刷新重试"
+        const isReplay =
+          decErr instanceof Error && decErr.message.includes("replay");
+        const msg = isReplay
+          ? isEn
+            ? "Replayed request blocked. Please refresh and retry."
+            : "请求已被重放拦截，请刷新重试"
+          : isEn
+            ? "Encrypted request verification failed. Please refresh and retry."
             : "加密请求校验失败，请刷新页面重试";
-        throw new ApiError(msg, 400);
+        throw new ApiError(
+          msg,
+          400,
+          isReplay ? undefined : { code: "HANDSHAKE_INVALID" }
+        );
       }
 
       resKey = decrypted.resKey;
       aad = decrypted.aad;
 
       if (options.requireAdmin && session?.role !== "admin") {
-        throw new ApiError("无权限访问管理员功能", 403);
+        throw new ApiError(
+          isEn ? "Administrator permission required" : "无权限访问管理员功能",
+          403
+        );
       }
 
       // 3. Enforce per-session lock AND server-side inactivity timeout
       if (options.requireAuth && session && !options.allowWhenLocked) {
         if (session.isLocked) {
-          throw new ApiError("当前会话处于锁定状态，请先输入个人密钥解锁", 423);
+          throw new ApiError(
+            isEn
+              ? "Session is locked. Please unlock with your Vault Key."
+              : "当前会话处于锁定状态，请先输入个人密钥解锁",
+            423
+          );
         }
 
         const nowMs = Date.now();
@@ -449,7 +504,12 @@ export function withEncryptedApi<
                   AND revoked_at IS NULL
               `,
             ]);
-            throw new ApiError("长时间无操作，当前会话已自动锁定", 423);
+            throw new ApiError(
+              isEn
+                ? "Session automatically locked due to inactivity."
+                : "长时间无操作，当前会话已自动锁定",
+              423
+            );
           }
         }
 
@@ -498,18 +558,18 @@ export function withEncryptedApi<
     } catch (err) {
       if (err instanceof ApiError) {
         let response: NextResponse;
+        const errPayload = err.code
+          ? { ok: false, error: err.message, code: err.code }
+          : { ok: false, error: err.message };
         if (resKey && aad) {
           const encryptedErr = await encryptServerResponse(
-            { ok: false, error: err.message },
+            errPayload,
             resKey,
             aad
           );
           response = NextResponse.json(encryptedErr, { status: err.status });
         } else {
-          response = NextResponse.json(
-            { ok: false, error: err.message },
-            { status: err.status }
-          );
+          response = NextResponse.json(errPayload, { status: err.status });
         }
         if (err.clearSessionCookie) {
           response.cookies.set(
@@ -527,7 +587,9 @@ export function withEncryptedApi<
         formatSafeServerError(err)
       );
 
-      const safeMessage = `服务器内部错误（追踪号：${traceId}）`;
+      const safeMessage = isEn
+        ? `Internal server error (trace: ${traceId})`
+        : `服务器内部错误（追踪号：${traceId}）`;
       if (resKey && aad) {
         const encryptedErr = await encryptServerResponse(
           { ok: false, error: safeMessage, traceId },

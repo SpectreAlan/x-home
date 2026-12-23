@@ -8,7 +8,7 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   Copy,
@@ -109,9 +109,11 @@ function makeScreenshotFilename(mimeType: string, locale: Locale): string {
 }
 
 function NotesContent() {
+  const router = useRouter();
   const searchParams = useSearchParams();
   const { user, dek, isUnlocked } = useVault();
-  const { notes, notesLoaded, setNotes, refreshNotes } = useVaultData();
+  const { notes, notesLoaded, setNotes, refreshNotes, refreshFiles } =
+    useVaultData();
   const { showToast } = useToast();
   const { confirm } = useConfirm();
   const { locale, t } = useI18n();
@@ -148,8 +150,22 @@ function NotesContent() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Attachment decrypt / preview state on cards
-  const [busyAttachmentId, setBusyAttachmentId] = useState<string | null>(null);
+  const [busyAttachment, setBusyAttachment] = useState<{
+    fileId: string;
+    action: "preview" | "download";
+  } | null>(null);
+  const [pinningIds, setPinningIds] = useState<Set<string>>(() => new Set());
   const [lightbox, setLightbox] = useState<LightboxPreview | null>(null);
+  const pendingAttachmentsRef = useRef<PendingAttachment[]>([]);
+  const lightboxRef = useRef<LightboxPreview | null>(null);
+
+  useEffect(() => {
+    pendingAttachmentsRef.current = pendingAttachments;
+  }, [pendingAttachments]);
+
+  useEffect(() => {
+    lightboxRef.current = lightbox;
+  }, [lightbox]);
 
   const revokePendingPreviews = useCallback((items: PendingAttachment[]) => {
     items.forEach((item) => {
@@ -173,14 +189,45 @@ function NotesContent() {
     });
   }, []);
 
+  // Synchronously revoke all decrypted/preview blob: URLs on unmount (never rely on setState updater during unmount)
   useEffect(() => {
     return () => {
-      setPendingAttachments((prev) => {
-        revokePendingPreviews(prev);
-        return [];
-      });
+      revokePendingPreviews(pendingAttachmentsRef.current);
+      if (lightboxRef.current?.url) {
+        URL.revokeObjectURL(lightboxRef.current.url);
+      }
     };
   }, [revokePendingPreviews]);
+
+  // Immediately revoke decrypted image blob: URLs when vault locks or logs out
+  useEffect(() => {
+    if (!isUnlocked) {
+      revokePendingPreviews(pendingAttachmentsRef.current);
+      setPendingAttachments([]);
+      if (lightboxRef.current?.url) {
+        URL.revokeObjectURL(lightboxRef.current.url);
+      }
+      setLightbox(null);
+    }
+  }, [isUnlocked, revokePendingPreviews]);
+
+  // Lightbox Escape key dismissal + background scroll lock
+  useEffect(() => {
+    if (!lightbox || typeof window === "undefined") return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeLightbox();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [lightbox, closeLightbox]);
 
   useEffect(() => {
     if (isUnlocked) {
@@ -194,6 +241,7 @@ function NotesContent() {
   }, [isUnlocked, refreshNotes, showToast, t]);
 
   const openCreateModal = useCallback(() => {
+    clearAllErrors();
     setEditing(null);
     setTitle("");
     setContent("");
@@ -210,15 +258,17 @@ function NotesContent() {
     });
     setUploadStatus(null);
     setModalOpen(true);
-  }, [revokePendingPreviews]);
+  }, [clearAllErrors, revokePendingPreviews]);
 
   useEffect(() => {
     if (searchParams.get("new") === "1" && isUnlocked) {
       openCreateModal();
+      router.replace("/notes", { scroll: false });
     }
-  }, [searchParams, isUnlocked, openCreateModal]);
+  }, [searchParams, isUnlocked, openCreateModal, router]);
 
   const openEditModal = (note: DecryptedNote) => {
+    clearAllErrors();
     setEditing(note);
     setTitle(note.data.title);
     setContent(note.data.content);
@@ -446,6 +496,10 @@ function NotesContent() {
         showToast(t("notes.savedToast"), "success");
       }
 
+      if (newlyUploadedRefs.length > 0 || removedAttachmentIds.length > 0) {
+        void refreshFiles({ force: true, silent: true });
+      }
+
       setPendingAttachments((prev) => {
         revokePendingPreviews(prev);
         return [];
@@ -466,7 +520,12 @@ function NotesContent() {
   };
 
   const handleTogglePin = async (note: DecryptedNote) => {
-    if (!dek) return;
+    if (!dek || pinningIds.has(note.id)) return;
+    setPinningIds((prev) => {
+      const next = new Set(prev);
+      next.add(note.id);
+      return next;
+    });
     try {
       const updated = await updateNote(dek, note.id, note.data, {
         isPinned: !note.isPinned,
@@ -483,6 +542,12 @@ function NotesContent() {
         err instanceof Error ? err.message : t("common.operationFailed"),
         "error"
       );
+    } finally {
+      setPinningIds((prev) => {
+        const next = new Set(prev);
+        next.delete(note.id);
+        return next;
+      });
     }
   };
 
@@ -501,6 +566,9 @@ function NotesContent() {
     try {
       await deleteNote(note.id);
       setNotes((prev) => prev.filter((n) => n.id !== note.id));
+      if (attCount > 0) {
+        void refreshFiles({ force: true, silent: true });
+      }
       showToast(
         attCount > 0
           ? t("notes.deletedWithAttToast")
@@ -516,7 +584,7 @@ function NotesContent() {
   };
 
   const handlePreviewAttachment = async (att: NoteAttachmentRef) => {
-    setBusyAttachmentId(att.fileId);
+    setBusyAttachment({ fileId: att.fileId, action: "preview" });
     try {
       const { filename, blob } = await decryptNoteAttachmentBlob(att);
       const url = URL.createObjectURL(blob);
@@ -530,12 +598,12 @@ function NotesContent() {
         "error"
       );
     } finally {
-      setBusyAttachmentId(null);
+      setBusyAttachment(null);
     }
   };
 
   const handleDownloadAttachment = async (att: NoteAttachmentRef) => {
-    setBusyAttachmentId(att.fileId);
+    setBusyAttachment({ fileId: att.fileId, action: "download" });
     try {
       const { filename, blob } = await decryptNoteAttachmentBlob(att);
       triggerBrowserDownload(blob, filename);
@@ -546,7 +614,7 @@ function NotesContent() {
         "error"
       );
     } finally {
-      setBusyAttachmentId(null);
+      setBusyAttachment(null);
     }
   };
 
@@ -734,7 +802,11 @@ function NotesContent() {
                             att.mimeType,
                             att.originalName
                           );
-                          const isBusy = busyAttachmentId === att.fileId;
+                          const isBusy = busyAttachment?.fileId === att.fileId;
+                          const isPreviewBusy =
+                            isBusy && busyAttachment?.action === "preview";
+                          const isDownloadBusy =
+                            isBusy && busyAttachment?.action === "download";
                           return (
                             <div
                               key={att.fileId}
@@ -767,7 +839,7 @@ function NotesContent() {
                                     title={t("notes.previewTitle")}
                                     className="inline-flex items-center gap-0.5 rounded-lg bg-[#0A84FF]/12 px-2 py-1 text-[10px] font-semibold text-[#0A84FF] transition hover:bg-[#0A84FF]/20 disabled:opacity-50"
                                   >
-                                    {isBusy ? (
+                                    {isPreviewBusy ? (
                                       <Loader2 className="h-3 w-3 animate-spin" />
                                     ) : (
                                       <Eye className="h-3 w-3" />
@@ -784,7 +856,7 @@ function NotesContent() {
                                   title={t("notes.downloadTitle")}
                                   className="inline-flex items-center gap-0.5 rounded-lg bg-zinc-500/12 px-2 py-1 text-[10px] font-semibold text-[var(--ios-text)] transition hover:bg-zinc-500/20 disabled:opacity-50"
                                 >
-                                  {isBusy && !isImg ? (
+                                  {isDownloadBusy ? (
                                     <Loader2 className="h-3 w-3 animate-spin" />
                                   ) : (
                                     <Download className="h-3 w-3" />
@@ -875,6 +947,7 @@ function NotesContent() {
       <IosModal
         open={modalOpen}
         onClose={closeModal}
+        disableClose={saving}
         title={editing ? t("notes.editModalTitle") : t("notes.createModalTitle")}
         subtitle={t("notes.modalSubtitle")}
       >
@@ -1140,7 +1213,12 @@ function NotesContent() {
       {/* iOS Fullscreen Decrypted Screenshot Lightbox */}
       <AnimatePresence>
         {lightbox && (
-          <div className="fixed inset-0 z-[75] flex items-center justify-center p-4">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={lightbox.filename}
+            className="fixed inset-0 z-[75] flex items-center justify-center p-4"
+          >
             <motion.div
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}

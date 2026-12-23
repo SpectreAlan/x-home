@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import {
   Copy,
@@ -98,13 +98,23 @@ export default function BookmarksPage() {
   const [showTotpSecret, setShowTotpSecret] = useState(false);
   const [totpAlgorithm, setTotpAlgorithm] = useState<TotpAlgorithm>("SHA1");
   const [totpDigits, setTotpDigits] = useState<6 | 8>(6);
-  const [totpPeriod, setTotpPeriod] = useState(30);
+  const [totpPeriodInput, setTotpPeriodInput] = useState("30");
   const [isPinned, setIsPinned] = useState(false);
   const [ttlPreset, setTtlPreset] = useState<TtlPreset>("permanent");
   const [customDate, setCustomDate] = useState("");
   const [saving, setSaving] = useState(false);
+  const [pinningIds, setPinningIds] = useState<Set<string>>(() => new Set());
+  const revealTimersRef = useRef<Map<string, number>>(new Map());
   const { markInvalid, clearFieldError, clearAllErrors, fieldErrorClass } =
     useFieldErrors<"title" | "url" | "totpSecret" | "totpPeriod">();
+
+  useEffect(() => {
+    const timers = revealTimersRef.current;
+    return () => {
+      timers.forEach((tId) => window.clearTimeout(tId));
+      timers.clear();
+    };
+  }, []);
 
   useEffect(() => {
     if (isUnlocked) {
@@ -118,6 +128,7 @@ export default function BookmarksPage() {
   }, [isUnlocked, refreshBookmarks, showToast, t]);
 
   const openCreate = () => {
+    clearAllErrors();
     setEditing(null);
     setTitle("");
     setUrl("");
@@ -131,7 +142,7 @@ export default function BookmarksPage() {
     setShowTotpSecret(false);
     setTotpAlgorithm("SHA1");
     setTotpDigits(6);
-    setTotpPeriod(30);
+    setTotpPeriodInput("30");
     setIsPinned(false);
     setTtlPreset("permanent");
     setCustomDate("");
@@ -139,6 +150,7 @@ export default function BookmarksPage() {
   };
 
   const openEdit = (bm: DecryptedBookmark) => {
+    clearAllErrors();
     setEditing(bm);
     setTitle(bm.data.title);
     setUrl(bm.data.url);
@@ -152,13 +164,13 @@ export default function BookmarksPage() {
       setTotpSecret(bm.data.totp.secret);
       setTotpAlgorithm(bm.data.totp.algorithm || "SHA1");
       setTotpDigits(bm.data.totp.digits === 8 ? 8 : 6);
-      setTotpPeriod(bm.data.totp.period || 30);
+      setTotpPeriodInput(String(bm.data.totp.period || 30));
     } else {
       setTotpEnabled(false);
       setTotpSecret("");
       setTotpAlgorithm("SHA1");
       setTotpDigits(6);
-      setTotpPeriod(30);
+      setTotpPeriodInput("30");
     }
     setShowTotpSecret(false);
     setIsPinned(bm.isPinned);
@@ -183,7 +195,7 @@ export default function BookmarksPage() {
     setTotpSecret(parsed.secret);
     setTotpAlgorithm(parsed.algorithm);
     setTotpDigits(parsed.digits);
-    setTotpPeriod(parsed.period);
+    setTotpPeriodInput(String(parsed.period));
     if (!title.trim() && parsed.issuer) {
       setTitle(parsed.issuer);
     }
@@ -224,10 +236,12 @@ export default function BookmarksPage() {
         );
         return;
       }
+      const parsedTotpPeriod = Number(totpPeriodInput.trim());
       if (
-        !Number.isInteger(totpPeriod) ||
-        totpPeriod < 10 ||
-        totpPeriod > 120
+        !totpPeriodInput.trim() ||
+        !Number.isInteger(parsedTotpPeriod) ||
+        parsedTotpPeriod < 10 ||
+        parsedTotpPeriod > 120
       ) {
         markInvalid("totpPeriod");
         showToast(t("bookmarks.invalidTotpPeriod"), "error");
@@ -237,7 +251,7 @@ export default function BookmarksPage() {
         secret: normalizedSecret,
         algorithm: totpAlgorithm,
         digits: totpDigits,
-        period: totpPeriod,
+        period: parsedTotpPeriod,
       };
     }
     clearAllErrors();
@@ -297,7 +311,12 @@ export default function BookmarksPage() {
   };
 
   const handleTogglePin = async (bm: DecryptedBookmark) => {
-    if (!dek) return;
+    if (!dek || pinningIds.has(bm.id)) return;
+    setPinningIds((prev) => {
+      const next = new Set(prev);
+      next.add(bm.id);
+      return next;
+    });
     try {
       const updated = await updateBookmark(dek, bm.id, bm.data, {
         isPinned: !bm.isPinned,
@@ -314,6 +333,12 @@ export default function BookmarksPage() {
         err instanceof Error ? err.message : t("common.operationFailed"),
         "error"
       );
+    } finally {
+      setPinningIds((prev) => {
+        const next = new Set(prev);
+        next.delete(bm.id);
+        return next;
+      });
     }
   };
 
@@ -349,15 +374,22 @@ export default function BookmarksPage() {
   };
 
   const toggleReveal = (id: string) => {
-    setRevealedIds((prev) => {
-      const next = !prev[id];
-      if (next) {
-        window.setTimeout(() => {
-          setRevealedIds((curr) => ({ ...curr, [id]: false }));
-        }, 12_000);
-      }
-      return { ...prev, [id]: next };
-    });
+    const existingTimer = revealTimersRef.current.get(id);
+    if (existingTimer !== undefined) {
+      window.clearTimeout(existingTimer);
+      revealTimersRef.current.delete(id);
+    }
+
+    const willReveal = !revealedIds[id];
+    setRevealedIds((prev) => ({ ...prev, [id]: willReveal }));
+
+    if (willReveal) {
+      const timerId = window.setTimeout(() => {
+        revealTimersRef.current.delete(id);
+        setRevealedIds((curr) => ({ ...curr, [id]: false }));
+      }, 12_000);
+      revealTimersRef.current.set(id, timerId);
+    }
   };
 
   const categories = useMemo(() => {
@@ -505,7 +537,7 @@ export default function BookmarksPage() {
                               {bm.data.title}
                             </h3>
                             {bm.data.category && (
-                              <span className="shrink-0 rounded-full bg-[#5856D6]/12 px-2 py-0.5 text-[10px] font-semibold text-[#5856D6]">
+                              <span className="shrink-0 rounded-full bg-[#5856D6]/12 px-2 py-0.5 text-[10px] font-semibold text-[#5856D6] dark:text-[#7D7AFF]">
                                 {bm.data.category}
                               </span>
                             )}
@@ -679,7 +711,8 @@ export default function BookmarksPage() {
 
       <IosModal
         open={modalOpen}
-        onClose={() => setModalOpen(false)}
+        onClose={() => !saving && setModalOpen(false)}
+        disableClose={saving}
         title={
           editing ? t("bookmarks.editTitle") : t("bookmarks.addModalTitle")
         }
@@ -916,11 +949,9 @@ export default function BookmarksPage() {
                       type="number"
                       min={10}
                       max={120}
-                      value={totpPeriod}
+                      value={totpPeriodInput}
                       onFocus={() => clearFieldError("totpPeriod")}
-                      onChange={(e) =>
-                        setTotpPeriod(Number(e.target.value) || 30)
-                      }
+                      onChange={(e) => setTotpPeriodInput(e.target.value)}
                       className={`ios-input w-full rounded-xl px-2.5 py-2 text-xs ${fieldErrorClass("totpPeriod")}`}
                     />
                   </div>
@@ -966,8 +997,9 @@ export default function BookmarksPage() {
           <div className="flex gap-2.5 pt-2">
             <button
               type="button"
+              disabled={saving}
               onClick={() => setModalOpen(false)}
-              className="flex-1 rounded-2xl bg-zinc-500/12 py-3 text-sm font-semibold"
+              className="flex-1 rounded-2xl bg-zinc-500/12 py-3 text-sm font-semibold disabled:opacity-50"
             >
               {t("common.cancel")}
             </button>

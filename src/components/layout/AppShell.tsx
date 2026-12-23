@@ -23,7 +23,6 @@ import { useI18n } from "@/components/providers/I18nProvider";
 import { useTheme } from "@/components/providers/ThemeProvider";
 import { useToast } from "@/components/providers/ToastProvider";
 import { useVault } from "@/components/providers/VaultProvider";
-import { ReminderWatcher } from "@/components/ui/ReminderWatcher";
 import { VaultLockOverlay } from "@/components/ui/VaultLockOverlay";
 import { XHomeLogo, XHomeWordmark } from "@/components/ui/XHomeLogo";
 import type { TranslationKey } from "@/lib/i18n";
@@ -105,7 +104,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="min-h-dvh bg-[var(--ios-bg)] text-[var(--ios-text)]">
-      <ReminderWatcher />
       {/* Desktop Frosted Sidebar */}
       <aside className="ios-glass fixed inset-y-0 left-0 z-30 hidden w-[252px] flex-col justify-between border-r border-[var(--ios-border)] p-4 md:flex">
         <div>
@@ -292,17 +290,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <Link
                 key={item.href}
                 href={item.href}
-                className={`flex min-w-[44px] flex-1 flex-col items-center gap-0.5 rounded-xl py-1 transition active:scale-90 ${
+                className={`flex min-w-0 flex-1 flex-col items-center gap-0.5 rounded-xl px-0.5 py-1 transition active:scale-90 ${
                   active
                     ? "text-[var(--ios-tint)]"
                     : "text-[var(--ios-subtext)]"
                 }`}
               >
                 <Icon
-                  className="h-[21px] w-[21px]"
+                  className="h-[20px] w-[20px] shrink-0"
                   strokeWidth={active ? 2.2 : 1.75}
                 />
-                <span className="text-[10px] font-medium">
+                <span className="max-w-full truncate text-[10px] font-medium">
                   {t(item.labelKey)}
                 </span>
               </Link>
@@ -311,34 +309,34 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           {isAdmin ? (
             <Link
               href="/admin"
-              className={`flex min-w-[44px] flex-1 flex-col items-center gap-0.5 rounded-xl py-1 transition active:scale-90 ${
+              className={`flex min-w-0 flex-1 flex-col items-center gap-0.5 rounded-xl px-0.5 py-1 transition active:scale-90 ${
                 pathname.startsWith("/admin")
                   ? "text-[#FF3B30]"
                   : "text-[var(--ios-subtext)]"
               }`}
             >
               <Shield
-                className="h-[21px] w-[21px]"
+                className="h-[20px] w-[20px] shrink-0"
                 strokeWidth={pathname.startsWith("/admin") ? 2.2 : 1.75}
               />
-              <span className="text-[10px] font-medium">
+              <span className="max-w-full truncate text-[10px] font-medium">
                 {t("nav.adminShort")}
               </span>
             </Link>
           ) : null}
           <Link
             href="/settings"
-            className={`flex min-w-[44px] flex-1 flex-col items-center gap-0.5 rounded-xl py-1 transition active:scale-90 ${
+            className={`flex min-w-0 flex-1 flex-col items-center gap-0.5 rounded-xl px-0.5 py-1 transition active:scale-90 ${
               pathname.startsWith("/settings")
                 ? "text-[var(--ios-tint)]"
                 : "text-[var(--ios-subtext)]"
             }`}
           >
             <Settings
-              className="h-[21px] w-[21px]"
+              className="h-[20px] w-[20px] shrink-0"
               strokeWidth={pathname.startsWith("/settings") ? 2.2 : 1.75}
             />
-            <span className="text-[10px] font-medium">
+            <span className="max-w-full truncate text-[10px] font-medium">
               {t("nav.settingsShort")}
             </span>
           </Link>

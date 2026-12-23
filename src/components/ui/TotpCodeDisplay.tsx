@@ -35,44 +35,73 @@ export function useLiveTotp(config: TotpConfig | null | undefined): {
   totp: GeneratedTotp | null;
   error: boolean;
 } {
-  const [tick, setTick] = useState(0);
-  const [totp, setTotp] = useState<GeneratedTotp | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [computed, setComputed] = useState<{
+    code: string;
+    formattedCode: string;
+    counter: number;
+    key: string;
+  } | null>(null);
   const [error, setError] = useState(false);
 
   const secret = config?.secret || "";
   const algorithm = config?.algorithm || "SHA1";
   const digits = config?.digits || 6;
-  const period = config?.period || 30;
+  const period = Math.max(5, config?.period || 30);
 
   useEffect(() => {
     if (!secret) return;
-    return subscribeClock(() => setTick((t) => t + 1));
+    setNowMs(Date.now());
+    return subscribeClock(() => setNowMs(Date.now()));
   }, [secret]);
 
+  const nowSec = Math.floor(nowMs / 1000);
+  const counter = Math.floor(nowSec / period);
+  const remainingSeconds = period - (nowSec % period);
+  const progress = remainingSeconds / period;
+  const configKey = `${secret}|${algorithm}|${digits}|${period}`;
+
+  // Only invoke WebCrypto importKey + HMAC when the secret/params or 30s counter window changes (30x fewer crypto ops)
   useEffect(() => {
     if (!secret) {
-      setTotp(null);
+      setComputed(null);
       setError(false);
       return;
     }
     let active = true;
-    generateTotpCode({ secret, algorithm, digits, period })
+    generateTotpCode({ secret, algorithm, digits, period }, counter * period * 1000)
       .then((res) => {
         if (active) {
-          setTotp(res);
+          setComputed({
+            code: res.code,
+            formattedCode: res.formattedCode,
+            counter,
+            key: configKey,
+          });
           setError(false);
         }
       })
       .catch(() => {
         if (active) {
-          setTotp(null);
+          setComputed(null);
           setError(true);
         }
       });
     return () => {
       active = false;
     };
-  }, [secret, algorithm, digits, period, tick]);
+  }, [secret, algorithm, digits, period, counter, configKey]);
+
+  const totp: GeneratedTotp | null =
+    computed && computed.key === configKey
+      ? {
+          code: computed.code,
+          formattedCode: computed.formattedCode,
+          remainingSeconds,
+          period,
+          progress,
+        }
+      : null;
 
   return { totp, error };
 }

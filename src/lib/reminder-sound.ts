@@ -2,6 +2,7 @@
 
 let sharedAudioCtx: AudioContext | null = null;
 let audioUnlocked = false;
+let audioPrimeRegistered = false;
 
 function getAudioContext(): AudioContext | null {
   if (typeof window === "undefined") return null;
@@ -20,7 +21,10 @@ function getAudioContext(): AudioContext | null {
  * Unlocks Web Audio on first user gesture so future scheduled reminders can ring cleanly.
  */
 export function primeReminderAudio(): void {
-  if (audioUnlocked || typeof window === "undefined") return;
+  if (audioUnlocked || audioPrimeRegistered || typeof window === "undefined") {
+    return;
+  }
+  audioPrimeRegistered = true;
   const unlock = () => {
     const ctx = getAudioContext();
     if (!ctx) return;
@@ -28,6 +32,7 @@ export function primeReminderAudio(): void {
       ctx.resume().catch(() => {});
     }
     audioUnlocked = true;
+    audioPrimeRegistered = false;
     window.removeEventListener("pointerdown", unlock, true);
     window.removeEventListener("keydown", unlock, true);
   };

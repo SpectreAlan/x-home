@@ -5,6 +5,7 @@ import React, {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -263,43 +264,46 @@ export function VaultDataProvider({ children }: { children: React.ReactNode }) {
     [isUnlocked, dek, user?.id]
   );
 
+  const userId = user?.id;
+  const userRole = user?.role;
+
   const refreshNotes = useCallback(
     (opts?: RefreshOptions) =>
       runDeduplicatedFetch(
         "notes",
-        () => fetchNotes(dek!, user!.id),
+        () => fetchNotes(dek!, userId!),
         setNotes,
         setNotesLoaded,
         setNotesRefreshing,
         opts
       ),
-    [runDeduplicatedFetch, dek, user]
+    [runDeduplicatedFetch, dek, userId]
   );
 
   const refreshBookmarks = useCallback(
     (opts?: RefreshOptions) =>
       runDeduplicatedFetch(
         "bookmarks",
-        () => fetchBookmarks(dek!, user!.id),
+        () => fetchBookmarks(dek!, userId!),
         setBookmarks,
         setBookmarksLoaded,
         setBookmarksRefreshing,
         opts
       ),
-    [runDeduplicatedFetch, dek, user]
+    [runDeduplicatedFetch, dek, userId]
   );
 
   const refreshTotps = useCallback(
     (opts?: RefreshOptions) =>
       runDeduplicatedFetch(
         "totps",
-        () => fetchTotpEntries(dek!, user!.id),
+        () => fetchTotpEntries(dek!, userId!),
         setTotps,
         setTotpsLoaded,
         setTotpsRefreshing,
         opts
       ),
-    [runDeduplicatedFetch, dek, user]
+    [runDeduplicatedFetch, dek, userId]
   );
 
   const refreshReminders = useCallback(
@@ -307,7 +311,7 @@ export function VaultDataProvider({ children }: { children: React.ReactNode }) {
       runDeduplicatedFetch(
         "reminders",
         () =>
-          fetchReminders(dek!, user!.id, {
+          fetchReminders(dek!, userId!, {
             backgroundPoll: opts?.backgroundPoll,
           }),
         setReminders,
@@ -315,14 +319,14 @@ export function VaultDataProvider({ children }: { children: React.ReactNode }) {
         setRemindersRefreshing,
         opts
       ),
-    [runDeduplicatedFetch, dek, user]
+    [runDeduplicatedFetch, dek, userId]
   );
 
   const refreshFiles = useCallback(
     (opts?: RefreshOptions) =>
       runDeduplicatedFetch(
         "files",
-        () => fetchFilesWithQuota(dek!, user!.id),
+        () => fetchFilesWithQuota(dek!, userId!),
         (res) => {
           setFiles(res.items);
           setFilesQuota(res.quota);
@@ -331,12 +335,12 @@ export function VaultDataProvider({ children }: { children: React.ReactNode }) {
         setFilesRefreshing,
         opts
       ),
-    [runDeduplicatedFetch, dek, user]
+    [runDeduplicatedFetch, dek, userId]
   );
 
   const refreshAdminOverview = useCallback(
     (opts?: RefreshOptions) => {
-      if (user?.role !== "admin") return Promise.resolve();
+      if (userRole !== "admin") return Promise.resolve();
       return runDeduplicatedFetch(
         "admin",
         () =>
@@ -347,12 +351,12 @@ export function VaultDataProvider({ children }: { children: React.ReactNode }) {
         opts
       );
     },
-    [runDeduplicatedFetch, user?.role]
+    [runDeduplicatedFetch, userRole]
   );
 
   const refreshAllVault = useCallback(
     async (opts?: RefreshOptions) => {
-      if (!isUnlocked || !dek || !user?.id) return;
+      if (!isUnlocked || !dek || !userId) return;
 
       if (allVaultSyncInFlightRef.current) {
         return allVaultSyncInFlightRef.current;
@@ -377,7 +381,7 @@ export function VaultDataProvider({ children }: { children: React.ReactNode }) {
       let promise: Promise<void> | null = null;
       promise = (async () => {
         try {
-          const synced = await fetchAllVaultSync(dek, user.id, {
+          const synced = await fetchAllVaultSync(dek, userId, {
             backgroundPoll: opts?.backgroundPoll,
           });
           if (generationRef.current !== reqGen) return;
@@ -435,7 +439,7 @@ export function VaultDataProvider({ children }: { children: React.ReactNode }) {
       }
       return promise;
     },
-    [isUnlocked, dek, user]
+    [isUnlocked, dek, userId]
   );
 
   const allVaultLoaded =
@@ -452,45 +456,77 @@ export function VaultDataProvider({ children }: { children: React.ReactNode }) {
     remindersRefreshing ||
     filesRefreshing;
 
+  const contextValue = useMemo(
+    () => ({
+      notes,
+      bookmarks,
+      totps,
+      reminders,
+      files,
+      filesQuota,
+      adminOverview,
+      notesLoaded,
+      bookmarksLoaded,
+      totpsLoaded,
+      remindersLoaded,
+      filesLoaded,
+      adminLoaded,
+      allVaultLoaded,
+      notesRefreshing,
+      bookmarksRefreshing,
+      totpsRefreshing,
+      remindersRefreshing,
+      filesRefreshing,
+      adminRefreshing,
+      allVaultRefreshing,
+      setNotes,
+      setBookmarks,
+      setTotps,
+      setReminders,
+      setFiles,
+      setAdminOverview,
+      refreshNotes,
+      refreshBookmarks,
+      refreshTotps,
+      refreshReminders,
+      refreshFiles,
+      refreshAdminOverview,
+      refreshAllVault,
+    }),
+    [
+      notes,
+      bookmarks,
+      totps,
+      reminders,
+      files,
+      filesQuota,
+      adminOverview,
+      notesLoaded,
+      bookmarksLoaded,
+      totpsLoaded,
+      remindersLoaded,
+      filesLoaded,
+      adminLoaded,
+      allVaultLoaded,
+      notesRefreshing,
+      bookmarksRefreshing,
+      totpsRefreshing,
+      remindersRefreshing,
+      filesRefreshing,
+      adminRefreshing,
+      allVaultRefreshing,
+      refreshNotes,
+      refreshBookmarks,
+      refreshTotps,
+      refreshReminders,
+      refreshFiles,
+      refreshAdminOverview,
+      refreshAllVault,
+    ]
+  );
+
   return (
-    <VaultDataContext.Provider
-      value={{
-        notes,
-        bookmarks,
-        totps,
-        reminders,
-        files,
-        filesQuota,
-        adminOverview,
-        notesLoaded,
-        bookmarksLoaded,
-        totpsLoaded,
-        remindersLoaded,
-        filesLoaded,
-        adminLoaded,
-        allVaultLoaded,
-        notesRefreshing,
-        bookmarksRefreshing,
-        totpsRefreshing,
-        remindersRefreshing,
-        filesRefreshing,
-        adminRefreshing,
-        allVaultRefreshing,
-        setNotes,
-        setBookmarks,
-        setTotps,
-        setReminders,
-        setFiles,
-        setAdminOverview,
-        refreshNotes,
-        refreshBookmarks,
-        refreshTotps,
-        refreshReminders,
-        refreshFiles,
-        refreshAdminOverview,
-        refreshAllVault,
-      }}
-    >
+    <VaultDataContext.Provider value={contextValue}>
       {children}
     </VaultDataContext.Provider>
   );

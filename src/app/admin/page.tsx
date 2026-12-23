@@ -63,6 +63,9 @@ export default function AdminPage() {
   );
   const [confirmUsername, setConfirmUsername] = useState("");
   const [deletingUser, setDeletingUser] = useState(false);
+  const [togglingUserIds, setTogglingUserIds] = useState<Set<string>>(
+    () => new Set()
+  );
   const { markInvalid, clearFieldError, fieldErrorClass } =
     useFieldErrors<"confirmUsername" | "quotaMb">();
 
@@ -158,20 +161,27 @@ export default function AdminPage() {
   };
 
   const handleToggleUserActive = async (target: AdminUserSummary) => {
+    if (togglingUserIds.has(target.id)) return;
+    const nextActive = !target.isActive;
+    setTogglingUserIds((prev) => {
+      const next = new Set(prev);
+      next.add(target.id);
+      return next;
+    });
     try {
       await securePost("/api/admin", {
         action: "toggle-user-active",
         userId: target.id,
-        isActive: !target.isActive,
+        isActive: nextActive,
       });
       setAdminOverview((prev) => ({
         ...prev,
         users: prev.users.map((u) =>
-          u.id === target.id ? { ...u, isActive: !u.isActive } : u
+          u.id === target.id ? { ...u, isActive: nextActive } : u
         ),
       }));
       showToast(
-        !target.isActive
+        nextActive
           ? t("admin.userEnabledToast", { username: target.username })
           : t("admin.userDisabledToast", { username: target.username }),
         "info"
@@ -181,6 +191,12 @@ export default function AdminPage() {
         err instanceof Error ? err.message : t("common.operationFailed"),
         "error"
       );
+    } finally {
+      setTogglingUserIds((prev) => {
+        const next = new Set(prev);
+        next.delete(target.id);
+        return next;
+      });
     }
   };
 
@@ -307,6 +323,7 @@ export default function AdminPage() {
               checked={registrationEnabled}
               onChange={handleToggleRegistration}
               disabled={togglingReg}
+              ariaLabel={t("admin.regToggleTitle")}
             />
           </div>
 
@@ -335,7 +352,7 @@ export default function AdminPage() {
         <section className="ios-card rounded-[24px] p-5">
           <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
             <div className="flex items-start gap-3">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[#5856D6]/14 text-[#5856D6]">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[#5856D6]/14 text-[#5856D6] dark:text-[#7D7AFF]">
                 <Sliders className="h-5 w-5" />
               </div>
               <div className="min-w-0">
@@ -343,7 +360,7 @@ export default function AdminPage() {
                   <h2 className="text-base font-bold">
                     {t("admin.quotaConfigTitle")}
                   </h2>
-                  <span className="rounded-full bg-[#5856D6]/12 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[#5856D6]">
+                  <span className="rounded-full bg-[#5856D6]/12 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[#5856D6] dark:text-[#7D7AFF]">
                     {currentQuotaMb} MB
                   </span>
                 </div>
@@ -553,8 +570,9 @@ export default function AdminPage() {
                       <div className="flex shrink-0 flex-wrap items-center gap-2">
                         <button
                           type="button"
+                          disabled={togglingUserIds.has(u.id)}
                           onClick={() => handleToggleUserActive(u)}
-                          className="inline-flex items-center gap-1 rounded-full bg-zinc-500/12 px-3.5 py-2 text-xs font-semibold transition hover:bg-zinc-500/20"
+                          className="inline-flex items-center gap-1 rounded-full bg-zinc-500/12 px-3.5 py-2 text-xs font-semibold transition hover:bg-zinc-500/20 disabled:opacity-50"
                         >
                           {u.isActive ? (
                             <>
@@ -563,7 +581,7 @@ export default function AdminPage() {
                             </>
                           ) : (
                             <>
-                              <UserCheck className="h-3.5 w-3.5 text-[#34C759]" />{" "}
+                              <UserCheck className="h-3.5 w-3.5 text-[#248A3D] dark:text-[#30D158]" />{" "}
                               {t("admin.enableUser")}
                             </>
                           )}
@@ -571,6 +589,7 @@ export default function AdminPage() {
                         <button
                           type="button"
                           onClick={() => {
+                            clearFieldError("confirmUsername");
                             setDeleteTarget(u);
                             setConfirmUsername("");
                           }}
@@ -593,6 +612,7 @@ export default function AdminPage() {
       <IosModal
         open={Boolean(deleteTarget)}
         onClose={() => !deletingUser && setDeleteTarget(null)}
+        disableClose={deletingUser}
         title={t("admin.deleteModalTitle")}
         subtitle={t("admin.deleteModalSubtitle")}
       >

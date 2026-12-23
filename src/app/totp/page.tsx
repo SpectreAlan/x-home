@@ -71,7 +71,7 @@ export default function TotpPage() {
   const [showSecret, setShowSecret] = useState(false);
   const [algorithm, setAlgorithm] = useState<TotpAlgorithm>("SHA1");
   const [digits, setDigits] = useState<6 | 8>(6);
-  const [period, setPeriod] = useState(30);
+  const [periodInput, setPeriodInput] = useState("30");
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [category, setCategory] = useState("App");
   const [note, setNote] = useState("");
@@ -79,6 +79,7 @@ export default function TotpPage() {
   const [ttlPreset, setTtlPreset] = useState<TtlPreset>("permanent");
   const [customDate, setCustomDate] = useState("");
   const [saving, setSaving] = useState(false);
+  const [pinningIds, setPinningIds] = useState<Set<string>>(() => new Set());
   const { markInvalid, clearFieldError, clearAllErrors, fieldErrorClass } =
     useFieldErrors<"issuer" | "secret" | "period">();
 
@@ -94,6 +95,7 @@ export default function TotpPage() {
   }, [isUnlocked, refreshTotps, showToast, t]);
 
   const openCreate = () => {
+    clearAllErrors();
     setEditing(null);
     setIssuer("");
     setAccount("");
@@ -101,7 +103,7 @@ export default function TotpPage() {
     setShowSecret(false);
     setAlgorithm("SHA1");
     setDigits(6);
-    setPeriod(30);
+    setPeriodInput("30");
     setShowAdvanced(false);
     setCategory("App");
     setNote("");
@@ -112,6 +114,7 @@ export default function TotpPage() {
   };
 
   const openEdit = (entry: DecryptedTotp) => {
+    clearAllErrors();
     setEditing(entry);
     setIssuer(entry.data.issuer);
     setAccount(entry.data.account || "");
@@ -119,7 +122,7 @@ export default function TotpPage() {
     setShowSecret(false);
     setAlgorithm(entry.data.algorithm || "SHA1");
     setDigits(entry.data.digits === 8 ? 8 : 6);
-    setPeriod(entry.data.period || 30);
+    setPeriodInput(String(entry.data.period || 30));
     setShowAdvanced(
       Boolean(
         (entry.data.algorithm && entry.data.algorithm !== "SHA1") ||
@@ -152,7 +155,7 @@ export default function TotpPage() {
     setSecret(parsed.secret);
     setAlgorithm(parsed.algorithm);
     setDigits(parsed.digits);
-    setPeriod(parsed.period);
+    setPeriodInput(String(parsed.period));
     if (
       parsed.algorithm !== "SHA1" ||
       parsed.digits !== 6 ||
@@ -183,7 +186,13 @@ export default function TotpPage() {
       return;
     }
 
-    if (!Number.isInteger(period) || period < 10 || period > 120) {
+    const parsedPeriod = Number(periodInput.trim());
+    if (
+      !periodInput.trim() ||
+      !Number.isInteger(parsedPeriod) ||
+      parsedPeriod < 10 ||
+      parsedPeriod > 120
+    ) {
       markInvalid("period");
       showToast(t("totp.invalidPeriod"), "error");
       return;
@@ -208,7 +217,7 @@ export default function TotpPage() {
       secret: normalizedSecret,
       algorithm,
       digits,
-      period,
+      period: parsedPeriod,
       category: category.trim() || "App",
       note: note.trim(),
     };
@@ -246,7 +255,12 @@ export default function TotpPage() {
   };
 
   const handleTogglePin = async (entry: DecryptedTotp) => {
-    if (!dek) return;
+    if (!dek || pinningIds.has(entry.id)) return;
+    setPinningIds((prev) => {
+      const next = new Set(prev);
+      next.add(entry.id);
+      return next;
+    });
     try {
       const updated = await updateTotpEntry(dek, entry.id, entry.data, {
         isPinned: !entry.isPinned,
@@ -263,6 +277,12 @@ export default function TotpPage() {
         err instanceof Error ? err.message : t("common.operationFailed"),
         "error"
       );
+    } finally {
+      setPinningIds((prev) => {
+        const next = new Set(prev);
+        next.delete(entry.id);
+        return next;
+      });
     }
   };
 
@@ -526,7 +546,8 @@ export default function TotpPage() {
 
       <IosModal
         open={modalOpen}
-        onClose={() => setModalOpen(false)}
+        onClose={() => !saving && setModalOpen(false)}
+        disableClose={saving}
         title={editing ? t("totp.editTitle") : t("totp.addModalTitle")}
         subtitle={t("totp.modalSubtitle")}
       >
@@ -630,7 +651,11 @@ export default function TotpPage() {
               className="flex w-full items-center justify-between text-xs font-medium text-[var(--ios-subtext)]"
             >
               <span>
-                {t("totp.advancedParams", { algo: algorithm, digits, period })}
+                {t("totp.advancedParams", {
+                  algo: algorithm,
+                  digits,
+                  period: Number(periodInput) || 30,
+                })}
               </span>
               {showAdvanced ? (
                 <ChevronUp className="h-4 w-4" />
@@ -683,9 +708,9 @@ export default function TotpPage() {
                     type="number"
                     min={10}
                     max={120}
-                    value={period}
+                    value={periodInput}
                     onFocus={() => clearFieldError("period")}
-                    onChange={(e) => setPeriod(Number(e.target.value) || 30)}
+                    onChange={(e) => setPeriodInput(e.target.value)}
                     className={`ios-input w-full rounded-xl px-2.5 py-2 text-xs ${fieldErrorClass("period")}`}
                   />
                 </div>
@@ -729,8 +754,9 @@ export default function TotpPage() {
           <div className="flex gap-2.5 pt-2">
             <button
               type="button"
+              disabled={saving}
               onClick={() => setModalOpen(false)}
-              className="flex-1 rounded-2xl bg-zinc-500/12 py-3 text-sm font-semibold"
+              className="flex-1 rounded-2xl bg-zinc-500/12 py-3 text-sm font-semibold disabled:opacity-50"
             >
               {t("common.cancel")}
             </button>

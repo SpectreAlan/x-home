@@ -6,6 +6,7 @@ import { ThemeProvider } from "@/components/providers/ThemeProvider";
 import { ToastProvider } from "@/components/providers/ToastProvider";
 import { VaultDataProvider } from "@/components/providers/VaultDataProvider";
 import { VaultProvider } from "@/components/providers/VaultProvider";
+import { ReminderWatcher } from "@/components/ui/ReminderWatcher";
 import { getServerTransportPublicKeyBase64 } from "@/lib/crypto/transport-server";
 
 export const metadata: Metadata = {
@@ -63,7 +64,10 @@ export default function RootLayout({
             <ToastProvider>
               <ConfirmProvider>
                 <VaultProvider>
-                  <VaultDataProvider>{children}</VaultDataProvider>
+                  <VaultDataProvider>
+                    <ReminderWatcher />
+                    {children}
+                  </VaultDataProvider>
                 </VaultProvider>
               </ConfirmProvider>
             </ToastProvider>

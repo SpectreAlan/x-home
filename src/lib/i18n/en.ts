@@ -730,6 +730,7 @@ export const enMessages: Record<TranslationKey, string> = {
   "files.startUploadBtn": "Encrypt & Upload",
   "files.selectFileErr": "Please select a file to back up",
   "files.fileTooLargeErr": "File size cannot exceed 25 MB",
+  "files.emptyFileErr": "Cannot upload an empty (0-byte) file",
   "files.uploadedToast": "File encrypted with 12-char random password and backed up to Cloudflare R2",
   "files.uploadFailed": "Upload failed",
   "files.updatedToast": "File metadata updated",

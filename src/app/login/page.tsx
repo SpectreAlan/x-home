@@ -89,13 +89,14 @@ export default function LoginPage() {
       .catch(() => {});
   }, []);
 
+  const isCoolingDown = cooldown > 0;
   useEffect(() => {
-    if (cooldown <= 0) return;
+    if (!isCoolingDown) return;
     const timer = window.setInterval(() => {
       setCooldown((c) => Math.max(0, c - 1));
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [cooldown]);
+  }, [isCoolingDown]);
 
   const handleInitLogin = async (e: React.FormEvent) => {
     e.preventDefault();

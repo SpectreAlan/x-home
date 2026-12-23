@@ -635,7 +635,6 @@ export function PushChannelFields({
             </label>
             <input
               type="text"
-              inputMode="numeric"
               value={draft.telegramChatId}
               onFocus={() => onClearInvalidField?.("telegramChatId")}
               onChange={(e) => update({ telegramChatId: e.target.value })}

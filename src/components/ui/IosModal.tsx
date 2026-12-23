@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useId, useState } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion } from "framer-motion";
 import { X } from "lucide-react";
@@ -14,6 +14,8 @@ interface IosModalProps {
   subtitle?: string;
   children: React.ReactNode;
   maxWidthClass?: string;
+  /** Disable Escape / close button while an async submission is in progress */
+  disableClose?: boolean;
 }
 
 export function IosModal({
@@ -23,8 +25,10 @@ export function IosModal({
   subtitle,
   children,
   maxWidthClass = "max-w-lg",
+  disableClose = false,
 }: IosModalProps) {
   const { t } = useI18n();
+  const titleId = useId();
   const [isMobile, setIsMobile] = useState(false);
   const [mounted, setMounted] = useState(false);
 
@@ -47,23 +51,50 @@ export function IosModal({
     };
   }, [open, isMobile]);
 
+  // Allow Escape key to dismiss desktop modal (ConfirmProvider intercepts Escape in capture phase first)
+  useEffect(() => {
+    if (!open || isMobile || disableClose || typeof window === "undefined") {
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, isMobile, disableClose, onClose]);
+
   if (isMobile) {
     return (
-      <Drawer.Root open={open} onOpenChange={(v) => !v && onClose()}>
+      <Drawer.Root
+        open={open}
+        dismissible={!disableClose}
+        onOpenChange={(v) => {
+          if (!v && !disableClose) onClose();
+        }}
+      >
         <Drawer.Portal>
           <Drawer.Overlay className="fixed inset-0 z-50 bg-black/40 backdrop-blur-sm" />
           <Drawer.Content
             onPointerDownOutside={(e) => e.preventDefault()}
             onInteractOutside={(e) => e.preventDefault()}
+            onEscapeKeyDown={(e) => {
+              if (disableClose) e.preventDefault();
+            }}
             className="fixed inset-x-0 bottom-0 z-50 flex max-h-[90dvh] flex-col rounded-t-[26px] bg-[var(--ios-surface)] outline-none"
           >
             <div className="relative shrink-0 border-b border-[var(--ios-border)] pb-3.5 pl-5 pr-14 pt-2.5">
               <div className="mx-auto mb-2.5 h-1.5 w-10 rounded-full bg-zinc-300 dark:bg-zinc-600" />
               <button
                 type="button"
+                disabled={disableClose}
                 aria-label={t("common.closeModal")}
-                onClick={onClose}
-                className="absolute right-3.5 top-3.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-zinc-500/15 text-[var(--ios-subtext)] transition active:scale-90"
+                onClick={() => {
+                  if (!disableClose) onClose();
+                }}
+                className="absolute right-3.5 top-3.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-zinc-500/15 text-[var(--ios-subtext)] transition active:scale-90 disabled:opacity-40"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -95,6 +126,7 @@ export function IosModal({
         <div
           role="dialog"
           aria-modal="true"
+          aria-labelledby={titleId}
           className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6"
         >
           <motion.div
@@ -112,7 +144,10 @@ export function IosModal({
           >
             <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--ios-border)] px-6 py-4">
               <div className="min-w-0">
-                <h2 className="text-[18px] font-semibold tracking-tight">
+                <h2
+                  id={titleId}
+                  className="text-[18px] font-semibold tracking-tight"
+                >
                   {title}
                 </h2>
                 {subtitle && (
@@ -123,9 +158,12 @@ export function IosModal({
               </div>
               <button
                 type="button"
+                disabled={disableClose}
                 aria-label={t("common.closeModal")}
-                onClick={onClose}
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-zinc-500/15 text-[var(--ios-subtext)] transition hover:bg-zinc-500/25 active:scale-90"
+                onClick={() => {
+                  if (!disableClose) onClose();
+                }}
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-zinc-500/15 text-[var(--ios-subtext)] transition hover:bg-zinc-500/25 active:scale-90 disabled:opacity-40"
               >
                 <X className="h-4 w-4" />
               </button>

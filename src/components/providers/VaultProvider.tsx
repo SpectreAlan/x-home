@@ -5,6 +5,7 @@ import React, {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -120,6 +121,7 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
   const lastThrottleRef = useRef<number>(0);
   const lastHeartbeatRef = useRef<number>(Date.now());
   const lockingRef = useRef<boolean>(false);
+  const loggingOutRef = useRef<boolean>(false);
 
   useEffect(() => {
     dekRef.current = dek;
@@ -217,6 +219,8 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
   }, [clearMemoryVault, refreshProfile, showToast, t]);
 
   const logout = useCallback(async () => {
+    if (loggingOutRef.current) return;
+    loggingOutRef.current = true;
     // Always wipe local keys immediately
     clearMemoryVault();
     try {
@@ -229,6 +233,7 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
       redirectToLoginImmediately();
     } catch {
       // Do NOT falsely claim server logout succeeded when revocation request failed
+      loggingOutRef.current = false;
       setServerLogoutFailed(true);
       setUser((prev) => (prev ? { ...prev, isLocked: true } : prev));
       showToast(t("vault.logoutServerFailed"), "error");
@@ -850,31 +855,55 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
     []
   );
 
+  const contextValue = useMemo(
+    () => ({
+      user,
+      dek,
+      loading,
+      isUnlocked,
+      redirectingToLogin,
+      serverLockSyncFailed,
+      serverLogoutFailed,
+      unlockWithVaultKey,
+      lockVault,
+      retryServerLock,
+      updateAutoLock,
+      updateLocale,
+      updateReminderPrefs,
+      upsertPushChannel,
+      deletePushChannel,
+      setDefaultPushChannel,
+      changeVaultKey,
+      updateUsername,
+      logout,
+      refreshProfile,
+    }),
+    [
+      user,
+      dek,
+      loading,
+      isUnlocked,
+      redirectingToLogin,
+      serverLockSyncFailed,
+      serverLogoutFailed,
+      unlockWithVaultKey,
+      lockVault,
+      retryServerLock,
+      updateAutoLock,
+      updateLocale,
+      updateReminderPrefs,
+      upsertPushChannel,
+      deletePushChannel,
+      setDefaultPushChannel,
+      changeVaultKey,
+      updateUsername,
+      logout,
+      refreshProfile,
+    ]
+  );
+
   return (
-    <VaultContext.Provider
-      value={{
-        user,
-        dek,
-        loading,
-        isUnlocked,
-        redirectingToLogin,
-        serverLockSyncFailed,
-        serverLogoutFailed,
-        unlockWithVaultKey,
-        lockVault,
-        retryServerLock,
-        updateAutoLock,
-        updateLocale,
-        updateReminderPrefs,
-        upsertPushChannel,
-        deletePushChannel,
-        setDefaultPushChannel,
-        changeVaultKey,
-        updateUsername,
-        logout,
-        refreshProfile,
-      }}
-    >
+    <VaultContext.Provider value={contextValue}>
       {children}
     </VaultContext.Provider>
   );

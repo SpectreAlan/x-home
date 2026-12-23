@@ -466,7 +466,7 @@ export const enMessages: Record<TranslationKey, string> = {
   "home.greeting": "Hello, {{username}}",
   "home.friend": "Friend",
   "home.quickNote": "New Note",
-  "home.searchPlaceholder": "Search decrypted notes, sites, 2FA tokens, reminders, or files...",
+  "home.searchPlaceholder": "Search notes, sites, 2FA tokens, reminders, or files...",
   "home.searchResultsCount": "Search Results ({{count}})",
   "home.searchEmpty": "No records matching \"{{query}}\"",
   "home.typeNote": "Note",

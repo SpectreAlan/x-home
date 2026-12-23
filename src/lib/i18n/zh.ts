@@ -464,7 +464,7 @@ export const zhMessages = {
   "home.greeting": "你好，{{username}}",
   "home.friend": "朋友",
   "home.quickNote": "记一条便签",
-  "home.searchPlaceholder": "全局搜索已解密的便签、收藏网站、2FA 令牌、提醒事项或备份文件...",
+  "home.searchPlaceholder": "搜索便签、网站、2FA 令牌、提醒事项、文件...",
   "home.searchResultsCount": "搜索结果（{{count}} 项）",
   "home.searchEmpty": "未找到匹配「{{query}}」的记录",
   "home.typeNote": "便签",

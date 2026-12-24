@@ -20,12 +20,30 @@ const DEFAULT_BARK_SERVER = "https://api.day.app";
 const DEFAULT_NTFY_SERVER = "https://ntfy.sh";
 const DEFAULT_TELEGRAM_API_BASE = "https://api.telegram.org";
 const DEFAULT_RESEND_API_URL = "https://api.resend.com/emails";
-const PUSH_TIMEOUT_MS = 8_000;
+const DEFAULT_PUSH_TIMEOUT_MS = 15_000;
+const MIN_PUSH_TIMEOUT_MS = 3_000;
+const MAX_PUSH_TIMEOUT_MS = 25_000;
+
+function resolvePushTimeoutMs(override?: number): number {
+  const candidate =
+    typeof override === "number"
+      ? override
+      : Number.parseInt(process.env.PUSH_TIMEOUT_MS || "", 10);
+  if (!Number.isFinite(candidate) || candidate <= 0) {
+    return DEFAULT_PUSH_TIMEOUT_MS;
+  }
+  return Math.min(
+    Math.max(candidate, MIN_PUSH_TIMEOUT_MS),
+    MAX_PUSH_TIMEOUT_MS
+  );
+}
 
 export interface PushSendOptions {
   fetchImpl?: typeof fetch;
   /** 仅用于测试或环境变量覆盖默认 PushDeer 端点 */
   endpointOverride?: string;
+  /** 单次出站推送超时时间（毫秒，默认 15000，支持环境变量 PUSH_TIMEOUT_MS 配置，范围 3000~25000） */
+  timeoutMs?: number;
   /** 仅用于测试注入 Resend 凭据 */
   resendConfigOverride?: {
     apiKey: string;
@@ -144,7 +162,7 @@ const pushDeerAdapter: PushProviderAdapter<PushDeerConfig> = {
         body: form.toString(),
         cache: "no-store",
         redirect: "error",
-        signal: AbortSignal.timeout(PUSH_TIMEOUT_MS),
+        signal: AbortSignal.timeout(resolvePushTimeoutMs(opts?.timeoutMs)),
       });
 
       const data = (await response.json().catch(() => null)) as {
@@ -230,7 +248,7 @@ const barkAdapter: PushProviderAdapter<BarkConfig> = {
         body: JSON.stringify(payload),
         cache: "no-store",
         redirect: "error",
-        signal: AbortSignal.timeout(PUSH_TIMEOUT_MS),
+        signal: AbortSignal.timeout(resolvePushTimeoutMs(opts?.timeoutMs)),
       });
 
       const data = (await response.json().catch(() => null)) as {
@@ -323,7 +341,7 @@ const ntfyAdapter: PushProviderAdapter<NtfyConfig> = {
         body: JSON.stringify(ntfyPayload),
         cache: "no-store",
         redirect: "error",
-        signal: AbortSignal.timeout(PUSH_TIMEOUT_MS),
+        signal: AbortSignal.timeout(resolvePushTimeoutMs(opts?.timeoutMs)),
       });
 
       const data = (await response.json().catch(() => null)) as {
@@ -423,7 +441,7 @@ const telegramAdapter: PushProviderAdapter<TelegramConfig> = {
         }),
         cache: "no-store",
         redirect: "error",
-        signal: AbortSignal.timeout(PUSH_TIMEOUT_MS),
+        signal: AbortSignal.timeout(resolvePushTimeoutMs(opts?.timeoutMs)),
       });
 
       const data = (await response.json().catch(() => null)) as {
@@ -572,7 +590,7 @@ const emailAdapter: PushProviderAdapter<EmailConfig> = {
         body: JSON.stringify(emailPayload),
         cache: "no-store",
         redirect: "error",
-        signal: AbortSignal.timeout(PUSH_TIMEOUT_MS),
+        signal: AbortSignal.timeout(resolvePushTimeoutMs(opts?.timeoutMs)),
       });
 
       const data = (await response.json().catch(() => null)) as {
